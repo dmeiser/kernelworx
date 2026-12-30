@@ -12,7 +12,8 @@
  * campaigns), tab switching, the clean kebab-case path-segment tab persistence
  * (/units/:unitId/campaigns/:unitCampaignId/:tab — the initial tab from the
  * path, the retired 'inventory'/'showSells'/'weOwe' legacy aliases, invalid
- * fallback, legacy ?tab= redirect into the clean canonical path, and tab
+ * fallback, legacy ?tab= redirect into the clean canonical path, legacy
+ * UC%23 composite bookmark canonicalization onto the bare-UUID path, and tab
  * clicks navigating to the clean replace path with zero query strings), the We Owe tab gating (hidden while no event has
  * opted in and inventory carries no We Owe activity, visible with an opted-in
  * event, an inventory position's We Owe activity — the backstop that holds
@@ -355,12 +356,14 @@ const weOweEnabledShowAndSellsMock: MockedResponse = {
  * (an empty event list, so the We Owe tab stays hidden) appended unless the
  * test passes its own event-list mock first — MockLink matches mocks in
  * order, so a test-supplied mock wins. The URL carries the bare campaign UUID
- * segment; the optional tabSegment is the kebab-case :tab path segment.
+ * segment; the optional tabSegment is the kebab-case :tab path segment, and
+ * campaignSegment overrides the campaign segment (the legacy-composite
+ * bookmark tests pass the UC%23 form).
  */
-function renderPage(mocks: MockedResponse[], tabSegment = '', search = '') {
+function renderPage(mocks: MockedResponse[], tabSegment = '', search = '', campaignSegment = UNIT_CAMPAIGN_UUID) {
   return render(
     <MockedProvider mocks={[...mocks, getShowAndSellsEmptyMock]}>
-      <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`]}>
+      <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${campaignSegment}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`]}>
         <Routes>
           <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignDetailPage />} />
           <Route path="/units/:unitId/campaigns/:unitCampaignId/:tab" element={<UnitCampaignDetailPage />} />
@@ -558,6 +561,34 @@ describe('UnitCampaignDetailPage', () => {
     });
     expect(await screen.findByTestId('positions-section')).toBeInTheDocument();
     expect(screen.queryByTestId('custody-section')).not.toBeInTheDocument();
+  });
+
+  test('legacy UC%23 composite bookmarks redirect to the bare-UUID path with no tab segment', async () => {
+    // A legacy /units/:unitId/campaigns/UC%23<unitId>#<uuid> bookmark lands on
+    // the canonical bare-UUID path immediately — no UC# lingers in the address
+    // bar until a tab is clicked, and the canonical URL settles without a
+    // redirect loop (the page renders behind it).
+    renderPage([getUnitMock, getInventoryMock], '', '', `UC%23${UNIT_ID}%23${UNIT_CAMPAIGN_UUID}`);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(
+        new RegExp(`^/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}$`),
+      );
+    });
+    expect(await screen.findByTestId('positions-section')).toBeInTheDocument();
+  });
+
+  test('legacy UC%23 composite bookmarks keep their :tab path segment', async () => {
+    // The composite bookmark's tab segment survives canonicalization: the
+    // redirect targets the bare-UUID path carrying the same :tab segment.
+    renderPage([getUnitMock, getInventoryMock], 'orders', '', `UC%23${UNIT_ID}%23${UNIT_CAMPAIGN_UUID}`);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(
+        new RegExp(`^/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/orders$`),
+      );
+    });
+    expect(await screen.findByTestId('orders-section')).toBeInTheDocument();
   });
 
   test('an invalid :tab path segment falls back to the Stock tab', async () => {

@@ -7,15 +7,22 @@
  * Include past toggle, card/View Slots navigation), and the detail view
  * (breadcrumbs, header, per-kid signup/cancel rows, mutation inputs,
  * dismissible errors, .ics payload, not-found state, and the includePast
- * direct-link guarantee).
+ * direct-link guarantee). Also covers query-error surfacing — under Apollo
+ * v4 `errorPolicy: 'all'` a failed query RESOLVES as { data, error } instead
+ * of throwing, so GraphQL/network failures must render a retryable error
+ * alert (with the non-owned share-access tolerance) — and stay-mounted
+ * navigation across /show-sells <-> /show-sells/:id (zero-refetch drill-in,
+ * past-window widening without a Not Found flash, mutationError reset).
  */
 
 // cspell:ignore SHOWSELL
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import type { ApolloClient } from '@apollo/client';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
+import { GraphQLError } from 'graphql';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { ScoutOpportunitiesPage } from '../src/pages/ScoutOpportunitiesPage';
 import { LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
@@ -31,10 +38,26 @@ vi.mock('../src/lib/buildSignupIcs', () => ({
   downloadSignupIcs: (...args: unknown[]) => mockDownloadSignupIcs(...args),
 }));
 
-const mockNavigate = vi.fn();
+// Navigation tests drive the REAL router (the page stays mounted across
+// /show-sells <-> /show-sells/:id exactly like the AuthedRoutes pathless-layout
+// mount); the default-off flag keeps the call-capture behavior every other
+// test relies on. `realNavigate` is refreshed on every useNavigate call.
+let realNavigate: ((to: string | number) => void) | null = null;
+let delegateNavigation = false;
+const mockNavigate = vi.fn((to: string | number) => {
+  if (delegateNavigation) {
+    realNavigate?.(to);
+  }
+});
 vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
-  return { ...actual, useNavigate: () => mockNavigate };
+  const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
+  return {
+    ...actual,
+    useNavigate: () => {
+      realNavigate = actual.useNavigate() as (to: string | number) => void;
+      return mockNavigate;
+    },
+  };
 });
 
 const TS = '2026-01-01T00:00:00Z';
@@ -279,13 +302,26 @@ const detailOpportunityMocks = (
   opportunitiesMock(CAMP_D1, true, [evt1()]),
 ];
 
+const PROD_DEFAULT_OPTIONS = {
+  watchQuery: { errorPolicy: 'all' },
+  query: { errorPolicy: 'all' },
+} as unknown as ApolloClient.DefaultOptions;
+
 function renderPage(mocks: MockedResponse[], initialEntry: string = '/show-sells') {
   return render(
-    <MockedProvider mocks={mocks}>
+    // Mirrors the production client (src/lib/apollo.ts): under errorPolicy
+    // 'all' a failed query RESOLVES as { data: undefined, error } instead of
+    // throwing — the error-surfacing tests below pin that the page surfaces
+    // those errors instead of swallowing them into its empty state.
+    <MockedProvider mocks={mocks} defaultOptions={PROD_DEFAULT_OPTIONS}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
-          <Route path="/show-sells" element={<ScoutOpportunitiesPage />} />
-          <Route path="/show-sells/:showAndSellId" element={<ScoutOpportunitiesPage />} />
+          {/* Mirrors the AuthedRoutes pathless-layout mount: the page stays
+              mounted across /show-sells <-> /show-sells/:showAndSellId. */}
+          <Route element={<ScoutOpportunitiesPage />}>
+            <Route path="/show-sells" element={null} />
+            <Route path="/show-sells/:showAndSellId" element={null} />
+          </Route>
         </Routes>
       </MemoryRouter>
     </MockedProvider>,
@@ -311,9 +347,43 @@ async function renderDetailPage(showAndSellId: string = 'SHOWSELL#evt-1') {
   });
 }
 
+/** Query-issue counters backing the zero-refetch navigation assertions. */
+interface QueryHits {
+  profiles: number;
+  shares: number;
+  campaigns: number;
+  opportunities: number;
+}
+
+/**
+ * Wraps a MockedResponse so every issue of its query bumps a counter —
+ * counted at the matcher, i.e. when the query is issued, before any delay.
+ */
+function countingMock(mock: MockedResponse, hits: QueryHits, key: keyof QueryHits): MockedResponse {
+  const { request, ...rest } = mock;
+  const matcher = request.variables;
+  return {
+    ...rest,
+    request: {
+      query: request.query,
+      variables: (vars: Record<string, unknown>) => {
+        hits[key] += 1;
+        return typeof matcher === 'function' ? matcher(vars) : true;
+      },
+    },
+  };
+}
+
+/** A failed query result carrying a GraphQL error (optionally with a backend error code). */
+const gqlErrorResult = (data: Record<string, unknown>, message: string, errorCode?: string) => ({
+  data,
+  errors: [new GraphQLError(message, errorCode ? { extensions: { errorCode } } : undefined)],
+});
+
 describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delegateNavigation = false;
   });
 
   it('renders a loading spinner while the aggregation is in flight', () => {
@@ -560,6 +630,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
 describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delegateNavigation = false;
   });
 
   /** Renders a detail page and waits for the event's header heading. */
@@ -944,5 +1015,419 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
 
     expect(screen.getByText('No slots configured yet.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^sign up$/i })).not.toBeInTheDocument();
+  });
+});
+
+describe('ScoutOpportunitiesPage — query error surfacing', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delegateNavigation = false;
+  });
+
+  it('surfaces a GraphQL error on LIST_CAMPAIGNS_BY_PROFILE as a retryable error alert, not the empty state', async () => {
+    renderPage([
+      profilesMock,
+      sharesMock,
+      {
+        request: {
+          query: LIST_CAMPAIGNS_BY_PROFILE,
+          variables: (vars: Record<string, unknown>) => vars.profileId === PROFILE_A && !vars.nextToken,
+        },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ listCampaignsByProfile: null }, 'Campaign lookup failed'),
+      },
+      campaignsMock(PROFILE_B, [campaign(CAMP_B1, PROFILE_B)]),
+      campaignsMock(PROFILE_C, [campaign(CAMP_C1, PROFILE_C)]),
+      campaignsMock(PROFILE_D, [campaign(CAMP_D1, PROFILE_D)]),
+      // Infinity everywhere: the Retry refetch must re-serve every query so
+      // the ONLY failure is the campaign-page error, deterministically.
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, [evt1()]), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, [evt1()]), maxUsageCount: Infinity },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Campaign lookup failed/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No Show & Sell opportunities available right now.')).not.toBeInTheDocument();
+
+    // Retry restarts the load: the spinner shows, then the same failure re-surfaces.
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Campaign lookup failed/)).toBeInTheDocument();
+    });
+  });
+
+  it('surfaces a GraphQL error on SCOUT_CAMPAIGN_OPPORTUNITIES as a retryable error alert, not the empty state', async () => {
+    renderPage([
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      {
+        request: {
+          query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+          variables: (vars: Record<string, unknown>) => vars.campaignId === CAMP_A1 && vars.includePast === false,
+        },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ scoutCampaignOpportunities: null }, 'Opportunities lookup failed'),
+      },
+      opportunitiesMock(CAMP_B1, false, []),
+      opportunitiesMock(CAMP_C1, false, [evt1()]),
+      opportunitiesMock(CAMP_D1, false, [evt1()]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Opportunities lookup failed/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No Show & Sell opportunities available right now.')).not.toBeInTheDocument();
+  });
+
+  it('surfaces a GraphQL error on SCOUT_CAMPAIGN_OPPORTUNITIES on the detail route instead of Show & Sell Not Found', async () => {
+    renderPage(
+      [
+        profilesMock,
+        sharesMock,
+        ...campaignMocks(),
+        {
+          request: {
+            query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+            variables: (vars: Record<string, unknown>) => vars.campaignId === CAMP_A1 && vars.includePast === true,
+          },
+          maxUsageCount: Infinity,
+          result: gqlErrorResult({ scoutCampaignOpportunities: null }, 'Opportunities lookup failed'),
+        },
+        opportunitiesMock(CAMP_A2, true, []),
+        opportunitiesMock(CAMP_B1, true, []),
+        opportunitiesMock(CAMP_C1, true, [evt1()]),
+        opportunitiesMock(CAMP_D1, true, [evt1()]),
+      ],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Opportunities lookup failed/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('Show & Sell Not Found')).not.toBeInTheDocument();
+  });
+
+  it('surfaces a network error on either aggregation query as a retryable error alert', async () => {
+    renderPage([
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      {
+        request: { query: SCOUT_CAMPAIGN_OPPORTUNITIES, variables: () => true },
+        maxUsageCount: Infinity,
+        error: new Error('Network request failed'),
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Network request failed/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No Show & Sell opportunities available right now.')).not.toBeInTheDocument();
+  });
+
+  it('tolerates FORBIDDEN and NOT_FOUND on non-owned shared profiles without blanking the other kids', async () => {
+    renderPage([
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]),
+      opportunitiesMock(CAMP_B1, false, []),
+      {
+        request: {
+          query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+          variables: (vars: Record<string, unknown>) => vars.campaignId === CAMP_C1 && vars.includePast === false,
+        },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ scoutCampaignOpportunities: null }, 'Share revoked', 'FORBIDDEN'),
+      },
+      {
+        request: {
+          query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+          variables: (vars: Record<string, unknown>) => vars.campaignId === CAMP_D1 && vars.includePast === false,
+        },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ scoutCampaignOpportunities: null }, 'Campaign vanished', 'NOT_FOUND'),
+      },
+    ]);
+    // Casey (WRITE share) and Dana (READ share) fail, but their profiles only
+    // blank themselves: Alex/Blair's owned events still render, no error alert.
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Service Depot')).toBeInTheDocument();
+    expect(screen.getByText('Rec Center')).toBeInTheDocument();
+    expect(screen.queryByText(/Failed to load/)).not.toBeInTheDocument();
+  });
+
+  it('still surfaces a FORBIDDEN error on an owned profile as the retryable error alert', async () => {
+    renderPage([
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      {
+        request: {
+          query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+          variables: (vars: Record<string, unknown>) => vars.campaignId === CAMP_A1 && vars.includePast === false,
+        },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ scoutCampaignOpportunities: null }, 'Forbidden', 'FORBIDDEN'),
+      },
+      opportunitiesMock(CAMP_B1, false, []),
+      opportunitiesMock(CAMP_C1, false, [evt1()]),
+      opportunitiesMock(CAMP_D1, false, [evt1()]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to load Show & Sell opportunities: Forbidden/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  it('surfaces a non-access error on a non-owned profile as the error alert — tolerance is FORBIDDEN/NOT_FOUND only', async () => {
+    renderPage([
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]),
+      opportunitiesMock(CAMP_B1, false, []),
+      {
+        request: {
+          query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+          variables: (vars: Record<string, unknown>) => vars.campaignId === CAMP_C1 && vars.includePast === false,
+        },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ scoutCampaignOpportunities: null }, 'Lambda timed out', 'INTERNAL_ERROR'),
+      },
+      opportunitiesMock(CAMP_D1, false, [evt1()]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Lambda timed out/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+});
+
+describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delegateNavigation = true;
+  });
+
+  it('drills into an active event without refetching, and back without refetching or flashing past events', async () => {
+    const hits: QueryHits = { profiles: 0, shares: 0, campaigns: 0, opportunities: 0 };
+    renderPage(
+      [
+        countingMock(profilesMock, hits, 'profiles'),
+        countingMock(sharesMock, hits, 'shares'),
+        countingMock(
+          campaignsMock(PROFILE_A, [campaign(CAMP_A1, PROFILE_A), campaign(CAMP_A2, PROFILE_A, false)]),
+          hits,
+          'campaigns',
+        ),
+        countingMock(campaignsMock(PROFILE_B, [campaign(CAMP_B1, PROFILE_B)]), hits, 'campaigns'),
+        countingMock(campaignsMock(PROFILE_C, [campaign(CAMP_C1, PROFILE_C)]), hits, 'campaigns'),
+        countingMock(campaignsMock(PROFILE_D, [campaign(CAMP_D1, PROFILE_D)]), hits, 'campaigns'),
+        countingMock(
+          { ...opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]), maxUsageCount: Infinity },
+          hits,
+          'opportunities',
+        ),
+        countingMock({ ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity }, hits, 'opportunities'),
+        countingMock({ ...opportunitiesMock(CAMP_C1, false, [evt1()]), maxUsageCount: Infinity }, hits, 'opportunities'),
+        countingMock({ ...opportunitiesMock(CAMP_D1, false, [evt1()]), maxUsageCount: Infinity }, hits, 'opportunities'),
+        // A wrongly-widened fetch would surface these past events; the test
+        // asserts they never render and the query counters never move.
+        countingMock(
+          {
+            request: {
+              query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+              variables: (vars: Record<string, unknown>) =>
+                vars.campaignId === CAMP_A1 && vars.includePast === true,
+            },
+            maxUsageCount: Infinity,
+            result: { data: { scoutCampaignOpportunities: [evt2(), evt1(), evt3(), evt4()] } },
+          },
+          hits,
+          'opportunities',
+        ),
+        countingMock(
+          {
+            request: {
+              query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+              variables: (vars: Record<string, unknown>) => vars.includePast === true,
+            },
+            maxUsageCount: Infinity,
+            result: { data: { scoutCampaignOpportunities: [evt1()] } },
+          },
+          hits,
+          'opportunities',
+        ),
+      ],
+      '/show-sells',
+    );
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+    const baseline = { ...hits };
+
+    // Drill in via View Slots on evt-1: the detail renders from the loaded
+    // snapshot — zero refetch of profiles, campaigns, or opportunities.
+    fireEvent.click(screen.getAllByRole('button', { name: 'View Slots' })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+    expect(hits).toEqual(baseline);
+    expect(screen.queryByText('Park Pavilion')).not.toBeInTheDocument();
+
+    // Back to the list: no refetch, and no past-event flash.
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Show & Sells' }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Show & Sells' })).toBeInTheDocument();
+    });
+    expect(hits).toEqual(baseline);
+    expect(screen.queryByText('Park Pavilion')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Community Library')).toHaveLength(1);
+  });
+
+  it('finds a past event from a direct link, showing the spinner (never Not Found) until the fetch lands', async () => {
+    renderPage(
+      [
+        profilesMock,
+        sharesMock,
+        ...campaignMocks(),
+        {
+          request: { query: SCOUT_CAMPAIGN_OPPORTUNITIES, variables: () => true },
+          maxUsageCount: Infinity,
+          delay: 150,
+          result: { data: { scoutCampaignOpportunities: [evt2(), evt1(), evt3(), evt4()] } },
+        },
+      ],
+      '/show-sells/SHOWSELL%23evt-2',
+    );
+    // In flight: the spinner stands in — never the Not Found state.
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    expect(screen.queryByText('Show & Sell Not Found')).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Park Pavilion' })).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Show & Sell Not Found')).not.toBeInTheDocument();
+  });
+
+  it('widens to the past window for a detail id missing from the loaded list, without flashing Not Found', async () => {
+    const capturedIncludePast: unknown[] = [];
+    renderPage([
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      ...listOpportunityMocks(),
+      {
+        request: {
+          query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+          variables: (vars: Record<string, unknown>) => {
+            capturedIncludePast.push(vars.includePast);
+            return vars.includePast === true;
+          },
+        },
+        maxUsageCount: Infinity,
+        result: { data: { scoutCampaignOpportunities: [] } },
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    // Navigate to an id the active snapshot does not contain.
+    act(() => {
+      mockNavigate('/show-sells/SHOWSELL%23ghost');
+    });
+
+    // The widened fetch is in flight: the spinner stands in — never Not Found.
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    expect(screen.queryByText('Show & Sell Not Found')).not.toBeInTheDocument();
+
+    // The past-window snapshot lands without the ghost: a conclusive Not Found.
+    await waitFor(() => {
+      expect(screen.getByText('Show & Sell Not Found')).toBeInTheDocument();
+    });
+    expect(capturedIncludePast).toContain(true);
+  });
+
+  it('returns from a past event detail to the list without flashing past events while the active-window snapshot refetches', async () => {
+    renderPage(
+      [
+        profilesMock,
+        sharesMock,
+        ...campaignMocks(),
+        {
+          request: {
+            query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+            variables: (vars: Record<string, unknown>) => vars.includePast === true,
+          },
+          maxUsageCount: Infinity,
+          result: { data: { scoutCampaignOpportunities: [evt2(), evt1(), evt3(), evt4()] } },
+        },
+        {
+          request: {
+            query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+            variables: (vars: Record<string, unknown>) => vars.includePast === false,
+          },
+          maxUsageCount: Infinity,
+          result: { data: { scoutCampaignOpportunities: [evt1(), evt3(), evt4()] } },
+        },
+      ],
+      '/show-sells/SHOWSELL%23evt-2',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Park Pavilion' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Show & Sells' }));
+
+    // The list refetches with includePast false; the spinner stands in until
+    // that snapshot lands, so the past-window snapshot never renders on
+    // /show-sells with the Include past switch off.
+    expect(screen.queryByText('Park Pavilion')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Show & Sells' })).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Park Pavilion')).not.toBeInTheDocument();
+    expect(screen.getByText('Community Library')).toBeInTheDocument();
+  });
+
+  it('clears a stale mutation error when navigating from one event detail to another', async () => {
+    const signupErrorMock: MockedResponse = {
+      request: { query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT, variables: () => true },
+      error: new Error('Signup failed'),
+    };
+    renderPage(
+      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks(), signupErrorMock],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    // DOM order of Sign Up buttons (as in the signup tests): index 5 is evening/Alex.
+    fireEvent.click(screen.getAllByRole('button', { name: /^sign up$/i })[5]);
+    await waitFor(() => {
+      expect(screen.getByText('Signup failed')).toBeInTheDocument();
+    });
+
+    // Navigate to a different event (evt-3 is already in the loaded snapshot — no refetch).
+    act(() => {
+      mockNavigate('/show-sells/SHOWSELL%23evt-3');
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Service Depot' })).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('Signup failed')).not.toBeInTheDocument();
+    });
   });
 });

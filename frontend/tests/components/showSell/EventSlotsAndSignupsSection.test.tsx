@@ -1007,6 +1007,24 @@ describe('EventSlotsAndSignupsSection', () => {
       });
     });
 
+    test('the submit button pluralizes with the planned slot count', async () => {
+      const user = userEvent.setup();
+      renderSection([bulkSlotsMock()]);
+
+      const dialog = await openGenerateSlotsDialog(user);
+
+      // The default plan is 4 whole 2-hour slots: the plural label.
+      expect(within(dialog).getByRole('button', { name: /^Create 4 Slots$/ })).toBeEnabled();
+
+      // A 12:00–14:00 window is one 2-hour slot: the singular label.
+      fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '12:00' } });
+      fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '14:00' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('1 slot will be created');
+      });
+      expect(within(dialog).getByRole('button', { name: /^Create 1 Slot$/ })).toBeEnabled();
+    });
+
     test('offers the shorter final slot only for an uneven window and appends it when toggled', async () => {
       const user = userEvent.setup();
       // 8.5h window (15:00Z–23:30Z) / 2h slots = 4 full slots + a 30-minute remainder.

@@ -83,6 +83,8 @@ import type {
   GqlDeleteShowAndSellSlotMutation,
   GqlSignupScoutForShowAndSellSlotMutation,
   GqlCancelShowAndSellSignupMutation,
+  GqlCreateShowAndSellSlotsMutation,
+  GqlCreateShowAndSellSlotsMutationVariables,
 } from '../../types';
 
 type SlotRow = GqlShowAndSellFieldsFragment['slots'][number];
@@ -802,14 +804,6 @@ interface BulkSlot {
  */
 type BulkSlotPlan = { ok: true; slots: BulkSlot[]; hasRemainder: boolean } | { ok: false; error: string };
 
-/** The createShowAndSellSlots input, typed inline until codegen regenerates the Gql* types. */
-interface BulkSlotsMutationVariables {
-  showAndSellId: string;
-  expectedEventVersion: number;
-  idempotencyKey: string;
-  slots: BulkSlot[];
-}
-
 /** Everything the bulk plan reads: the dialog's inputs plus the event's window and slot count. */
 interface BulkPlanInput {
   startRaw: string;
@@ -1042,7 +1036,7 @@ const BulkSubmitButton: React.FC<{ plan: BulkSlotPlan; isLoading: boolean; onSub
   onSubmitClick,
 }) => (
   <Button onClick={onSubmitClick} variant="contained" disabled={isLoading || !plan.ok}>
-    {plan.ok ? `Create ${plan.slots.length} Slots` : 'Create Slots'}
+    {plan.ok ? `Create ${plan.slots.length} ${plan.slots.length === 1 ? 'Slot' : 'Slots'}` : 'Create Slots'}
   </Button>
 );
 
@@ -1233,11 +1227,9 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
     UPSERT_SHOW_AND_SELL_SLOT,
     { onError: handleDialogError },
   );
-  // The bulk-creation variables are typed inline until `npm run codegen`
-  // regenerates GqlCreateShowAndSellSlots* from the schema (Wave 2).
   const [createSlots, { loading: creatingSlots }] = useMutation<
-    { createShowAndSellSlots: GqlShowAndSellFieldsFragment },
-    { input: BulkSlotsMutationVariables }
+    GqlCreateShowAndSellSlotsMutation,
+    GqlCreateShowAndSellSlotsMutationVariables
   >(CREATE_SHOW_AND_SELL_SLOTS, { onError: handleDialogError });
   const [deleteSlot] = useMutation<GqlDeleteShowAndSellSlotMutation>(DELETE_SHOW_AND_SELL_SLOT, {
     onError: handleSectionError,

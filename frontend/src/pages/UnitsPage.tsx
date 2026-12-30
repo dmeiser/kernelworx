@@ -5,7 +5,7 @@
  * display name (or "Type Number" fallback), type + number, city/state, and
  * admin count, and links each row to /units/:unitId. Header actions open the
  * Create Unit dialog and jump to the shared accept-invite page in unit mode
- * (/accept-invite?mode=unit) to redeem a unit invite.
+ * (/accept-invite/unit) to redeem a unit invite.
  */
 
 import React, { useState } from 'react';
@@ -163,7 +163,7 @@ export const UnitsPage: React.FC = () => {
           <HeaderActions
             onCreate={() => setCreateDialogOpen(true)}
             onRedeemInvite={() => {
-              void navigate('/accept-invite?mode=unit');
+              void navigate('/accept-invite/unit');
             }}
           />
         }

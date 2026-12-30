@@ -43,9 +43,11 @@ const MAX_ACTIVE_INVITES = 20;
 const MIN_INVITE_DAYS = 1;
 const MAX_INVITE_DAYS = 14;
 
-/** The accept-invite route, in the query shape the page reads its code from. */
+/** The canonical clean-path accept-invite link for a unit invite code:
+ * /accept-invite/unit/:code with the code percent-encoded, the path shape
+ * AcceptInvitePage reads its mode and code from (zero query strings). */
 const buildInviteLink = (inviteCode: string): string =>
-  `${window.location.origin}/accept-invite?mode=unit&code=${inviteCode}`;
+  `${window.location.origin}/accept-invite/unit/${encodeURIComponent(inviteCode)}`;
 
 /** Copies text to the clipboard without awaiting the (fire-and-forget) write. */
 const copyToClipboard = (text: string): void => {

@@ -22,7 +22,7 @@ import '@testing-library/jest-dom';
 import { describe, test, expect, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { useEffect } from 'react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -265,13 +265,26 @@ const scoutModeMocks = (): MockedResponse[] => [
 /** The latest location the router committed, for zero-query-string assertions. */
 let latestLocation = { pathname: '', search: '' };
 
+/** Every location the router committed, in order: proves a stale selection
+ * never overwrote a Back/Forward or link transition after the fact. */
+let locationHistory: Array<{ pathname: string; search: string }> = [];
+
 /** Renders nothing; records every location the router commits (effect-safe). */
 const LocationProbe: React.FC = () => {
   const location = useLocation();
   useEffect(() => {
     latestLocation = { pathname: location.pathname, search: location.search };
+    locationHistory.push(latestLocation);
   }, [location.pathname, location.search]);
   return null;
+};
+
+/** Exposes the router's navigate as a button: clicking it simulates Browser
+ * Back/Forward or an in-app <Link> landing on a new /campaign-reports URL
+ * while the page stays mounted under the pathless layout route. */
+const NavigateControl: React.FC<{ to: string; testId: string }> = ({ to, testId }) => {
+  const navigate = useNavigate();
+  return <button data-testid={testId} onClick={() => void navigate(to)} />;
 };
 
 /** Renders the page at the given location over the given mocks (the three slash routes). */
@@ -290,6 +303,27 @@ function renderPage(mocks: MockedResponse[], initialEntry = '/campaign-reports')
   );
 }
 
+/** Renders the page under AuthedRoutes' pathless layout route — the page stays
+ * mounted across /campaign-reports URL transitions — plus a navigation control
+ * that drives a programmatic transition to `goto`. */
+function renderPreservedMountPage(mocks: MockedResponse[], initialEntry: string, goto: string) {
+  return render(
+    <MockedProvider mocks={mocks}>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <LocationProbe />
+        <NavigateControl to={goto} testId="goto-target" />
+        <Routes>
+          <Route element={<CampaignReportsPage />}>
+            <Route path="/campaign-reports" element={null} />
+            <Route path="/campaign-reports/:mode" element={null} />
+            <Route path="/campaign-reports/unit/:unitId/:unitCampaignId" element={null} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    </MockedProvider>,
+  );
+}
+
 /** Opens a MUI select and clicks the option whose accessible name matches. */
 async function pickOption(user: ReturnType<typeof userEvent.setup>, selectIndex: number, optionName: string | RegExp) {
   fireEvent.mouseDown(screen.getAllByRole('combobox')[selectIndex]);
@@ -299,6 +333,7 @@ async function pickOption(user: ReturnType<typeof userEvent.setup>, selectIndex:
 
 beforeEach(() => {
   latestLocation = { pathname: '', search: '' };
+  locationHistory = [];
 });
 
 describe('CampaignReportsPage — clean slash URLs', () => {
@@ -459,5 +494,141 @@ describe('CampaignReportsPage — clean slash URLs', () => {
 
     expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: /unit campaign/i })).toHaveTextContent('Winter Fundraiser 2025');
+  });
+
+  test('a route-param transition under the preserved mount re-targets the selection and is never overwritten', async () => {
+    // The pathless layout route keeps the page mounted across the transition
+    // (Browser Back/Forward or an in-app <Link>), so the selection must follow
+    // the new :unitId/:unitCampaignId params — and the URL sync must NOT
+    // clobber the new URL back to the stale selection while it converges.
+    const otherUnit = makeUnit({
+      unitId: OTHER_UNIT_ID,
+      unitType: 'Troop',
+      unitNumber: 456,
+      campaigns: [
+        makeUnitCampaign({ unitId: OTHER_UNIT_ID, unitCampaignId: OTHER_UNIT_CAMPAIGN_DB_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025 }),
+      ],
+    });
+    renderPreservedMountPage(
+      [
+        myUnitsMock([makeUnit(), otherUnit]),
+        getUnitMock(UNIT_ID, makeUnit()),
+        getUnitMock(OTHER_UNIT_ID, otherUnit),
+        unitDatasetMock(UNIT_CAMPAIGN_DB_ID, makeUnitDataset()),
+        unitDatasetMock(
+          OTHER_UNIT_CAMPAIGN_DB_ID,
+          makeUnitDataset({ unitCampaignId: OTHER_UNIT_CAMPAIGN_DB_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025 }),
+        ),
+        orderLinesMock(UNIT_CAMPAIGN_DB_ID),
+        orderLinesMock(OTHER_UNIT_CAMPAIGN_DB_ID),
+      ],
+      `/campaign-reports/unit/${UNIT_ID}/camp-1`,
+      `/campaign-reports/unit/${OTHER_UNIT_ID}/uc-2`,
+    );
+
+    // The initial URL's selection is pre-selected and the URL stays stable.
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /^unit$/i })).toHaveTextContent('Troop 123');
+    expect(latestLocation).toEqual({ pathname: `/campaign-reports/unit/${UNIT_ID}/camp-1`, search: '' });
+
+    // Simulate Back/Forward (or an in-app <Link>) landing on the other unit.
+    fireEvent.click(screen.getByTestId('goto-target'));
+
+    // The selection follows the new route params (not the stale selection).
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: /^unit$/i })).toHaveTextContent('Troop 456'),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: /unit campaign/i })).toHaveTextContent('Winter Fundraiser 2025'),
+    );
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+
+    // The committed URL is the new route — and no stale-selection navigation
+    // ever landed after it.
+    await waitFor(() =>
+      expect(latestLocation).toEqual({ pathname: `/campaign-reports/unit/${OTHER_UNIT_ID}/uc-2`, search: '' }),
+    );
+    const firstTargetIndex = locationHistory.findIndex((loc) => loc.pathname === `/campaign-reports/unit/${OTHER_UNIT_ID}/uc-2`);
+    expect(firstTargetIndex).toBeGreaterThan(-1);
+    expect(locationHistory.slice(firstTargetIndex).some((loc) => loc.pathname.startsWith(`/campaign-reports/unit/${UNIT_ID}`))).toBe(
+      false,
+    );
+  });
+
+  test('dropdown selection publishes the URL with percent-encoded path segments', async () => {
+    const user = userEvent.setup();
+    // A campaign whose bare URL segment needs percent-encoding (a space): the
+    // published slash route must carry the encoded segment, exactly like the
+    // other campaign-detail pages.
+    const spacedCampaignDbId = `UC#${UNIT_ID}#camp 2`;
+    const spacedCampaign = makeUnitCampaign({ unitCampaignId: spacedCampaignDbId, campaignName: 'Spaced Fundraiser', campaignYear: 2025 });
+    const unit = makeUnit({ campaigns: [makeUnitCampaign(), spacedCampaign] });
+    renderPage([
+      myUnitsMock([unit]),
+      getUnitMock(UNIT_ID, unit),
+      unitDatasetMock(UNIT_CAMPAIGN_DB_ID, makeUnitDataset()),
+      unitDatasetMock(spacedCampaignDbId, makeUnitDataset({ unitCampaignId: spacedCampaignDbId, campaignName: 'Spaced Fundraiser', campaignYear: 2025 })),
+      orderLinesMock(UNIT_CAMPAIGN_DB_ID),
+      orderLinesMock(spacedCampaignDbId),
+    ]);
+
+    await screen.findByTestId('report-generated-at');
+    await pickOption(user, 1, 'Spaced Fundraiser 2025');
+
+    await waitFor(() =>
+      expect(latestLocation).toEqual({ pathname: `/campaign-reports/unit/${UNIT_ID}/camp%202`, search: '' }),
+    );
+  });
+});
+
+describe('CampaignReportsPage — legacy query-string redirects', () => {
+  test('?mode=scout silently redirects to /campaign-reports/scout (replace)', async () => {
+    renderPage(scoutModeMocks(), '/campaign-reports?mode=scout');
+
+    // The first commit renders only <Navigate>; the tab appears after the
+    // redirect lands on /campaign-reports/scout.
+    expect(await screen.findByTestId('report-mode-tab-scout')).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
+    await waitFor(() => expect(latestLocation).toEqual({ pathname: '/campaign-reports/scout', search: '' }));
+  });
+
+  test('?unitId + ?unitCampaignId silently redirect to the full selection route (replace)', async () => {
+    renderPage(
+      [
+        myUnitsMock([makeUnit()]),
+        getUnitMock(UNIT_ID, makeUnit()),
+        unitDatasetMock(UNIT_CAMPAIGN_DB_ID, makeUnitDataset()),
+        orderLinesMock(UNIT_CAMPAIGN_DB_ID),
+      ],
+      `/campaign-reports?unitId=${UNIT_ID}&unitCampaignId=UC%23${UNIT_ID}%23camp-1`,
+    );
+
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: /^unit$/i })).toHaveTextContent('Troop 123');
+    expect(screen.getByRole('combobox', { name: /unit campaign/i })).toHaveTextContent('Fall Fundraiser 2025');
+    // The composite ?unitCampaignId rides the route as the bare UUID segment.
+    await waitFor(() =>
+      expect(latestLocation).toEqual({ pathname: `/campaign-reports/unit/${UNIT_ID}/camp-1`, search: '' }),
+    );
+  });
+
+  test('?mode=unit silently redirects to /campaign-reports/unit and re-syncs the selection (replace)', async () => {
+    renderPage(
+      [
+        myUnitsMock([makeUnit()]),
+        getUnitMock(UNIT_ID, makeUnit()),
+        unitDatasetMock(UNIT_CAMPAIGN_DB_ID, makeUnitDataset()),
+        orderLinesMock(UNIT_CAMPAIGN_DB_ID),
+      ],
+      '/campaign-reports?mode=unit',
+    );
+
+    expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
+    // The redirect lands on /campaign-reports/unit first, then the selection
+    // sync publishes the full slash route (zero query strings throughout).
+    expect(locationHistory.some((loc) => loc.pathname === '/campaign-reports/unit')).toBe(true);
+    await waitFor(() =>
+      expect(latestLocation).toEqual({ pathname: `/campaign-reports/unit/${UNIT_ID}/camp-1`, search: '' }),
+    );
   });
 });

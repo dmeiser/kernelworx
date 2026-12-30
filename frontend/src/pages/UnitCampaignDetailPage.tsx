@@ -111,6 +111,32 @@ const legacyTabSegment = (searchParams: URLSearchParams, tabParam: string | unde
 /** Decodes a route param, falling back to the empty string when absent. */
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
+/**
+ * The canonical detail URL a legacy bookmark redirects to, or null when the
+ * URL is already canonical: both `?tab=` links (retired aliases mapped onto
+ * their canonical spellings) and `UC%23<unitId>#<uuid>` composite campaign
+ * bookmarks land on the bare-UUID path, keeping the active tab as the `:tab`
+ * segment when one is present (the path segment wins over the legacy `?tab=`
+ * query, and no segment is invented when neither is present). Pure URL
+ * normalization — the redirect target never depends on query results.
+ */
+const canonicalBookmarkRedirect = (
+  unitId: string,
+  unitCampaignId: string,
+  rawCampaignParam: string | undefined,
+  tabParam: string | undefined,
+  searchParams: URLSearchParams,
+): string | null => {
+  const legacyTab = legacyTabSegment(searchParams, tabParam);
+  const campaignIsCanonical = decodeUrlParam(rawCampaignParam) === toUnitCampaignUrlId(unitCampaignId);
+  if (campaignIsCanonical && legacyTab === null) {
+    return null;
+  }
+  const tabSegment = tabParam ?? legacyTab;
+  const suffix = tabSegment === null ? '' : `/${encodeURIComponent(tabSegment)}`;
+  return `/units/${encodeURIComponent(unitId)}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}${suffix}`;
+};
+
 /** The chip label for a unit's council-need basis. */
 const getCouncilNeedBasisLabel = (basis: GqlCouncilNeedBasis): string =>
   basis === 'PHYSICAL_STOCK' ? 'Physical Stock' : 'After Assignments';
@@ -463,17 +489,14 @@ export const UnitCampaignDetailPage: React.FC = () => {
     fetchPolicy: 'cache-and-network',
   });
 
-  // Legacy ?tab=... links keep working: redirect once, silently, into the
+  // Legacy bookmarks keep working: redirect once, silently, into the
   // canonical clean path (replace, so Back does not bounce between the two
-  // spellings). Pure URL normalization — independent of the query results.
-  const legacyTab = legacyTabSegment(searchParams, params.tab);
-  if (legacyTab !== null) {
-    return (
-      <Navigate
-        to={`/units/${unitId}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}/${encodeURIComponent(legacyTab)}`}
-        replace
-      />
-    );
+  // spellings) — `?tab=` links AND `UC%23<unitId>#<uuid>` composite campaign
+  // segments, which would otherwise linger in the address bar until a tab is
+  // clicked. Pure URL normalization — independent of the query results.
+  const canonicalRedirect = canonicalBookmarkRedirect(unitId, unitCampaignId, params.unitCampaignId, params.tab, searchParams);
+  if (canonicalRedirect !== null) {
+    return <Navigate to={canonicalRedirect} replace />;
   }
 
   const unit = queriedUnit(unitQuery.data);

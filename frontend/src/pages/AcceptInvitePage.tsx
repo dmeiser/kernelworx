@@ -26,7 +26,8 @@
  * invite-style links (including a scanned join QR) land straight on the form.
  * Legacy `?mode=...`/`?code=...` links are silently redirected into the
  * canonical path. Toggling the invite kind navigates to `/accept-invite/:mode`
- * (replace), so a hard refresh preserves the selected mode.
+ * (replace), carrying any typed code as `/accept-invite/:mode/:code`, so a hard
+ * refresh preserves both the selected mode and the entered code.
  */
 
 import React, { useState, useRef, useEffect } from 'react';
@@ -279,9 +280,11 @@ export const AcceptInvitePage: React.FC = () => {
       return;
     }
     // The selected mode lives in the path (/accept-invite/:mode), so a hard
-    // refresh — or a shared link — preserves it. The sync effect above picks
-    // the new mode up from the params and clears the stale form state.
-    void navigate(`/accept-invite/${newValue}`, { replace: true });
+    // refresh — or a shared link — preserves it. A non-empty typed code rides
+    // along as /accept-invite/:mode/:code, so toggling invite kinds keeps the
+    // caller's code instead of silently dropping it. The sync effect above
+    // picks the new mode and code up from the params.
+    void navigate(buildAcceptInvitePath(resolveInviteMode(newValue), inviteCode.trim()), { replace: true });
   };
 
   const [redeemInvite, { loading: profileLoading }] = useMutation<{

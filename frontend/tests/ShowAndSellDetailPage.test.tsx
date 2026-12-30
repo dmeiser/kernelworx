@@ -11,7 +11,8 @@
  * five tabs and tab switching across every section, the clean path-segment
  * tab persistence (/units/:unitId/campaigns/:unitCampaignId/show-sells/
  * :showAndSellId/:tab — the initial tab from the path, invalid fallback,
- * legacy ?tab= redirect into the clean path, and tab clicks navigating to the
+ * legacy ?tab= redirect into the clean path, legacy UC%23 composite bookmark
+ * canonicalization onto the bare-UUID path, and tab clicks navigating to the
  * clean replace path with zero query strings),
  * the ACTIVE-only roster
  * handed to the slots section, the printable-sheets dialog opened from both
@@ -504,12 +505,12 @@ const getDatasetErrorMock: MockedResponse = {
   error: new Error('dataset query failed'),
 };
 
-function renderPage(mocks: MockedResponse[], tabSegment = '', search = '') {
+function renderPage(mocks: MockedResponse[], tabSegment = '', search = '', campaignSegment = UNIT_CAMPAIGN_UUID) {
   return render(
     <MockedProvider mocks={mocks}>
       <MemoryRouter
         initialEntries={[
-          `/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/show-sells/${SHOW_AND_SELL_ID}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`,
+          `/units/${UNIT_ID}/campaigns/${campaignSegment}/show-sells/${SHOW_AND_SELL_ID}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`,
         ]}
       >
         <Routes>
@@ -825,6 +826,34 @@ describe('ShowAndSellDetailPage', () => {
     });
     expect(await screen.findByTestId('sales-section')).toBeInTheDocument();
     expect(screen.queryByTestId('allocations-section')).not.toBeInTheDocument();
+  });
+
+  test('legacy UC%23 composite bookmarks redirect to the bare-UUID path with no tab segment', async () => {
+    // A legacy UC%23<unitId>#<uuid> campaign segment lands on the canonical
+    // bare-UUID event path immediately — no UC# lingers in the address bar
+    // until a tab is clicked — and the canonical URL settles without a
+    // redirect loop (the page renders behind it).
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock], '', '', `UC%23${UNIT_ID}%23${UNIT_CAMPAIGN_UUID}`);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(
+        new RegExp(`^/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/show-sells/${SHOW_AND_SELL_ID}$`),
+      );
+    });
+    await waitForLoaded();
+  });
+
+  test('legacy UC%23 composite bookmarks keep their :tab path segment', async () => {
+    // The composite bookmark's tab segment survives canonicalization: the
+    // redirect targets the bare-UUID event path carrying the same :tab segment.
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock], 'sales', '', `UC%23${UNIT_ID}%23${UNIT_CAMPAIGN_UUID}`);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(
+        new RegExp(`^/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/show-sells/${SHOW_AND_SELL_ID}/sales$`),
+      );
+    });
+    expect(await screen.findByTestId('sales-section')).toBeInTheDocument();
   });
 
   test('switching tabs navigates to the clean tab path with replace, zero query strings', async () => {

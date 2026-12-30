@@ -9,7 +9,8 @@
  *    mode, :code path-segment pre-fill, the legacy ?mode=/?code= redirect into
  *    the canonical path, :mode=unit pre-selection, the three-way mode toggle
  *    (incl. the exclusive-deselect null guard, the clean-path navigation it
- *    performs, and error/success clearing), the profile-invite success +
+ *    performs — carrying a typed code across toggles — and error/success
+ *    clearing), the profile-invite success +
  *    /scouts redirect, error paths for both invite kinds, the empty-code
  *    submit guard, the unmount redirect cleanup, and the Unit Campaign Invite
  *    mode — which renders the shared join workflow (the same component /join
@@ -484,6 +485,50 @@ describe('AcceptInvitePage', () => {
     expect(screen.getByText('Ask a Unit Admin of the scout unit to send you one.')).toBeInTheDocument();
     expect(screen.queryByText('Please enter an invite code')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Unit Admin Invite' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('preserves a typed code across mode toggles in both the URL and the input', async () => {
+    const user = userEvent.setup();
+    renderPage('/accept-invite', []);
+
+    // Surrounding whitespace must be trimmed off when the code rides the path.
+    await user.type(getInviteCodeInput(), '  share123  ');
+    expect(getInviteCodeInput().value).toBe('  SHARE123  ');
+
+    await user.click(screen.getByRole('button', { name: 'Unit Admin Invite' }));
+
+    // The trimmed code rides the new mode's path segment.
+    expect(mockNavigate).toHaveBeenCalledWith('/accept-invite/unit/SHARE123', { replace: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent('/accept-invite/unit/SHARE123');
+    });
+    expect(await screen.findByRole('heading', { name: 'Accept Unit Admin Invite' })).toBeInTheDocument();
+    // The field keeps the normalized code instead of being cleared.
+    expect(getInviteCodeInput().value).toBe('SHARE123');
+
+    // Toggling back to profile mode carries the code along too.
+    await user.click(screen.getByRole('button', { name: 'Scout Share Invite' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/accept-invite/profile/SHARE123', { replace: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent('/accept-invite/profile/SHARE123');
+    });
+    expect(getInviteCodeInput().value).toBe('SHARE123');
+  });
+
+  test('navigates to the bare mode path when toggling with a whitespace-only code', async () => {
+    const user = userEvent.setup();
+    renderPage('/accept-invite', []);
+
+    await user.type(getInviteCodeInput(), '   ');
+    await user.click(screen.getByRole('button', { name: 'Unit Admin Invite' }));
+
+    // An empty/whitespace code never rides the path: the toggle lands on
+    // /accept-invite/<mode> with no code segment, and the field clears.
+    expect(mockNavigate).toHaveBeenCalledWith('/accept-invite/unit', { replace: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent('/accept-invite/unit');
+      expect(getInviteCodeInput().value).toBe('');
+    });
   });
 
   test('pre-selects the unit flow and pre-fills the code from the path segments', async () => {

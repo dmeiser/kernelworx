@@ -3,7 +3,9 @@
  *
  * Covers the admin list (grant-holder label fallbacks, the sole-admin caption
  * with Revoke disabled), pending invites (Copy Code / Copy Link clipboard
- * writes, Revoke), the "No pending invites." empty state, the 20-invite cap
+ * writes — the link is the canonical /accept-invite/unit/:code slash path with
+ * no query string — and Revoke), the "No pending invites." empty state, the
+ * 20-invite cap
  * caption and disabled create form, the 1-14 day expiry validation, and the
  * three mutations (CREATE_UNIT_INVITE, REVOKE_UNIT_INVITE,
  * REVOKE_UNIT_ACCESS_GRANT) each carrying a fresh idempotency key (mocked to a
@@ -225,7 +227,25 @@ describe('UnitAccessSection', () => {
     fireEvent.click(screen.getByRole('button', { name: /^copy link$/i }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
-        `${window.location.origin}/accept-invite?mode=unit&code=INVITE-CODE-1`,
+        `${window.location.origin}/accept-invite/unit/INVITE-CODE-1`,
+      );
+    });
+    // The canonical slash URL is clean: the code rides the path segment, with
+    // no ?mode= and no &code= query string.
+    const linkUrl = writeText.mock.calls[1][0];
+    expect(linkUrl).not.toContain('?');
+    expect(linkUrl).not.toContain('mode=');
+  });
+
+  test('percent-encodes the invite code into the copy-link slash path', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderSection(makeUnit({ invites: [makeInvite({ inviteCode: 'UNIT/CODE 1' })] }));
+
+    fireEvent.click(screen.getByRole('button', { name: /^copy link$/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        `${window.location.origin}/accept-invite/unit/${encodeURIComponent('UNIT/CODE 1')}`,
       );
     });
   });

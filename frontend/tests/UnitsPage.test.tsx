@@ -213,7 +213,7 @@ describe('UnitsPage', () => {
     expect(screen.queryByTestId('mock-dialog-close')).not.toBeInTheDocument();
   });
 
-  test('Redeem Unit Invite navigates to the accept-invite page in unit mode', async () => {
+  test('Redeem Unit Invite navigates to the canonical unit-mode accept-invite path', async () => {
     const user = userEvent.setup();
     renderPage([unitsMock]);
 
@@ -222,7 +222,10 @@ describe('UnitsPage', () => {
     });
 
     await user.click(screen.getByRole('button', { name: /redeem unit invite/i }));
-    expect(mockNavigate).toHaveBeenCalledWith('/accept-invite?mode=unit');
+    // The clean slash path selects the mode; the legacy ?mode=unit query
+    // spelling must never come back.
+    expect(mockNavigate).toHaveBeenCalledWith('/accept-invite/unit');
+    expect(mockNavigate).not.toHaveBeenCalledWith('/accept-invite?mode=unit');
   });
 
   test('a successful create refetches the unit list', async () => {

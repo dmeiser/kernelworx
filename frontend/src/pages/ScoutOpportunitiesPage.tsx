@@ -16,7 +16,12 @@
  * only open inside the backend's self-service window — a SCHEDULED or ACTIVE
  * event whose slot has not started yet — and every mutation carries an
  * idempotency key and refreshes the aggregated list. A direct detail link
- * always fetches with includePast: true so an ended event never 404s.
+ * always fetches with includePast: true so an ended event never 404s,
+ * while drilling in from the list refetches nothing when the event is already
+ * in the loaded snapshot. Every query failure (GraphQL or transport) surfaces
+ * as a retryable error alert — never as the empty state; the only tolerated
+ * failure is a revoked/vanished share on a NON-owned profile, which blanks
+ * just that profile.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -40,6 +45,7 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
 import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
+import { isForbiddenError, isNotFoundError } from '../lib/api-utils';
 import { LIST_CAMPAIGNS_BY_PROFILE, LIST_MY_SHARES } from '../lib/graphql';
 import { fetchAllMyProfiles, type MyProfile } from '../lib/myProfiles';
 import { STATUS_LABELS } from '../lib/showAndSellStatus';
@@ -336,13 +342,19 @@ async function fetchAccessibleProfiles(client: ApolloClient): Promise<Accessible
 }
 
 async function fetchCampaignPage(client: ApolloClient, profileId: string, nextToken: string | undefined) {
-  const { data } = await client.query<GqlListCampaignsByProfileQuery>({
+  const result = await client.query<GqlListCampaignsByProfileQuery>({
     query: LIST_CAMPAIGNS_BY_PROFILE,
     variables: { profileId, nextToken },
     fetchPolicy: 'network-only',
     errorPolicy: 'all',
   });
-  return data?.listCampaignsByProfile ?? { campaigns: [], nextToken: null };
+  // Under errorPolicy 'all', Apollo Client v4 RESOLVES a failed query as
+  // { data: undefined, error } instead of throwing — ignoring result.error
+  // would silently degrade the page to its empty state.
+  if (result.error) {
+    throw result.error;
+  }
+  return result.data?.listCampaignsByProfile ?? { campaigns: [], nextToken: null };
 }
 
 /** Walks the profile's campaign pages, keeping active campaigns unless includePast widens the set. */
@@ -362,19 +374,32 @@ async function fetchProfileCampaignIds(
   return campaignIds;
 }
 
-/** One campaign's opportunities, tolerated as empty when the query fails (errorPolicy all). */
+/**
+ * One campaign's opportunities. As in fetchCampaignPage, result.error is
+ * checked and rethrown: under errorPolicy 'all' a failed query resolves with
+ * the error attached instead of throwing, and swallowing it would render a
+ * failed campaign as an empty one.
+ */
 async function fetchCampaignOpportunities(
   client: ApolloClient,
   campaignId: string,
   includePast: boolean,
 ): Promise<GqlShowAndSellOpportunity[]> {
-  const { data } = await client.query<{ scoutCampaignOpportunities: GqlShowAndSellOpportunity[] }>({
+  const result = await client.query<{ scoutCampaignOpportunities: GqlShowAndSellOpportunity[] }>({
     query: SCOUT_CAMPAIGN_OPPORTUNITIES,
     variables: { campaignId, includePast },
     fetchPolicy: 'network-only',
     errorPolicy: 'all',
   });
-  return data?.scoutCampaignOpportunities ?? [];
+  if (result.error) {
+    throw result.error;
+  }
+  return result.data?.scoutCampaignOpportunities ?? [];
+}
+
+/** The only errors a NON-owned shared profile tolerates as empty: a share revoked or a campaign deleted mid-session. */
+function isShareAccessError(error: unknown): boolean {
+  return isForbiddenError(error) || isNotFoundError(error);
 }
 
 /** Every opportunity this profile's campaigns can see, stamped with the scout's identity. */
@@ -384,22 +409,32 @@ async function fetchRecordsForProfile(
   includePast: boolean,
 ): Promise<OpportunityRecord[]> {
   const canWrite = profileCanWrite(profile);
-  const campaignIds = await fetchProfileCampaignIds(client, profile.profileId, includePast);
-  const perCampaign = await Promise.all(
-    campaignIds.map(async (campaignId) => {
-      const opportunities = await fetchCampaignOpportunities(client, campaignId, includePast);
-      return opportunities.map(
-        (opportunity): OpportunityRecord => ({
-          opportunity,
-          profileId: profile.profileId,
-          sellerName: profile.sellerName,
-          campaignId,
-          canWrite,
-        }),
-      );
-    }),
-  );
-  return perCampaign.flat();
+  try {
+    const campaignIds = await fetchProfileCampaignIds(client, profile.profileId, includePast);
+    const perCampaign = await Promise.all(
+      campaignIds.map(async (campaignId) => {
+        const opportunities = await fetchCampaignOpportunities(client, campaignId, includePast);
+        return opportunities.map(
+          (opportunity): OpportunityRecord => ({
+            opportunity,
+            profileId: profile.profileId,
+            sellerName: profile.sellerName,
+            campaignId,
+            canWrite,
+          }),
+        );
+      }),
+    );
+    return perCampaign.flat();
+  } catch (error) {
+    // A revoked share blanks only this profile; every other error — including
+    // ALL errors on owned profiles and every transport/server error anywhere
+    // — surfaces as a page-level failure instead of a silently empty list.
+    if (profile.isOwner !== true && isShareAccessError(error)) {
+      return [];
+    }
+    throw error;
+  }
 }
 
 /** Fetches every accessible profile's campaigns and their Show & Sell opportunities. */
@@ -417,6 +452,8 @@ interface ParentShowAndSellsSnapshot {
   records: OpportunityRecord[];
   loading: boolean;
   loaded: boolean;
+  /** The includePast window this snapshot was fetched with (stale mid-refetch). */
+  includePast: boolean;
   error: ErrorLike | undefined;
 }
 
@@ -424,6 +461,7 @@ const INITIAL_SNAPSHOT: ParentShowAndSellsSnapshot = {
   records: [],
   loading: true,
   loaded: false,
+  includePast: false,
   error: undefined,
 };
 
@@ -431,42 +469,96 @@ interface ParentShowAndSellsState {
   opportunities: AggregatedOpportunity[];
   loading: boolean;
   loaded: boolean;
+  /** The window the current snapshot was fetched with. */
+  includePast: boolean;
   error: ErrorLike | undefined;
   refresh: () => void;
 }
 
 /**
+ * The includePast window the aggregation fetches. The list view fetches
+ * exactly the toggle's window. The detail view needs the event itself, so:
+ * an un-loaded snapshot fetches the widened past window (a direct link to an
+ * ended event never 404s); a snapshot that already contains the event keeps
+ * the window it was fetched with, so drilling in from the list — and back —
+ * refetches nothing; and a snapshot that lacks the event widens, unless it
+ * already had the past window, in which case the widened window stays pinned
+ * so the Not Found state is conclusive and the window cannot oscillate.
+ */
+function resolveEffectiveIncludePast(
+  showAndSellId: string | undefined,
+  toggleIncludePast: boolean,
+  loaded: boolean,
+  eventInSnapshot: boolean,
+  snapshotIncludePast: boolean,
+): boolean {
+  if (!showAndSellId) {
+    return toggleIncludePast;
+  }
+  if (loaded && eventInSnapshot) {
+    return snapshotIncludePast;
+  }
+  return true;
+}
+
+/**
  * Aggregates Show & Sell events across every accessible profile and campaign.
  * `refresh()` re-fetches cleanly after any signup/cancel mutation; toggling
- * `includePast` re-runs the fetch with the widened window.
+ * `includePast` re-runs the fetch with the widened window. `showAndSellId`
+ * (the detail route's param) lets the snapshot window follow
+ * resolveEffectiveIncludePast instead of the toggle alone.
  */
-function useParentShowAndSells(includePast: boolean): ParentShowAndSellsState {
+function useParentShowAndSells(toggleIncludePast: boolean, showAndSellId: string | undefined): ParentShowAndSellsState {
   const client = useApolloClient();
   const [snapshot, setSnapshot] = useState<ParentShowAndSellsSnapshot>(INITIAL_SNAPSHOT);
   const [reloadToken, setReloadToken] = useState(0);
 
+  const eventInSnapshot =
+    showAndSellId !== undefined &&
+    snapshot.records.some((record) => record.opportunity.showAndSellId === showAndSellId);
+  const effectiveIncludePast = resolveEffectiveIncludePast(
+    showAndSellId,
+    toggleIncludePast,
+    snapshot.loaded,
+    eventInSnapshot,
+    snapshot.includePast,
+  );
+
   useEffect(() => {
     let active = true;
     setSnapshot((prev) => ({ ...prev, loading: true, error: undefined }));
-    fetchAllOpportunityRecords(client, includePast)
+    fetchAllOpportunityRecords(client, effectiveIncludePast)
       .then((records) => {
         if (active) {
-          setSnapshot({ records, loading: false, loaded: true, error: undefined });
+          setSnapshot({
+            records,
+            loading: false,
+            loaded: true,
+            includePast: effectiveIncludePast,
+            error: undefined,
+          });
         }
       })
       .catch((error: unknown) => {
         if (active) {
-          setSnapshot({ records: [], loading: false, loaded: false, error: error as ErrorLike });
+          setSnapshot({ records: [], loading: false, loaded: false, includePast: false, error: error as ErrorLike });
         }
       });
     return () => {
       active = false;
     };
-  }, [client, includePast, reloadToken]);
+  }, [client, effectiveIncludePast, reloadToken]);
 
   const opportunities = useMemo(() => aggregateOpportunities(snapshot.records), [snapshot.records]);
   const refresh = useCallback(() => setReloadToken((token) => token + 1), []);
-  return { opportunities, loading: snapshot.loading, loaded: snapshot.loaded, error: snapshot.error, refresh };
+  return {
+    opportunities,
+    loading: snapshot.loading,
+    loaded: snapshot.loaded,
+    includePast: snapshot.includePast,
+    error: snapshot.error,
+    refresh,
+  };
 }
 
 // --- Mutation actions ---
@@ -484,7 +576,7 @@ interface SignupActions {
 }
 
 /** Signup/cancel mutations with a dismissible error message, a shared busy flag, and a refresh. */
-function useSignupActions(refresh: () => void): SignupActions {
+function useSignupActions(refresh: () => void, resetKey: string | undefined): SignupActions {
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [signupSlot, { loading: signupBusy }] = useMutation(SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT, {
     onError: (error) => setMutationError(error.message),
@@ -494,6 +586,12 @@ function useSignupActions(refresh: () => void): SignupActions {
     onError: (error) => setMutationError(error.message),
     onCompleted: () => setMutationError(null),
   });
+
+  // The page stays mounted across /show-sells <-> /show-sells/:id, so a
+  // mutation error from one event must not stay pinned on the next one.
+  useEffect(() => {
+    setMutationError(null);
+  }, [resetKey]);
 
   const signUpForSlot = async (
     opportunity: GqlShowAndSellOpportunity,
@@ -639,6 +737,16 @@ const ShowSellNotFoundState: React.FC = () => {
   );
 };
 
+/** A failed aggregation: the error alert plus a Retry button that restarts the load. */
+const LoadErrorState: React.FC<{ message: string; onRetry: () => void }> = ({ message, onRetry }) => (
+  <Box>
+    <ErrorAlert message={message} sx={{ mb: 2 }} />
+    <Button variant="outlined" onClick={onRetry}>
+      Retry
+    </Button>
+  </Box>
+);
+
 /** The "Confirmed: X min" chip, rendered only for a signup with logged minutes. */
 function confirmedMinutesChip(signup: GqlParticipantSignup): React.ReactNode {
   return signup.actualMinutes > 0 ? <Chip label={`Confirmed: ${signup.actualMinutes} min`} size="small" /> : null;
@@ -770,15 +878,30 @@ interface ShowSellsDetailViewProps {
   actions: SignupActions;
 }
 
-/** The detail view's gates: load error, initial spinner, and the not-found state. */
+/**
+ * True while the snapshot cannot answer the detail view: nothing has loaded,
+ * or the event is missing from a snapshot that has not been widened to the
+ * past window yet (the widening fetch is in flight — keep the spinner up so
+ * the Not Found state only ever renders for a conclusive past-window miss).
+ */
+function detailNeedsLoading(state: ParentShowAndSellsState, entry: AggregatedOpportunity | undefined): boolean {
+  return !state.loaded || (!entry && !state.includePast);
+}
+
+/** The detail view's gates: load error, initial/widening spinner, and the not-found state. */
 const ShowSellsDetailView: React.FC<ShowSellsDetailViewProps> = ({ showAndSellId, state, actions }) => {
   if (state.error) {
-    return <ErrorAlert message={`Failed to load Show & Sell opportunities: ${state.error.message}`} />;
-  }
-  if (state.loading && !state.loaded) {
-    return <LoadingState />;
+    return (
+      <LoadErrorState
+        message={`Failed to load Show & Sell opportunities: ${state.error.message}`}
+        onRetry={state.refresh}
+      />
+    );
   }
   const entry = state.opportunities.find((item) => item.opportunity.showAndSellId === showAndSellId);
+  if (detailNeedsLoading(state, entry)) {
+    return <LoadingState />;
+  }
   if (!entry) {
     return <ShowSellNotFoundState />;
   }
@@ -794,9 +917,17 @@ interface ShowSellsListViewProps {
 /** The list view: header + Include past toggle + compact event summary cards. */
 const ShowSellsListView: React.FC<ShowSellsListViewProps> = ({ includePast, onToggleIncludePast, state }) => {
   if (state.error) {
-    return <ErrorAlert message={`Failed to load Show & Sell opportunities: ${state.error.message}`} />;
+    return (
+      <LoadErrorState
+        message={`Failed to load Show & Sell opportunities: ${state.error.message}`}
+        onRetry={state.refresh}
+      />
+    );
   }
-  if (state.loading && !state.loaded) {
+  // Spinner while nothing is loaded, or while the refetch's snapshot window
+  // does not match the toggle: a stale past-window snapshot must never flash
+  // ended events on /show-sells while the includePast: false fetch is in flight.
+  if (!state.loaded || state.includePast !== includePast) {
     return <LoadingState />;
   }
   return (
@@ -825,11 +956,13 @@ export const ScoutOpportunitiesPage: React.FC = () => {
   const { showAndSellId: encodedShowAndSellId } = useParams<{ showAndSellId?: string }>();
   const showAndSellId = encodedShowAndSellId ? decodeURIComponent(encodedShowAndSellId) : undefined;
   const [includePast, setIncludePast] = useState(false);
-  // A direct detail link always sees past events so an ended event never 404s.
-  const effectiveIncludePast = Boolean(showAndSellId) || includePast;
 
-  const state = useParentShowAndSells(effectiveIncludePast);
-  const actions = useSignupActions(state.refresh);
+  // The fetch window is resolved inside the hook from the CURRENT snapshot
+  // (see resolveEffectiveIncludePast): a direct detail link still always sees
+  // past events, but drilling into an event the list already loaded — and
+  // going back — refetches nothing.
+  const state = useParentShowAndSells(includePast, showAndSellId);
+  const actions = useSignupActions(state.refresh, showAndSellId);
 
   if (showAndSellId) {
     return <ShowSellsDetailView showAndSellId={showAndSellId} state={state} actions={actions} />;
