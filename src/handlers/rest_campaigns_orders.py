@@ -1524,31 +1524,41 @@ def _attach_join_guard_condition(uow: TransactUnitOfWork, db_cid: str, unit_orig
     )
 
 
+def _pre_check_create_idempotency(
+    caller_id: str,
+    db_cid: str,
+    idempotency_key: str | None,
+    payload: Mapping[str, Any],
+) -> tuple[tuple[IdempotencyGuard, str, str] | None, dict[str, Any] | None]:
+    if idempotency_key is None:
+        return None, None
+    guard = IdempotencyGuard(tables.unit_campaign_ledger.table_name)
+    scope = f"{db_cid}#{idempotency_key}"
+    fingerprint, replay = guard.check(actor_id=caller_id, op="createOrder", scope=scope, payload=payload)
+    if replay is not None:
+        return None, replay
+    return (guard, scope, fingerprint), None
+
+
 def _commit_create_order(
     uow: TransactUnitOfWork,
     *,
     caller_id: str,
-    db_cid: str,
-    idempotency_key: str | None,
+    pre_checked_idempotency: tuple[IdempotencyGuard, str, str] | None,
     payload: Mapping[str, Any],
     order_view: dict[str, Any],
     has_custody_writes: bool,
 ) -> HttpResponse:
     conflict_subcode = "CUSTODY_CHANGED" if has_custody_writes else None
     conflict_message = "Scout custody balance changed concurrently — please retry" if has_custody_writes else None
-    if idempotency_key is None:
+    if pre_checked_idempotency is None:
         uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
         return json_response(order_view, status_code=201)
-    guard = IdempotencyGuard(tables.unit_campaign_ledger.table_name)
-    op = "createOrder"
-    scope = f"{db_cid}#{idempotency_key}"
-    fingerprint, replay = guard.check(actor_id=caller_id, op=op, scope=scope, payload=payload)
-    if replay is not None:
-        return json_response(replay, status_code=201)
+    guard, scope, fingerprint = pre_checked_idempotency
     saved, _replayed = guard.commit_idempotent_with_status(
         uow,
         actor_id=caller_id,
-        op=op,
+        op="createOrder",
         scope=scope,
         payload=payload,
         result_payload=order_view,
@@ -1567,11 +1577,14 @@ def create_order(req: HttpRequest) -> HttpResponse:
     _check_no_price_fields(body)
     fulfillment_mode = validate_fulfillment_mode(body.get("fulfillmentMode"))
     idempotency_key = validate_optional_idempotency_key(body.get("idempotencyKey"))
+    db_cid = str(campaign["campaignId"])
+    pre_checked_idempotency, replay = _pre_check_create_idempotency(caller_id, db_cid, idempotency_key, body)
+    if replay is not None:
+        return json_response(replay, status_code=201)
     order_date, canonical_utc = _normalize_order_date(body.get("orderDate"))
     customer_fields = _create_customer_fields(body, order_date)
     products_map = _catalog_products_map(campaign)
     lines, total_cents = _build_create_lines(body.get("lineItems"), products_map)
-    db_cid = str(campaign["campaignId"])
     db_pid = str(campaign["profileId"])
     order_id = cast(str, build_order_id(db_cid, str(uuid.uuid4())))
     now = _now_iso()
@@ -1616,8 +1629,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
     return _commit_create_order(
         uow,
         caller_id=caller_id,
-        db_cid=db_cid,
-        idempotency_key=idempotency_key,
+        pre_checked_idempotency=pre_checked_idempotency,
         payload=body,
         order_view=_order_view(order_item),
         has_custody_writes=has_custody_writes,

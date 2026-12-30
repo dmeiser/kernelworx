@@ -324,3 +324,131 @@ def format_iso_date_in_tz(raw_iso: str | None, tz_name: str | None) -> str:
         return ""
     local_dt = parsed.astimezone(_resolve_zone(tz_name))
     return f"{_MONTH_ABBR[local_dt.month - 1]} {local_dt.day}, {local_dt.year}"
+
+
+_FRIENDLY_STATUS_LABELS: dict[str, str] = {
+    "SCHEDULED": "Scheduled",
+    "ACTIVE": "Active",
+    "ENDED": "Ended",
+    "FINALIZED": "Finalized",
+    "REOPENED": "Reopened",
+    "CANCELLED": "Cancelled",
+}
+_LOCAL_TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
+
+
+def require_valid_iana_timezone(tz_name: Any) -> ZoneInfo:
+    cleaned = tz_name.strip() if isinstance(tz_name, str) else ""
+    if not cleaned:
+        raise AppError(ErrorCode.INVALID_INPUT, "unitTimezone must be a valid IANA timezone")
+    try:
+        return ZoneInfo(cleaned)
+    except ZoneInfoNotFoundError, ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Invalid IANA timezone: {cleaned}") from None
+
+
+def _parse_local_date_part(date_str: Any) -> datetime.date:
+    cleaned = date_str.strip() if isinstance(date_str, str) else ""
+    if not _ISO_DATE_RE.fullmatch(cleaned):
+        raise AppError(ErrorCode.INVALID_INPUT, "date must use YYYY-MM-DD format")
+    try:
+        return datetime.date.fromisoformat(cleaned)
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, "date must be a valid calendar date") from None
+
+
+def _parse_local_time_part(time_str: Any) -> datetime.time:
+    cleaned = time_str.strip() if isinstance(time_str, str) else ""
+    if not _LOCAL_TIME_RE.fullmatch(cleaned):
+        raise AppError(ErrorCode.INVALID_INPUT, "time must be a valid HH:MM wall-clock time")
+    return datetime.time.fromisoformat(cleaned).replace(fold=0)
+
+
+def _wall_to_utc_fold0(wall: datetime.datetime, tz: ZoneInfo) -> datetime.datetime:
+    utc_dt = wall.replace(tzinfo=tz, fold=0).astimezone(datetime.UTC)
+    if utc_dt.astimezone(tz).replace(tzinfo=None) != wall.replace(tzinfo=None):
+        raise AppError(ErrorCode.INVALID_INPUT, "Local wall time is nonexistent due to a DST transition")
+    return utc_dt
+
+
+def _require_iso_datetime_utc(iso_str: str) -> datetime.datetime:
+    parsed = _parse_iso_datetime(iso_str)
+    if parsed is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "timestamp must be a valid ISO-8601 datetime")
+    return parsed
+
+
+def _format_utc_iso_z(dt: datetime.datetime) -> str:
+    utc_dt = dt.astimezone(datetime.UTC)
+    if utc_dt.microsecond:
+        return utc_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_local_date_time_in_tz(date_str: str, time_str: str, tz_name: str) -> str:
+    tz = require_valid_iana_timezone(tz_name)
+    wall = datetime.datetime.combine(_parse_local_date_part(date_str), _parse_local_time_part(time_str))
+    return _format_utc_iso_z(_wall_to_utc_fold0(wall, tz))
+
+
+def shift_local_date_in_tz(iso_str: str, date_shift_days: int, tz_name: str) -> str:
+    if isinstance(date_shift_days, bool) or not isinstance(date_shift_days, int):
+        raise AppError(ErrorCode.INVALID_INPUT, "date_shift_days must be an integer")
+    tz = require_valid_iana_timezone(tz_name)
+    local = _require_iso_datetime_utc(iso_str).astimezone(tz)
+    shifted_date = local.date() + datetime.timedelta(days=date_shift_days)
+    wall = datetime.datetime.combine(
+        shifted_date, datetime.time(local.hour, local.minute, local.second, local.microsecond)
+    )
+    return _format_utc_iso_z(_wall_to_utc_fold0(wall, tz))
+
+
+def wall_instant_round_trips(iso_str: str, tz_name: str) -> bool:
+    tz = require_valid_iana_timezone(tz_name)
+    parsed = _parse_iso_datetime(iso_str)
+    if parsed is None:
+        return False
+    local = parsed.astimezone(tz)
+    round_tripped = parse_local_date_time_in_tz(
+        local.date().isoformat(), f"{local.hour:02d}:{local.minute:02d}:{local.second:02d}", tz_name
+    )
+    return _require_iso_datetime_utc(round_tripped) == parsed
+
+
+def split_iso_to_local_date_time(iso_str: str, tz_name: str) -> tuple[str, str]:
+    tz = require_valid_iana_timezone(tz_name)
+    local = _require_iso_datetime_utc(iso_str).astimezone(tz)
+    return local.date().isoformat(), f"{local.hour:02d}:{local.minute:02d}"
+
+
+def _format_clock_12h(local_dt: datetime.datetime) -> str:
+    hour12 = local_dt.hour % 12 or 12
+    meridiem = "AM" if local_dt.hour < 12 else "PM"
+    return f"{hour12}:{local_dt.minute:02d} {meridiem}"
+
+
+def _format_abbr_date(local_dt: datetime.datetime) -> str:
+    return f"{_MONTH_ABBR[local_dt.month - 1]} {local_dt.day}, {local_dt.year}"
+
+
+def format_window_in_timezone(start_iso: str, end_iso: str, tz_name: str) -> str:
+    tz = require_valid_iana_timezone(tz_name)
+    start_local = _require_iso_datetime_utc(start_iso).astimezone(tz)
+    end_local = _require_iso_datetime_utc(end_iso).astimezone(tz)
+    start_clock = _format_clock_12h(start_local)
+    end_clock = _format_clock_12h(end_local)
+    tz_label = start_local.tzname()
+    if start_local.date() == end_local.date():
+        return f"{_format_abbr_date(start_local)}, {start_clock} \u2013 {end_clock} ({tz_label})"
+    return f"{_format_abbr_date(start_local)}, {start_clock} \u2013 {_format_abbr_date(end_local)}, {end_clock} ({tz_label})"
+
+
+def format_time_range_in_timezone(start_iso: str, end_iso: str, tz_name: str) -> str:
+    tz = require_valid_iana_timezone(tz_name)
+    start_local = _require_iso_datetime_utc(start_iso).astimezone(tz)
+    end_local = _require_iso_datetime_utc(end_iso).astimezone(tz)
+    return f"{_format_clock_12h(start_local)} \u2013 {_format_clock_12h(end_local)}"
+
+
+def format_friendly_status(status: str) -> str:
+    return _FRIENDLY_STATUS_LABELS.get(status) or status.replace("_", " ").strip().capitalize()

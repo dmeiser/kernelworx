@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime
+import re
+import uuid
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from datetime import time as dt_time
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import money
 
@@ -24,6 +28,8 @@ else:  # pragma: no cover
 
 SPLIT_METHODS: tuple[str, ...] = ("EQUAL", "TIME_WORKED")
 WE_OWE_FULFILLMENT_SOURCES: tuple[str, ...] = ("KERNEL_STOCK", "EXTERNAL_COUNCIL")
+WE_OWE_NORMALIZED_SOURCES: tuple[str, ...] = ("RESERVED_KERNEL", "COUNCIL_DIRECT")
+REMAINDER_MODES: tuple[str, ...] = ("SKIP", "SHORT_FINAL")
 BUILTIN_CASH_METHOD_CODE = "builtin:cash"
 BUILTIN_CHECK_METHOD_CODE = "builtin:check"
 BUILTIN_OTHER_METHOD_CODE = "builtin:other"
@@ -39,8 +45,11 @@ SALE_ALLOWED_STATUSES: frozenset[str] = frozenset({"ACTIVE", "ENDED", "REOPENED"
 WORK_ALLOWED_STATUSES: frozenset[str] = frozenset({"ACTIVE", "ENDED", "REOPENED"})
 
 MAX_SLOTS_PER_EVENT = 20
-MIN_SLOTS_PER_EVENT = 1
+MIN_SLOTS_PER_EVENT = 0
 MAX_SLOT_CAPACITY = 100
+MIN_BULK_DURATION_MINUTES = 5
+MAX_BULK_DURATION_MINUTES = 1440
+MAX_WORK_BATCH_ENTRIES = 98
 MAX_SLOT_LABEL_LENGTH = 100
 MAX_SALE_LINE_ITEMS = 15
 MAX_SALE_PRIOR_REVISIONS = 20
@@ -75,7 +84,7 @@ FORBIDDEN_SALE_PRICE_FIELDS: frozenset[str] = frozenset(
 @dataclass(frozen=True)
 class SlotSpec:
     slot_id: str
-    label: str
+    label: str | None
     start_at: str
     end_at: str
     capacity: int
@@ -386,8 +395,8 @@ def _validate_product_id_list(
 ) -> tuple[str, ...]:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
         raise AppError(ErrorCode.INVALID_INPUT, "productIds must be a list")
-    if not 1 <= len(raw) <= MAX_EVENT_PRODUCTS:
-        raise AppError(ErrorCode.INVALID_INPUT, f"productIds must contain 1 to {MAX_EVENT_PRODUCTS} items")
+    if not 0 <= len(raw) <= MAX_EVENT_PRODUCTS:
+        raise AppError(ErrorCode.INVALID_INPUT, f"productIds must contain 0 to {MAX_EVENT_PRODUCTS} items")
     seen: set[str] = set()
     cleaned_ids: list[str] = []
     for entry in raw:
@@ -432,7 +441,7 @@ def _validate_single_slot(
 ) -> SlotSpec:
     data = _require_mapping(raw, "Slot")
     slot_id = _normalize_slot_id(data.get("slotId"))
-    label = _require_bounded_text(data.get("label"), "slot label", MAX_SLOT_LABEL_LENGTH)
+    label = _optional_bounded_text(data.get("label"), "slot label", MAX_SLOT_LABEL_LENGTH)
     start_dt, end_dt = _require_interval(
         data.get("startAt", ""),
         data.get("endAt", ""),
@@ -510,8 +519,8 @@ def validate_event_create(
     split_method = _require_split_method(default_split_method if raw_split is None else raw_split)
     raw_we_owe = data.get("weOweEnabled")
     we_owe_enabled = False if raw_we_owe is None else _require_bool(raw_we_owe, "weOweEnabled")
-    product_ids = _validate_product_id_list(data.get("productIds"), valid_product_ids)
-    slots = validate_slots(data.get("slots"), start_dt, end_dt)
+    product_ids = _validate_product_id_list(data.get("productIds", []), valid_product_ids)
+    slots = validate_slots(data.get("slots", []), start_dt, end_dt)
     return EventCreateInput(
         location_name=location_name,
         address=address,
@@ -1405,3 +1414,447 @@ def build_finalization_snapshot(
         "approvedByAccountId": approved_by_account_id,
         "approvedAt": approved_at,
     }
+
+
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_WE_OWE_SOURCE_ALIASES: dict[str, str] = {
+    "RESERVED_KERNEL": "RESERVED_KERNEL",
+    "KERNEL_STOCK": "RESERVED_KERNEL",
+    "COUNCIL_DIRECT": "COUNCIL_DIRECT",
+    "EXTERNAL_COUNCIL": "COUNCIL_DIRECT",
+}
+
+
+def _require_iana_timezone(tz_name: Any) -> ZoneInfo:
+    cleaned = tz_name.strip() if isinstance(tz_name, str) else ""
+    if not cleaned:
+        raise AppError(ErrorCode.INVALID_INPUT, "tz_name must be a valid IANA timezone")
+    try:
+        return ZoneInfo(cleaned)
+    except ZoneInfoNotFoundError, ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Invalid IANA timezone: {cleaned}") from None
+
+
+def _wall_to_utc_fold0(wall: datetime, tz: ZoneInfo, label: str) -> datetime:
+    utc_dt = wall.replace(tzinfo=tz, fold=0).astimezone(UTC)
+    if utc_dt.astimezone(tz).replace(tzinfo=None) != wall.replace(tzinfo=None):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is nonexistent due to a DST transition")
+    return utc_dt
+
+
+def _parse_hhmm_time(raw: Any, label: str) -> dt_time:
+    cleaned = raw.strip() if isinstance(raw, str) else ""
+    if not _HHMM_RE.fullmatch(cleaned):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must use valid HH:MM format")
+    return dt_time.fromisoformat(cleaned)
+
+
+def _shift_local_instant_to_utc(iso_value: Any, date_shift_days: int, tz: ZoneInfo, label: str) -> datetime:
+    local = parse_iso_utc(iso_value, label).astimezone(tz)
+    new_date = local.date() + timedelta(days=date_shift_days)
+    wall = datetime.combine(new_date, dt_time(local.hour, local.minute, local.second, local.microsecond))
+    return _wall_to_utc_fold0(wall, tz, label)
+
+
+def _validate_bulk_generator_inputs(duration_minutes: Any, capacity: Any, remainder_mode: Any) -> tuple[int, int]:
+    duration = _require_int_in_range(
+        duration_minutes, "durationMinutes", minimum=MIN_BULK_DURATION_MINUTES, maximum=MAX_BULK_DURATION_MINUTES
+    )
+    cap = _require_int_in_range(capacity, "capacity", minimum=1, maximum=MAX_SLOT_CAPACITY)
+    if not isinstance(remainder_mode, str) or remainder_mode not in REMAINDER_MODES:
+        raise AppError(ErrorCode.INVALID_INPUT, "remainderMode must be SKIP or SHORT_FINAL")
+    return duration, cap
+
+
+def _bulk_window_bounds(
+    event_start_dt: datetime,
+    event_end_dt: datetime,
+    window_start_time: str,
+    window_end_time: str,
+    tz: ZoneInfo,
+) -> tuple[datetime, datetime, datetime, datetime]:
+    local_date = event_start_dt.astimezone(tz).date()
+    start_wall = datetime.combine(local_date, _parse_hhmm_time(window_start_time, "windowStartTime"))
+    end_wall = datetime.combine(local_date, _parse_hhmm_time(window_end_time, "windowEndTime"))
+    win_start_utc = _wall_to_utc_fold0(start_wall, tz, "windowStartTime")
+    win_end_utc = _wall_to_utc_fold0(end_wall, tz, "windowEndTime")
+    if win_end_utc <= win_start_utc:
+        raise AppError(ErrorCode.INVALID_INPUT, "windowEndTime must be after windowStartTime")
+    if win_start_utc < event_start_dt or win_end_utc > event_end_dt:
+        raise AppError(ErrorCode.INVALID_INPUT, "Bulk slot window must fall within the event window")
+    return start_wall, end_wall, win_start_utc, win_end_utc
+
+
+def _iter_bulk_wall_windows(
+    start_wall: datetime, end_wall: datetime, step: timedelta, remainder_mode: str
+) -> Iterator[tuple[datetime, datetime]]:
+    cursor = start_wall
+    while cursor + step <= end_wall:
+        yield cursor, cursor + step
+        cursor += step
+    if remainder_mode == "SHORT_FINAL" and cursor < end_wall:
+        yield cursor, end_wall
+
+
+def _utc_window_key(start_raw: str, end_raw: str) -> tuple[str, str]:
+    return format_iso_utc(parse_iso_utc(start_raw, "slot startAt")), format_iso_utc(
+        parse_iso_utc(end_raw, "slot endAt")
+    )
+
+
+def _existing_slot_window_keys(existing_slots: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
+    keys: set[tuple[str, str]] = set()
+    for raw in existing_slots:
+        item = _require_mapping(raw, "existing slot")
+        keys.add(_utc_window_key(str(item.get("startAt", "")), str(item.get("endAt", ""))))
+    return keys
+
+
+def _collect_generated_slot_specs(
+    start_wall: datetime,
+    end_wall: datetime,
+    *,
+    duration: int,
+    cap: int,
+    remainder_mode: str,
+    tz: ZoneInfo,
+    seen_keys: set[tuple[str, str]],
+) -> list[SlotSpec]:
+    generated: list[SlotSpec] = []
+    step = timedelta(minutes=duration)
+    for ws, we in _iter_bulk_wall_windows(start_wall, end_wall, step, remainder_mode):
+        s_utc = _wall_to_utc_fold0(ws, tz, "slot start")
+        e_utc = _wall_to_utc_fold0(we, tz, "slot end")
+        key = (format_iso_utc(s_utc), format_iso_utc(e_utc))
+        if key not in seen_keys:
+            seen_keys.add(key)
+            generated.append(SlotSpec(f"SLOT#{uuid.uuid4()}", None, key[0], key[1], cap))
+    return generated
+
+
+def generate_bulk_slots(
+    event_start_at: datetime | str,
+    event_end_at: datetime | str,
+    *,
+    window_start_time: str,
+    window_end_time: str,
+    duration_minutes: int,
+    capacity: int,
+    remainder_mode: str,
+    tz_name: str,
+    existing_slots: Sequence[Mapping[str, Any]] = (),
+) -> tuple[SlotSpec, ...]:
+    duration, cap = _validate_bulk_generator_inputs(duration_minutes, capacity, remainder_mode)
+    event_start_dt, event_end_dt = _require_interval(event_start_at, event_end_at)
+    tz = _require_iana_timezone(tz_name)
+    start_wall, end_wall, _win_start_utc, _win_end_utc = _bulk_window_bounds(
+        event_start_dt, event_end_dt, window_start_time, window_end_time, tz
+    )
+    seen_keys = _existing_slot_window_keys(existing_slots)
+    generated = _collect_generated_slot_specs(
+        start_wall, end_wall, duration=duration, cap=cap, remainder_mode=remainder_mode, tz=tz, seen_keys=seen_keys
+    )
+    if len(existing_slots) + len(generated) > MAX_SLOTS_PER_EVENT:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Total slots cannot exceed {MAX_SLOTS_PER_EVENT}")
+    return tuple(generated)
+
+
+def _stored_slot_parts(item: Mapping[str, Any]) -> tuple[str, str | None, int, int]:
+    slot_id = _normalize_slot_id(item.get("slotId"))
+    label = _optional_bounded_text(item.get("label"), "slot label", MAX_SLOT_LABEL_LENGTH)
+    capacity = money.parse_stored_cents(item.get("capacity"))
+    active_count = max(0, money.parse_stored_cents(item.get("activeCount")))
+    return slot_id, label, capacity, active_count
+
+
+def _check_rescheduled_containment(
+    start_dt: datetime, end_dt: datetime, new_start_utc: datetime, new_end_utc: datetime, slot_id: str
+) -> None:
+    if end_dt <= start_dt:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Slot window must end after it starts after rescheduling",
+            details={"subcode": "SLOT_WINDOW_COLLAPSED", "slotId": slot_id},
+        )
+    if start_dt < new_start_utc or end_dt > new_end_utc:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Slot window must fall within the rescheduled event window",
+            details={"subcode": "SLOT_OUTSIDE_EVENT_WINDOW", "slotId": slot_id},
+        )
+
+
+def _preserved_slot_spec(raw_slot: Mapping[str, Any], new_start_utc: datetime, new_end_utc: datetime) -> SlotSpec:
+    item = _require_mapping(raw_slot, "slot")
+    slot_id, label, capacity, active_count = _stored_slot_parts(item)
+    start_at = str(item.get("startAt", ""))
+    end_at = str(item.get("endAt", ""))
+    _check_rescheduled_containment(
+        parse_iso_utc(start_at, "slot startAt"),
+        parse_iso_utc(end_at, "slot endAt"),
+        new_start_utc,
+        new_end_utc,
+        slot_id,
+    )
+    return SlotSpec(slot_id, label, start_at, end_at, capacity, active_count)
+
+
+def _preserve_stored_slots(
+    existing_slots: Sequence[Mapping[str, Any]], new_start_utc: datetime, new_end_utc: datetime
+) -> tuple[SlotSpec, ...]:
+    return tuple(_preserved_slot_spec(s, new_start_utc, new_end_utc) for s in existing_slots)
+
+
+def _max_actual_minutes_for_slot(slot_id: str, max_by_slot: Mapping[str, int] | None) -> int:
+    if not max_by_slot:
+        return 0
+    raw = max_by_slot.get(slot_id)
+    if raw is None:
+        raw = max_by_slot.get(strip_prefix(slot_id))
+    return max(0, money.parse_stored_cents(raw))
+
+
+def _shifted_slot_spec(
+    raw_slot: Mapping[str, Any],
+    date_shift: int,
+    tz: ZoneInfo,
+    new_start_utc: datetime,
+    new_end_utc: datetime,
+    max_by_slot: Mapping[str, int] | None,
+) -> SlotSpec:
+    item = _require_mapping(raw_slot, "slot")
+    slot_id, label, capacity, active_count = _stored_slot_parts(item)
+    s_utc = _shift_local_instant_to_utc(item.get("startAt"), date_shift, tz, "slot startAt")
+    e_utc = _shift_local_instant_to_utc(item.get("endAt"), date_shift, tz, "slot endAt")
+    _check_rescheduled_containment(s_utc, e_utc, new_start_utc, new_end_utc, slot_id)
+    minutes = int((e_utc - s_utc).total_seconds() // 60)
+    if minutes < _max_actual_minutes_for_slot(slot_id, max_by_slot):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Shifted slot duration is less than confirmed work minutes",
+            details={"subcode": "SLOT_DURATION_BELOW_ACTUAL_MINUTES", "slotId": slot_id},
+        )
+    return SlotSpec(slot_id, label, format_iso_utc(s_utc), format_iso_utc(e_utc), capacity, active_count)
+
+
+def _check_shifted_slot_overlaps(specs: Sequence[SlotSpec]) -> None:
+    intervals = sorted((parse_iso_utc(s.start_at, "startAt"), parse_iso_utc(s.end_at, "endAt")) for s in specs)
+    for prev, curr in zip(intervals, intervals[1:]):
+        if curr[0] < prev[1]:
+            raise AppError(
+                ErrorCode.CONFLICT,
+                "Shifted slots overlap each other",
+                details={"subcode": "SLOT_OVERLAP"},
+            )
+
+
+def plan_reschedule_slots(
+    existing_slots: Sequence[Mapping[str, Any]],
+    *,
+    old_start_at: datetime | str,
+    old_end_at: datetime | str,
+    new_start_at: datetime | str,
+    new_end_at: datetime | str,
+    tz_name: str,
+    max_actual_minutes_by_slot: Mapping[str, int] | None = None,
+) -> tuple[SlotSpec, ...]:
+    tz = _require_iana_timezone(tz_name)
+    old_start_dt, _old_end_dt = _require_interval(
+        old_start_at, old_end_at, start_label="oldStartAt", end_label="oldEndAt"
+    )
+    new_start_dt, new_end_dt = _require_interval(
+        new_start_at, new_end_at, start_label="newStartAt", end_label="newEndAt"
+    )
+    date_shift = (new_start_dt.astimezone(tz).date() - old_start_dt.astimezone(tz).date()).days
+    if date_shift == 0:
+        return _preserve_stored_slots(existing_slots, new_start_dt, new_end_dt)
+    shifted = tuple(
+        _shifted_slot_spec(s, date_shift, tz, new_start_dt, new_end_dt, max_actual_minutes_by_slot)
+        for s in existing_slots
+    )
+    _check_shifted_slot_overlaps(shifted)
+    return shifted
+
+
+def compute_net_prior_return_variance(finalizations: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for snapshot in finalizations:
+        for raw_line in snapshot.get("returnLines") or ():
+            line = _require_mapping(raw_line, "returnLine")
+            pid = _require_bounded_text(line.get("productId"), "productId", 128)
+            variance = money.parse_stored_cents(line.get("actualReturnQty")) - money.parse_stored_cents(
+                line.get("expectedReturnQty")
+            )
+            totals[pid] = totals.get(pid, 0) + variance
+    return totals
+
+
+def _lookup_work_slot(slots_by_id: Mapping[str, Mapping[str, Any]], slot_id: str) -> Mapping[str, Any]:
+    found = slots_by_id.get(slot_id) or slots_by_id.get(strip_prefix(slot_id))
+    if found is None:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Unknown slotId: {slot_id}")
+    return _require_mapping(found, "slot")
+
+
+def _lookup_work_signup(
+    signups_by_key: Mapping[Any, Mapping[str, Any]], profile_id: str, slot_id: str
+) -> Mapping[str, Any]:
+    found = signups_by_key.get((profile_id, slot_id)) or signups_by_key.get(f"{profile_id}#{slot_id}")
+    if found is None:
+        raise AppError(
+            ErrorCode.CONFLICT, "Signup not found for work confirmation", details={"subcode": "SIGNUP_NOT_FOUND"}
+        )
+    signup = _require_mapping(found, "signup")
+    if signup.get("status", "ACTIVE") != "ACTIVE":
+        raise AppError(ErrorCode.CONFLICT, "Signup is not active", details={"subcode": "SIGNUP_NOT_ACTIVE"})
+    return signup
+
+
+def _slot_max_work_minutes(slot: Mapping[str, Any]) -> int:
+    start_dt, end_dt = _require_interval(
+        str(slot.get("startAt", "")), str(slot.get("endAt", "")), start_label="slot startAt", end_label="slot endAt"
+    )
+    return int((end_dt - start_dt).total_seconds() // 60)
+
+
+def _validate_batch_work_entry(
+    raw_entry: Any,
+    signups_by_key: Mapping[Any, Mapping[str, Any]],
+    slots_by_id: Mapping[str, Mapping[str, Any]],
+    seen: set[tuple[str, str]],
+) -> dict[str, Any]:
+    data = _require_mapping(raw_entry, "work entry")
+    slot_id = _normalize_slot_id(data.get("slotId"))
+    profile_id = _require_bounded_text(data.get("profileId") or data.get("scoutProfileId"), "profileId", 128)
+    pair = (profile_id, slot_id)
+    if pair in seen:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate work entry for {profile_id} and {slot_id}")
+    seen.add(pair)
+    slot = _lookup_work_slot(slots_by_id, slot_id)
+    _lookup_work_signup(signups_by_key, profile_id, slot_id)
+    minutes = _require_int_in_range(
+        data.get("actualMinutes"), "actualMinutes", minimum=0, maximum=_slot_max_work_minutes(slot)
+    )
+    return {"profileId": profile_id, "slotId": slot_id, "actualMinutes": minutes}
+
+
+def validate_batch_work_entries(
+    entries: Any,
+    *,
+    signups_by_key: Mapping[Any, Mapping[str, Any]],
+    slots_by_id: Mapping[str, Mapping[str, Any]],
+    max_entries: int = 98,
+) -> tuple[dict[str, Any], ...]:
+    if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
+        raise AppError(ErrorCode.INVALID_INPUT, "entries must be a list")
+    limit = _require_int_in_range(max_entries, "maxEntries", minimum=1, maximum=MAX_WORK_BATCH_ENTRIES)
+    if len(entries) > limit:
+        raise AppError(ErrorCode.INVALID_INPUT, f"entries must contain at most {limit} items")
+    seen: set[tuple[str, str]] = set()
+    return tuple(_validate_batch_work_entry(e, signups_by_key, slots_by_id, seen) for e in entries)
+
+
+def validate_optional_cancel_reason(raw: Any) -> str | None:
+    return _optional_bounded_text(raw, "reason", MAX_REASON_LENGTH)
+
+
+def normalize_we_owe_fulfillment_source(source: Any) -> str:
+    if not isinstance(source, str) or source not in _WE_OWE_SOURCE_ALIASES:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "source must be RESERVED_KERNEL or COUNCIL_DIRECT (legacy: KERNEL_STOCK, EXTERNAL_COUNCIL)",
+        )
+    return _WE_OWE_SOURCE_ALIASES[source]
+
+
+def plan_we_owe_fulfill_v2(obligation: Mapping[str, Any], qty: int, source: Any) -> WeOweTransitionPlan:
+    canonical = normalize_we_owe_fulfillment_source(source)
+    legacy = "KERNEL_STOCK" if canonical == "RESERVED_KERNEL" else "EXTERNAL_COUNCIL"
+    plan = plan_we_owe_fulfill(obligation, qty, legacy)
+    return replace(plan, source=canonical)
+
+
+def validate_required_reason(raw: Any, *, label: str = "reason") -> str:
+    return _require_bounded_text(raw, label, MAX_REASON_LENGTH)
+
+
+def build_sale_revision_entry(
+    sale: Mapping[str, Any], *, reason: str, edited_by: str, edited_at: str
+) -> dict[str, Any]:
+    data = _require_mapping(sale, "sale")
+    clean_reason = validate_required_reason(reason, label="reason")
+    editor = _require_bounded_text(edited_by, "editedByAccountId", 128)
+    edited_ts = format_iso_utc(parse_iso_utc(edited_at, "editedAt"))
+    return {
+        "revision": money.parse_stored_cents(data.get("revision")) or 1,
+        "reason": clean_reason,
+        "editedByAccountId": editor,
+        "editedAt": edited_ts,
+        "saleAt": data.get("saleAt"),
+        "totalCents": money.parse_stored_cents(data.get("totalCents")),
+        "paymentMethodSnapshot": copy.deepcopy(data.get("paymentMethodSnapshot")),
+        "lineItems": _copy_dict_list(data.get("lineItems")),
+        "buyerName": data.get("buyerName"),
+        "buyerPhone": data.get("buyerPhone"),
+        "buyerEmail": data.get("buyerEmail"),
+    }
+
+
+def resolve_default_sale_at(
+    raw_sale_at: Any,
+    *,
+    event_start_at: datetime | str,
+    event_end_at: datetime | str,
+    now_iso: datetime | str,
+    existing_sale_at: str | None = None,
+) -> str:
+    if isinstance(raw_sale_at, str) and raw_sale_at.strip():
+        return format_iso_utc(parse_iso_utc(raw_sale_at, "saleAt"))
+    if existing_sale_at is not None:
+        return format_iso_utc(parse_iso_utc(existing_sale_at, "saleAt"))
+    start_dt, end_dt = _require_interval(event_start_at, event_end_at)
+    now_dt = _to_utc_dt(now_iso, "now")
+    return format_iso_utc(min(max(now_dt, start_dt), end_dt))
+
+
+def _validate_return_line_reason(raw_line: Any) -> dict[str, Any]:
+    line = _require_mapping(raw_line, "return line")
+    cleaned = _optional_bounded_text(line.get("varianceReason"), "varianceReason", MAX_REASON_LENGTH)
+    actual = money.parse_stored_cents(line.get("actualReturnQty"))
+    expected = money.parse_stored_cents(line.get("expectedReturnQty"))
+    if actual != expected and cleaned is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "varianceReason is required when actualReturnQty differs from expected")
+    result = copy.deepcopy(dict(line))
+    result["varianceReason"] = cleaned
+    return result
+
+
+def validate_return_line_variance_reasons(return_lines: Any) -> list[dict[str, Any]]:
+    if not isinstance(return_lines, Sequence) or isinstance(return_lines, (str, bytes)):
+        raise AppError(ErrorCode.INVALID_INPUT, "returnLines must be a list")
+    return [_validate_return_line_reason(ln) for ln in return_lines]
+
+
+def validate_rounding_draft_strict(
+    rounding_draft: Any,
+    *,
+    eligible_scouts: Collection[str],
+    unassigned_cents: Any,
+) -> dict[str, int]:
+    draft = {} if rounding_draft is None else _require_mapping(rounding_draft, "roundingDraft")
+    limit = _require_int_in_range(unassigned_cents, "unassignedCents", minimum=0, maximum=10**12)
+    cleaned: dict[str, int] = {}
+    total = 0
+    for raw_pid, raw_cents in draft.items():
+        if raw_pid not in eligible_scouts:
+            raise AppError(ErrorCode.INVALID_INPUT, f"Rounding recipient has no confirmed work: {raw_pid}")
+        cents = _require_int_in_range(raw_cents, "roundingCents", minimum=0, maximum=10**12)
+        cleaned[str(raw_pid)] = cents
+        total += cents
+    if total > limit:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Rounding assignments exceed unassigned cents",
+            details={"subcode": "UNASSIGNED_ROUNDING_CENTS", "unassignedCents": limit},
+        )
+    return cleaned

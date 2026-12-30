@@ -1036,15 +1036,17 @@ data "aws_iam_policy_document" "lambda_show_sell_ops_dynamodb" {
     resources = concat(local.show_sell_ops_table_arns, local.show_sell_ops_index_arns)
   }
 
-  # Cancellations, voids, and closes use status updates (no standalone
-  # DeleteItem); TransactWriteItems remains required for atomic commits (IAM
-  # cannot restrict individual Put, Update, or Delete operations inside a
-  # DynamoDB transaction).
+  # Cancellations, voids, and closes otherwise use status updates; DeleteItem
+  # is granted for atomic COMMIT# row deletion inside TransactWriteItems on
+  # event reschedule/cancel and signup cancel. TransactWriteItems remains
+  # required for atomic commits (IAM cannot restrict individual Put, Update,
+  # or Delete operations inside a DynamoDB transaction).
   statement {
     effect = "Allow"
     actions = [
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
       "dynamodb:ConditionCheckItem",
       "dynamodb:TransactWriteItems",
     ]

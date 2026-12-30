@@ -55,7 +55,7 @@ def test_module_has_zero_boto_imports_and_constants() -> None:
 
     assert ss.SPLIT_METHODS == ("EQUAL", "TIME_WORKED")
     assert ss.MAX_SLOTS_PER_EVENT == 20
-    assert ss.MIN_SLOTS_PER_EVENT == 1
+    assert ss.MIN_SLOTS_PER_EVENT == 0
     assert ss.MAX_SLOT_CAPACITY == 100
     assert ss.MAX_SALE_LINE_ITEMS == 15
     assert ss.MAX_EVENT_PRODUCTS == 25
@@ -211,12 +211,6 @@ def test_event_create_patch_cancel_and_slots() -> None:
             "locationName": "X",
             "startAt": "2026-10-10T15:00:00Z",
             "endAt": "2026-10-10T18:00:00Z",
-            "productIds": [],
-        },
-        {
-            "locationName": "X",
-            "startAt": "2026-10-10T15:00:00Z",
-            "endAt": "2026-10-10T18:00:00Z",
             "productIds": ["PRODUCT#unknown"],
         },
         {
@@ -331,9 +325,29 @@ def test_event_create_patch_cancel_and_slots() -> None:
         )
     assert delete_active.value.details["subcode"] == "SLOT_HAS_ACTIVE_SIGNUPS"
 
+    assert ss.validate_slots([], "2026-10-10T15:00:00Z", "2026-10-10T18:00:00Z") == ()
+    with pytest.raises(AppError):
+        ss.validate_slots(
+            [_slot_row("s", "2026-10-10T15:00:00Z", "2026-10-10T16:00:00Z")] * 21,
+            "2026-10-10T15:00:00Z",
+            "2026-10-10T18:00:00Z",
+        )
+    with pytest.raises(AppError):
+        ss.validate_event_create(
+            {
+                "locationName": "Booth",
+                "startAt": "2026-10-10T15:00:00Z",
+                "endAt": "2026-10-10T18:00:00Z",
+                "productIds": [f"PRODUCT#p{i}" for i in range(26)],
+            }
+        )
+    empty_created = ss.validate_event_create(
+        {"locationName": "Booth", "startAt": "2026-10-10T15:00:00Z", "endAt": "2026-10-10T18:00:00Z"}
+    )
+    assert empty_created.slots == () and empty_created.product_ids == ()
+
     for bad_slots in (
         "not-list",
-        [],
         [
             {
                 "slotId": 123,
@@ -988,3 +1002,596 @@ def test_finalization_cash_splits_reopen_02_and_snapshot() -> None:
         [{"productId": CARAMEL, "allocatedQty": 1, "immediateSoldQty": 1, "actualReturnQty": 0}],
     )
     assert re_deltas[0].balance_delta == -1
+
+
+TZ_DENVER = "America/Denver"
+
+
+def _slot_row(
+    slot_id: str,
+    start_at: str,
+    end_at: str,
+    *,
+    label: Any = "Shift",
+    capacity: int = 4,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "slotId": slot_id,
+        "startAt": start_at,
+        "endAt": end_at,
+        "capacity": capacity,
+    }
+    if label is not None:
+        row["label"] = label
+    return row
+
+
+def test_optional_slot_label_and_optional_cancel_reason() -> None:
+    slots = ss.validate_slots(
+        [
+            _slot_row("s1", "2026-10-10T15:00:00Z", "2026-10-10T16:00:00Z", label=None),
+            _slot_row("s2", "2026-10-10T16:00:00Z", "2026-10-10T17:00:00Z", label="   "),
+            _slot_row("s3", "2026-10-10T17:00:00Z", "2026-10-10T18:00:00Z", label="  Booth  "),
+        ],
+        "2026-10-10T15:00:00Z",
+        "2026-10-10T18:00:00Z",
+    )
+    assert [s.label for s in slots] == [None, None, "Booth"]
+    assert slots[0].to_dict()["label"] is None
+    with pytest.raises(AppError):
+        ss.validate_slots(
+            [_slot_row("s4", "2026-10-10T15:00:00Z", "2026-10-10T16:00:00Z", label="x" * 101)],
+            "2026-10-10T15:00:00Z",
+            "2026-10-10T18:00:00Z",
+        )
+
+    assert ss.validate_optional_cancel_reason(None) is None
+    assert ss.validate_optional_cancel_reason("   ") is None
+    assert ss.validate_optional_cancel_reason("  Weather  ") == "Weather"
+    assert ss.validate_optional_cancel_reason("x" * 500) == "x" * 500
+    for bad in ("x" * 501, 123, "bad\x00reason"):
+        with pytest.raises(AppError) as exc:
+            ss.validate_optional_cancel_reason(bad)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_generate_bulk_slots_happy_remainder_and_dedup() -> None:
+    start, end = "2026-10-10T15:00:00Z", "2026-10-10T19:00:00Z"
+    generated = ss.generate_bulk_slots(
+        start,
+        end,
+        window_start_time="09:00",
+        window_end_time="10:15",
+        duration_minutes=60,
+        capacity=2,
+        remainder_mode="SHORT_FINAL",
+        tz_name=TZ_DENVER,
+    )
+    assert [(s.start_at, s.end_at) for s in generated] == [
+        ("2026-10-10T15:00:00Z", "2026-10-10T16:00:00Z"),
+        ("2026-10-10T16:00:00Z", "2026-10-10T16:15:00Z"),
+    ]
+    assert all(s.label is None and s.capacity == 2 and s.slot_id.startswith("SLOT#") for s in generated)
+    assert generated[0].slot_id != generated[1].slot_id
+
+    skip = ss.generate_bulk_slots(
+        start,
+        end,
+        window_start_time=" 09:00 ",
+        window_end_time="10:15",
+        duration_minutes=60,
+        capacity=3,
+        remainder_mode="SKIP",
+        tz_name=TZ_DENVER,
+    )
+    assert len(skip) == 1 and skip[0].end_at == "2026-10-10T16:00:00Z"
+
+    exact = ss.generate_bulk_slots(
+        start,
+        end,
+        window_start_time="09:00",
+        window_end_time="10:00",
+        duration_minutes=60,
+        capacity=1,
+        remainder_mode="SHORT_FINAL",
+        tz_name=TZ_DENVER,
+    )
+    assert len(exact) == 1
+
+    # Identical window in existing_slots (non-canonical offset string) is skipped.
+    deduped = ss.generate_bulk_slots(
+        start,
+        end,
+        window_start_time="09:00",
+        window_end_time="10:15",
+        duration_minutes=60,
+        capacity=2,
+        remainder_mode="SKIP",
+        tz_name=TZ_DENVER,
+        existing_slots=[{"startAt": "2026-10-10T09:00:00-06:00", "endAt": "2026-10-10T10:00:00-06:00"}],
+    )
+    assert deduped == ()
+
+
+def test_generate_bulk_slots_validation_errors() -> None:
+    start, end = "2026-10-10T15:00:00Z", "2026-10-10T19:00:00Z"
+    base: dict[str, Any] = {
+        "window_start_time": "09:00",
+        "window_end_time": "11:00",
+        "duration_minutes": 30,
+        "capacity": 2,
+        "remainder_mode": "SKIP",
+        "tz_name": TZ_DENVER,
+    }
+    overrides = [
+        {"duration_minutes": 4},
+        {"duration_minutes": 1441},
+        {"duration_minutes": True},
+        {"capacity": 0},
+        {"capacity": 101},
+        {"remainder_mode": "BOGUS"},
+        {"remainder_mode": None},
+        {"window_start_time": "10:00", "window_end_time": "10:00"},
+        {"window_start_time": "10:30", "window_end_time": "10:00"},
+        {"window_start_time": "24:00"},
+        {"window_start_time": "9:00"},
+        {"window_start_time": None},
+        {"window_end_time": "bad"},
+        {"window_start_time": "08:00"},  # before event start (09:00 MDT)
+        {"window_start_time": "11:00", "window_end_time": "13:15"},  # end 13:15 inside? beyond 13:00 end
+        {"window_start_time": "12:30", "window_end_time": "13:30"},  # end after event end (13:00 MDT)
+        {"tz_name": "Not/AZone"},
+        {"tz_name": ""},
+    ]
+    for patch in overrides:
+        with pytest.raises(AppError) as exc:
+            ss.generate_bulk_slots(start, end, **{**base, **patch})
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT, patch
+
+    # Max slot count: 19 existing + 2 generated > 20.
+    existing = [{"startAt": "2026-10-09T15:00:00Z", "endAt": "2026-10-09T16:00:00Z"} for _ in range(19)]
+    with pytest.raises(AppError) as cap_exc:
+        ss.generate_bulk_slots(start, end, **{**base, "window_end_time": "10:00", "existing_slots": existing})
+    assert cap_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_generate_bulk_slots_spring_forward_gap_rejected() -> None:
+    with pytest.raises(AppError) as exc:
+        ss.generate_bulk_slots(
+            "2026-03-08T14:00:00Z",
+            "2026-03-08T21:00:00Z",
+            window_start_time="02:30",
+            window_end_time="04:00",
+            duration_minutes=30,
+            capacity=2,
+            remainder_mode="SKIP",
+            tz_name=TZ_DENVER,
+        )
+    assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_plan_reschedule_slots_same_day_verbatim_and_containment() -> None:
+    stored = [
+        _slot_row("SLOT#fold1", "2026-11-01T07:30:00Z", "2026-11-01T08:30:00Z", label=None),
+        _slot_row("SLOT#b", "2026-11-01T08:30:00Z", "2026-11-01T09:00:00Z", label="Late"),
+    ]
+    out = ss.plan_reschedule_slots(
+        stored,
+        old_start_at="2026-11-01T07:00:00Z",
+        old_end_at="2026-11-01T10:00:00Z",
+        new_start_at="2026-11-01T07:30:00Z",
+        new_end_at="2026-11-01T09:30:00Z",
+        tz_name=TZ_DENVER,
+    )
+    # Local start date is still 2026-11-01 -> date_shift == 0 preserves strings verbatim incl. fold=1.
+    assert out[0].start_at == "2026-11-01T07:30:00Z" and out[0].end_at == "2026-11-01T08:30:00Z"
+    assert out[0].label is None and out[1].label == "Late" and out[1].active_count == 0
+
+    # New window starts later in UTC but same local date -> outside containment.
+    with pytest.raises(AppError) as outside:
+        ss.plan_reschedule_slots(
+            stored,
+            old_start_at="2026-11-01T07:00:00Z",
+            old_end_at="2026-11-01T10:00:00Z",
+            new_start_at="2026-11-01T07:45:00Z",
+            new_end_at="2026-11-01T09:30:00Z",
+            tz_name=TZ_DENVER,
+        )
+    assert outside.value.error_code == ErrorCode.CONFLICT
+    assert outside.value.details["subcode"] == "SLOT_OUTSIDE_EVENT_WINDOW"
+
+    with pytest.raises(AppError) as collapsed_stored:
+        ss.plan_reschedule_slots(
+            [_slot_row("s1", "2026-11-01T07:30:00Z", "2026-11-01T07:30:00Z")],
+            old_start_at="2026-11-01T07:00:00Z",
+            old_end_at="2026-11-01T10:00:00Z",
+            new_start_at="2026-11-01T07:00:00Z",
+            new_end_at="2026-11-01T10:00:00Z",
+            tz_name=TZ_DENVER,
+        )
+    assert collapsed_stored.value.details["subcode"] == "SLOT_WINDOW_COLLAPSED"
+
+    with pytest.raises(AppError):
+        ss.plan_reschedule_slots(
+            [],
+            old_start_at="bad",
+            old_end_at="2026-11-01T10:00:00Z",
+            new_start_at="2026-11-01T07:00:00Z",
+            new_end_at="2026-11-01T10:00:00Z",
+            tz_name=TZ_DENVER,
+        )
+    with pytest.raises(AppError):
+        ss.plan_reschedule_slots(
+            [],
+            old_start_at="2026-11-01T07:00:00Z",
+            old_end_at="2026-11-01T10:00:00Z",
+            new_start_at="2026-11-01T11:00:00Z",
+            new_end_at="2026-11-01T10:00:00Z",
+            tz_name=TZ_DENVER,
+        )
+    with pytest.raises(AppError):
+        ss.plan_reschedule_slots(
+            [],
+            old_start_at="2026-11-01T07:00:00Z",
+            old_end_at="2026-11-01T10:00:00Z",
+            new_start_at="2026-11-01T07:00:00Z",
+            new_end_at="2026-11-01T10:00:00Z",
+            tz_name="",
+        )
+
+
+def test_plan_reschedule_slots_cross_day_rules() -> None:
+    # Ordinary +1 day shift (local 10:00-11:00 MDT).
+    slots = [_slot_row("SLOT#a", "2026-10-10T16:00:00Z", "2026-10-10T17:00:00Z", label="A")]
+    shifted = ss.plan_reschedule_slots(
+        slots,
+        old_start_at="2026-10-10T15:00:00Z",
+        old_end_at="2026-10-10T20:00:00Z",
+        new_start_at="2026-10-11T15:00:00Z",
+        new_end_at="2026-10-11T20:00:00Z",
+        tz_name=TZ_DENVER,
+    )
+    assert shifted[0].start_at == "2026-10-11T16:00:00Z" and shifted[0].end_at == "2026-10-11T17:00:00Z"
+
+    # max_actual_minutes_by_slot lookup variants: full SLOT# key, raw key, missing -> 0, empty dict.
+    assert (
+        ss.plan_reschedule_slots(
+            slots,
+            old_start_at="2026-10-10T15:00:00Z",
+            old_end_at="2026-10-10T20:00:00Z",
+            new_start_at="2026-10-11T15:00:00Z",
+            new_end_at="2026-10-11T20:00:00Z",
+            tz_name=TZ_DENVER,
+            max_actual_minutes_by_slot={"SLOT#a": 60, "SLOT#b": 0},
+        )[0].start_at
+        == "2026-10-11T16:00:00Z"
+    )
+    assert ss.plan_reschedule_slots(
+        [_slot_row("SLOT#b", "2026-10-10T16:00:00Z", "2026-10-10T17:00:00Z")],
+        old_start_at="2026-10-10T15:00:00Z",
+        old_end_at="2026-10-10T20:00:00Z",
+        new_start_at="2026-10-11T15:00:00Z",
+        new_end_at="2026-10-11T20:00:00Z",
+        tz_name=TZ_DENVER,
+        max_actual_minutes_by_slot={"b": 45},
+    )
+    with pytest.raises(AppError) as below_min:
+        ss.plan_reschedule_slots(
+            slots,
+            old_start_at="2026-10-10T15:00:00Z",
+            old_end_at="2026-10-10T20:00:00Z",
+            new_start_at="2026-10-11T15:00:00Z",
+            new_end_at="2026-10-11T20:00:00Z",
+            tz_name=TZ_DENVER,
+            max_actual_minutes_by_slot={"SLOT#a": 90},
+        )
+    assert below_min.value.error_code == ErrorCode.CONFLICT
+    assert below_min.value.details["subcode"] == "SLOT_DURATION_BELOW_ACTUAL_MINUTES"
+
+    # Cross-day shifted slot outside new event window -> 409 CONFLICT.
+    with pytest.raises(AppError) as out_err:
+        ss.plan_reschedule_slots(
+            slots,
+            old_start_at="2026-10-10T15:00:00Z",
+            old_end_at="2026-10-10T20:00:00Z",
+            new_start_at="2026-10-11T15:00:00Z",
+            new_end_at="2026-10-11T16:30:00Z",
+            tz_name=TZ_DENVER,
+        )
+    assert out_err.value.details["subcode"] == "SLOT_OUTSIDE_EVENT_WINDOW"
+
+    # Spring-forward nonexistent shifted time -> 400 INVALID_INPUT.
+    gap_slot = [_slot_row("g", "2026-03-07T09:30:00Z", "2026-03-07T10:00:00Z")]  # 02:30 local MST
+    with pytest.raises(AppError) as gap_exc:
+        ss.plan_reschedule_slots(
+            gap_slot,
+            old_start_at="2026-03-07T14:00:00Z",
+            old_end_at="2026-03-07T20:00:00Z",
+            new_start_at="2026-03-08T14:00:00Z",
+            new_end_at="2026-03-08T20:00:00Z",
+            tz_name=TZ_DENVER,
+        )
+    assert gap_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    # Collapsed fall-back window (wall 01:30 -> 01:15 across fold boundary) -> 409 CONFLICT.
+    with pytest.raises(AppError) as coll:
+        ss.plan_reschedule_slots(
+            [_slot_row("c", "2026-11-01T07:30:00Z", "2026-11-01T08:15:00Z")],
+            old_start_at="2026-11-01T06:00:00Z",
+            old_end_at="2026-11-01T10:00:00Z",
+            new_start_at="2026-11-03T14:00:00Z",
+            new_end_at="2026-11-03T20:00:00Z",
+            tz_name=TZ_DENVER,
+        )
+    assert coll.value.error_code == ErrorCode.CONFLICT
+    assert coll.value.details["subcode"] == "SLOT_WINDOW_COLLAPSED"
+
+    # Fold-separated non-overlapping UTC slots become wall-overlapping under fold=0 -> 409 CONFLICT.
+    fold_a = _slot_row("a", "2026-11-01T07:00:00Z", "2026-11-01T07:30:00Z")  # local 01:00-01:30 fold0
+    fold_b = _slot_row("b", "2026-11-01T08:10:00Z", "2026-11-01T08:40:00Z")  # local 01:10-01:40 fold1
+    with pytest.raises(AppError) as overlap:
+        ss.plan_reschedule_slots(
+            [fold_a, fold_b],
+            old_start_at="2026-11-01T06:00:00Z",
+            old_end_at="2026-11-01T10:00:00Z",
+            new_start_at="2026-11-02T07:00:00Z",
+            new_end_at="2026-11-02T20:00:00Z",
+            tz_name=TZ_DENVER,
+        )
+    assert overlap.value.error_code == ErrorCode.CONFLICT
+    assert overlap.value.details["subcode"] == "SLOT_OVERLAP"
+
+    # Two non-overlapping cross-day shifted slots pass intra-event overlap check.
+    two_ok = ss.plan_reschedule_slots(
+        [
+            _slot_row("s1", "2026-10-10T16:00:00Z", "2026-10-10T17:00:00Z"),
+            _slot_row("s2", "2026-10-10T17:00:00Z", "2026-10-10T18:00:00Z"),
+        ],
+        old_start_at="2026-10-10T15:00:00Z",
+        old_end_at="2026-10-10T20:00:00Z",
+        new_start_at="2026-10-11T15:00:00Z",
+        new_end_at="2026-10-11T20:00:00Z",
+        tz_name=TZ_DENVER,
+    )
+    assert len(two_ok) == 2
+
+
+def test_compute_net_prior_return_variance() -> None:
+    finals = [
+        {
+            "sk": "FINAL#1",
+            "returnLines": [
+                {"productId": "P1", "expectedReturnQty": 10, "actualReturnQty": 8},
+                {"productId": "P2", "expectedReturnQty": 5, "actualReturnQty": 5},
+            ],
+        },
+        {
+            "sk": "FINAL#2",
+            "returnLines": [
+                {"productId": "P1", "expectedReturnQty": 9, "actualReturnQty": 9},
+                {"productId": "P3", "expectedReturnQty": 2, "actualReturnQty": 4},
+            ],
+        },
+        {"sk": "FINAL#3"},
+        {"returnLines": []},
+    ]
+    assert ss.compute_net_prior_return_variance(finals) == {"P1": -2, "P2": 0, "P3": 2}
+    assert ss.compute_net_prior_return_variance([]) == {}
+
+
+def test_validate_batch_work_entries() -> None:
+    slots_by_id = {
+        "SLOT#s1": {"startAt": "2026-10-10T15:00:00Z", "endAt": "2026-10-10T16:30:00Z"},
+        "s2": {"startAt": "2026-10-10T16:30:00Z", "endAt": "2026-10-10T17:00:00Z"},
+    }
+    signups = {
+        ("PROFILE#p1", "SLOT#s1"): {"status": "ACTIVE"},
+        "PROFILE#p2#SLOT#s2": {"status": "ACTIVE"},
+        ("PROFILE#p3", "SLOT#s1"): {"status": "CANCELLED"},
+    }
+    out = ss.validate_batch_work_entries(
+        [
+            {"profileId": "PROFILE#p1", "slotId": "s1", "actualMinutes": 90},
+            {"scoutProfileId": "PROFILE#p2", "slotId": "SLOT#s2", "actualMinutes": 0},
+        ],
+        signups_by_key=signups,
+        slots_by_id=slots_by_id,
+    )
+    assert out == (
+        {"profileId": "PROFILE#p1", "slotId": "SLOT#s1", "actualMinutes": 90},
+        {"profileId": "PROFILE#p2", "slotId": "SLOT#s2", "actualMinutes": 0},
+    )
+    # Default status ACTIVE when omitted; tuple key match works.
+    assert ss.validate_batch_work_entries(
+        [{"profileId": "PROFILE#p2", "slotId": "s2", "actualMinutes": 10}],
+        signups_by_key={("PROFILE#p2", "SLOT#s2"): {"status": "ACTIVE"}},
+        slots_by_id=slots_by_id,
+    )
+    assert ss.validate_batch_work_entries([], signups_by_key=signups, slots_by_id=slots_by_id) == ()
+
+    bad_calls = [
+        ("not-list", {}, {}),
+        (b"bytes", {}, {}),
+        ([1], {}, {}),  # non-mapping entry
+    ]
+    for entries, sg, sl in bad_calls:
+        with pytest.raises(AppError):
+            ss.validate_batch_work_entries(entries, signups_by_key=sg, slots_by_id=sl)
+
+    for entries, sg, sl, code in [
+        (
+            [{"profileId": "PROFILE#p1", "slotId": "s1", "actualMinutes": 1}] * 2,
+            signups,
+            slots_by_id,
+            ErrorCode.INVALID_INPUT,
+        ),
+        ([{"profileId": "P", "slotId": "nope", "actualMinutes": 1}], signups, slots_by_id, ErrorCode.INVALID_INPUT),
+        ([{"profileId": "MISSING", "slotId": "s1", "actualMinutes": 1}], signups, slots_by_id, ErrorCode.CONFLICT),
+        ([{"profileId": "PROFILE#p3", "slotId": "s1", "actualMinutes": 1}], signups, slots_by_id, ErrorCode.CONFLICT),
+        (
+            [{"profileId": "PROFILE#p1", "slotId": "s1", "actualMinutes": 91}],
+            signups,
+            slots_by_id,
+            ErrorCode.INVALID_INPUT,
+        ),
+        (
+            [{"profileId": "PROFILE#p1", "slotId": "s1", "actualMinutes": -1}],
+            signups,
+            slots_by_id,
+            ErrorCode.INVALID_INPUT,
+        ),
+        (
+            [{"profileId": "PROFILE#p1", "slotId": "s1", "actualMinutes": True}],
+            signups,
+            slots_by_id,
+            ErrorCode.INVALID_INPUT,
+        ),
+        ([{"slotId": "s1", "actualMinutes": 10}], signups, slots_by_id, ErrorCode.INVALID_INPUT),  # no profile id
+    ]:
+        with pytest.raises(AppError) as exc:
+            ss.validate_batch_work_entries(entries, signups_by_key=sg, slots_by_id=sl)
+        assert exc.value.error_code == code
+
+    with pytest.raises(AppError):
+        ss.validate_batch_work_entries(
+            [{"profileId": "PROFILE#p1", "slotId": "s1", "actualMinutes": 1}] * 2,
+            signups_by_key=signups,
+            slots_by_id=slots_by_id,
+            max_entries=2,  # passes length check, fails duplicate check
+        )
+    for bad_max in (0, 99):
+        with pytest.raises(AppError):
+            ss.validate_batch_work_entries([], signups_by_key=signups, slots_by_id=slots_by_id, max_entries=bad_max)
+    with pytest.raises(AppError):
+        ss.validate_batch_work_entries([{}, {}], signups_by_key=signups, slots_by_id=slots_by_id, max_entries=1)
+    # Inverted slot interval in slots_by_id fails interval validation.
+    with pytest.raises(AppError):
+        ss.validate_batch_work_entries(
+            [{"profileId": "PROFILE#p1", "slotId": "s1", "actualMinutes": 1}],
+            signups_by_key=signups,
+            slots_by_id={"SLOT#s1": {"startAt": "2026-10-10T17:00:00Z", "endAt": "2026-10-10T16:00:00Z"}},
+        )
+
+
+def test_we_owe_normalization_and_plan_v2_and_plan_fulfill_compat() -> None:
+    for raw, expected in (
+        ("RESERVED_KERNEL", "RESERVED_KERNEL"),
+        ("KERNEL_STOCK", "RESERVED_KERNEL"),
+        ("COUNCIL_DIRECT", "COUNCIL_DIRECT"),
+        ("EXTERNAL_COUNCIL", "COUNCIL_DIRECT"),
+    ):
+        assert ss.normalize_we_owe_fulfillment_source(raw) == expected
+    for bad in ("SCOUT_CUSTODY", "", None, 123, ["KERNEL_STOCK"]):
+        with pytest.raises(AppError) as exc:
+            ss.normalize_we_owe_fulfillment_source(bad)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    ob = {"status": "OPEN", "fulfilledQty": 0, "cancelledQty": 0, "remainingQty": 4, "reservedQty": 2, "version": 1}
+    v2_k = ss.plan_we_owe_fulfill_v2(ob, 1, "RESERVED_KERNEL")
+    assert v2_k.source == "RESERVED_KERNEL" and v2_k.kernel_physical_delta == -1
+    v2_c = ss.plan_we_owe_fulfill_v2(ob, 1, "COUNCIL_DIRECT")
+    assert v2_c.source == "COUNCIL_DIRECT" and v2_c.kernel_physical_delta == 0
+    assert ss.plan_we_owe_fulfill_v2(ob, 1, "KERNEL_STOCK").source == "RESERVED_KERNEL"
+    # Legacy plan_we_owe_fulfill unchanged for Wave 1 callers.
+    assert ss.plan_we_owe_fulfill(ob, 1, "KERNEL_STOCK").source == "KERNEL_STOCK"
+    assert ss.plan_we_owe_fulfill(ob, 1, "EXTERNAL_COUNCIL").source == "EXTERNAL_COUNCIL"
+
+
+def test_sale_revision_reason_and_default_sale_at() -> None:
+    assert ss.validate_required_reason("  Typo fix ", label="Correction Reason") == "Typo fix"
+    for bad in (None, "", "   ", "x" * 501, 42):
+        with pytest.raises(AppError):
+            ss.validate_required_reason(bad)
+
+    sale = {
+        "saleId": "SALE#1",
+        "revision": 3,
+        "saleAt": "2026-10-10T16:00:00Z",
+        "totalCents": 5000,
+        "paymentMethodSnapshot": {"methodCode": "builtin:cash"},
+        "lineItems": [{"productId": "P1", "immediateQty": 2}],
+        "buyerName": "Pat",
+    }
+    rev = ss.build_sale_revision_entry(
+        sale, reason="  Qty fix ", edited_by="ACCOUNT#admin", edited_at="2026-10-10T17:00:00Z"
+    )
+    assert rev["revision"] == 3 and rev["reason"] == "Qty fix"
+    assert rev["editedByAccountId"] == "ACCOUNT#admin" and rev["editedAt"] == "2026-10-10T17:00:00Z"
+    rev["lineItems"][0]["immediateQty"] = 99
+    assert sale["lineItems"][0]["immediateQty"] == 2
+    rev_default = ss.build_sale_revision_entry(
+        {"saleId": "SALE#2"}, reason="Void", edited_by="ACCOUNT#admin", edited_at="2026-10-10T17:00:00+00:00"
+    )
+    assert rev_default["revision"] == 1 and rev_default["editedAt"] == "2026-10-10T17:00:00Z"
+    assert (
+        ss.build_sale_revision_entry({"revision": 0}, reason="r", edited_by="A", edited_at="2026-10-10T17:00:00Z")[
+            "revision"
+        ]
+        == 1
+    )
+    for bad_kwargs in (
+        {"reason": "  ", "edited_by": "A", "edited_at": "2026-10-10T17:00:00Z"},
+        {"reason": "ok", "edited_by": "", "edited_at": "2026-10-10T17:00:00Z"},
+        {"reason": "ok", "edited_by": "A", "edited_at": "bad"},
+    ):
+        with pytest.raises(AppError):
+            ss.build_sale_revision_entry(sale, **bad_kwargs)
+
+    kw = {"event_start_at": "2026-10-10T15:00:00Z", "event_end_at": "2026-10-10T18:00:00Z"}
+    assert ss.resolve_default_sale_at("2026-10-10T16:05:00-00:00", **kw, now_iso="2026-10-10T19:00:00Z") == (
+        "2026-10-10T16:05:00Z"
+    )
+    assert ss.resolve_default_sale_at(
+        "   ", **kw, now_iso="2026-10-10T19:00:00Z", existing_sale_at="2026-10-10T15:30:00Z"
+    ) == ("2026-10-10T15:30:00Z")
+    assert ss.resolve_default_sale_at(
+        None, **kw, now_iso="2026-10-10T19:00:00Z", existing_sale_at="2026-10-10T15:30:00Z"
+    ) == ("2026-10-10T15:30:00Z")
+    # Clamps now to [startAt, endAt] on create when saleAt omitted.
+    assert ss.resolve_default_sale_at(None, **kw, now_iso="2026-10-10T14:00:00Z") == "2026-10-10T15:00:00Z"
+    assert ss.resolve_default_sale_at(None, **kw, now_iso="2026-10-10T19:00:00Z") == "2026-10-10T18:00:00Z"
+    assert ss.resolve_default_sale_at(None, **kw, now_iso="2026-10-10T16:30:00Z") == "2026-10-10T16:30:00Z"
+
+
+def test_validate_return_line_variance_reasons_and_rounding_draft() -> None:
+    out = ss.validate_return_line_variance_reasons(
+        [
+            {"productId": "P1", "expectedReturnQty": 5, "actualReturnQty": 5},
+            {"productId": "P2", "expectedReturnQty": 5, "actualReturnQty": 5, "varianceReason": " ok "},
+            {"productId": "P3", "expectedReturnQty": 5, "actualReturnQty": 4, "varianceReason": " damaged "},
+        ]
+    )
+    assert [r["varianceReason"] for r in out] == [None, "ok", "damaged"]
+
+    for bad in (
+        "not-list",
+        b"bad",
+        ["not-mapping"],
+        [{"expectedReturnQty": 5, "actualReturnQty": 4}],
+        [{"expectedReturnQty": 5, "actualReturnQty": 4, "varianceReason": "  "}],
+        [{"expectedReturnQty": 5, "actualReturnQty": 4, "varianceReason": None}],
+        [{"expectedReturnQty": 5, "actualReturnQty": 5, "varianceReason": "x" * 501}],
+    ):
+        with pytest.raises(AppError) as exc:
+            ss.validate_return_line_variance_reasons(bad)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    eligible = ("PROFILE#a", "PROFILE#b")
+    assert ss.validate_rounding_draft_strict(None, eligible_scouts=eligible, unassigned_cents=0) == {}
+    assert ss.validate_rounding_draft_strict(
+        {"PROFILE#a": 2, "PROFILE#b": 0}, eligible_scouts=eligible, unassigned_cents=2
+    ) == {"PROFILE#a": 2, "PROFILE#b": 0}
+    with pytest.raises(AppError):
+        ss.validate_rounding_draft_strict("bad", eligible_scouts=eligible, unassigned_cents=2)
+    with pytest.raises(AppError):
+        ss.validate_rounding_draft_strict({}, eligible_scouts=eligible, unassigned_cents=-1)
+    with pytest.raises(AppError) as ineligible_exc:
+        ss.validate_rounding_draft_strict({"PROFILE#c": 0}, eligible_scouts=eligible, unassigned_cents=2)
+    assert ineligible_exc.value.error_code == ErrorCode.INVALID_INPUT
+    for bad_cents in (-1, True, 1.5):
+        with pytest.raises(AppError):
+            ss.validate_rounding_draft_strict({"PROFILE#a": bad_cents}, eligible_scouts=eligible, unassigned_cents=5)
+    with pytest.raises(AppError) as over_sum:
+        ss.validate_rounding_draft_strict({"PROFILE#a": 2}, eligible_scouts=eligible, unassigned_cents=1)
+    assert over_sum.value.error_code == ErrorCode.CONFLICT
+    assert over_sum.value.details == {"subcode": "UNASSIGNED_ROUNDING_CENTS", "unassignedCents": 1}

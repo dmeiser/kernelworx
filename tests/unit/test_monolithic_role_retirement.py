@@ -435,11 +435,11 @@ class TestPhase1TableAndRoleConsolidation:
         assert len(ledger_stmts) == 1
         assert sorted(ledger_stmts[0]["actions"]) == [
             "dynamodb:ConditionCheckItem",
+            "dynamodb:DeleteItem",
             "dynamodb:PutItem",
             "dynamodb:TransactWriteItems",
             "dynamodb:UpdateItem",
         ]
-        assert "dynamodb:DeleteItem" not in ledger_stmts[0]["actions"]
 
         units_stmts = [stmt for stmt in statements if stmt.get("resources") == ['${var.dynamodb_table_arns["units"]}']]
         assert len(units_stmts) == 1
@@ -447,6 +447,7 @@ class TestPhase1TableAndRoleConsolidation:
             "dynamodb:ConditionCheckItem",
             "dynamodb:TransactWriteItems",
         ]
+        assert "dynamodb:DeleteItem" not in units_stmts[0]["actions"]
         assert {"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"}.isdisjoint(units_stmts[0]["actions"])
 
         s3_policy = first_resource(IAM_DOC, "aws_iam_role_policy", "lambda_show_sell_ops_s3")

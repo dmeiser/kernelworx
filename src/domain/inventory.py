@@ -346,6 +346,15 @@ def _reduce_sorted_allocations(
     return tuple(steps)
 
 
+def filter_later_open_allocations(
+    open_allocations: Sequence[AllocationWindow],
+    *,
+    finalized_start_at: str,
+) -> list[AllocationWindow]:
+    threshold = _parse_iso_instant(finalized_start_at, "finalizedStartAt")
+    return [window for window in open_allocations if _parse_iso_instant(window.start_at_iso, "startAt") >= threshold]
+
+
 def plan_allocation_auto_reduction(
     sellable_kernel_qty: int,
     open_allocations: Sequence[AllocationWindow],

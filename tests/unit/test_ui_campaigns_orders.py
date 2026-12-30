@@ -1776,10 +1776,25 @@ def test_order_editor_qr_preview_urls_button_dialog_and_sign_errors(ddb: Any, mo
 
     dialog = soup_new.find("dialog", id="kw-order-payment-qr-dialog")
     assert dialog is not None and "kw-dialog" in (dialog.get("class") or [])
-    assert dialog.select_one("#kw-order-payment-qr-title") is not None
-    img = dialog.select_one("#kw-order-payment-qr-img")
-    assert img is not None and img.get("src") == "" and img.get("alt") == ""
-    assert dialog.select_one("[data-dialog-close]") is not None
+    assert dialog.get("role") == "dialog"
+    assert dialog.get("aria-modal") == "true"
+    assert dialog.get("aria-labelledby") == "kw-order-payment-qr-title"
+    header = dialog.select_one(".kw-dialog__header")
+    assert header is not None
+    title = header.select_one("h2#kw-order-payment-qr-title.kw-dialog-title")
+    assert title is not None and title.get_text(strip=True) == "QR Code"
+    header_close = header.find("button", class_="kw-dialog__close")
+    assert header_close is not None
+    assert header_close.get("aria-label") == "Close"
+    assert header_close.get("data-dialog-close") == "kw-order-payment-qr-dialog"
+    assert header_close.find("svg") is not None
+    body = dialog.select_one(".kw-dialog__body")
+    assert body is not None
+    img = body.select_one("#kw-order-payment-qr-img.kw-order-qr-preview-img")
+    assert img is not None and not img.has_attr("src") and img.get("alt") == ""
+    footer_close = dialog.select_one('.kw-dialog-actions button[data-dialog-close="kw-order-payment-qr-dialog"]')
+    assert footer_close is not None and footer_close.get_text(strip=True) == "Close"
+    assert len(dialog.select('[data-dialog-close="kw-order-payment-qr-dialog"]')) == 2
 
     idem_input = soup_new.find("input", attrs={"name": "idempotencyKey", "type": "hidden"})
     assert idem_input is not None and len(str(idem_input.get("value"))) == 36

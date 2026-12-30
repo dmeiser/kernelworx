@@ -375,3 +375,126 @@ def test_format_iso_datetime_and_date_in_tz() -> None:
     assert ui_helpers.format_iso_date_in_tz("2026-10-16T05:30:00Z", "America/Denver") == "Oct 15, 2026"
     assert ui_helpers.format_iso_date_in_tz("2026-10-16T05:30:00", "   ") == "Oct 16, 2026"
     assert ui_helpers.format_iso_date_in_tz("2026-10-16T05:30:00Z", "Bad/Zone") == "Oct 16, 2026"
+
+
+def test_require_valid_iana_timezone() -> None:
+    from src.utils.errors import AppError, ErrorCode
+
+    assert ui_helpers.require_valid_iana_timezone(" America/Denver ").key == "America/Denver"
+    assert ui_helpers.require_valid_iana_timezone("UTC").key == "UTC"
+    for bad in (None, 123, "", "   ", "Invalid/Timezone", "America/Denver/extra/path", "/etc/localtime"):
+        with pytest.raises(AppError) as exc:
+            ui_helpers.require_valid_iana_timezone(bad)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_parse_local_date_time_in_tz_dst_rules() -> None:
+    from src.utils.errors import AppError, ErrorCode
+
+    assert ui_helpers.parse_local_date_time_in_tz("2026-10-10", "09:00", "America/Denver") == "2026-10-10T15:00:00Z"
+    assert ui_helpers.parse_local_date_time_in_tz("2026-10-10", " 09:00:30 ", "America/Denver") == (
+        "2026-10-10T15:00:30Z"
+    )
+    # Fall-back ambiguous 01:30 resolves deterministically to fold=0 (MDT, -06:00).
+    assert ui_helpers.parse_local_date_time_in_tz("2026-11-01", "01:30", "America/Denver") == "2026-11-01T07:30:00Z"
+    # Spring-forward nonexistent 02:30 is rejected.
+    with pytest.raises(AppError) as gap_exc:
+        ui_helpers.parse_local_date_time_in_tz("2026-03-08", "02:30", "America/Denver")
+    assert gap_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    for date_str, time_str in (
+        ("2026-13-01", "09:00"),
+        ("2026-02-30", "09:00"),
+        ("2026/10/10", "09:00"),
+        ("", "09:00"),
+        (20261010, "09:00"),
+        ("2026-10-10", "25:00"),
+        ("2026-10-10", "24:00"),
+        ("2026-10-10", "9:00"),
+        ("2026-10-10", ""),
+        ("2026-10-10", 900),
+    ):
+        with pytest.raises(AppError) as exc:
+            ui_helpers.parse_local_date_time_in_tz(date_str, time_str, "America/Denver")  # type: ignore[arg-type]
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    with pytest.raises(AppError):
+        ui_helpers.parse_local_date_time_in_tz("2026-10-10", "09:00", "Not/AZone")
+
+
+def test_shift_local_date_in_tz() -> None:
+    from src.utils.errors import AppError, ErrorCode
+
+    assert ui_helpers.shift_local_date_in_tz("2026-10-10T15:00:00Z", 2, "America/Denver") == "2026-10-12T15:00:00Z"
+    assert ui_helpers.shift_local_date_in_tz("2026-10-10T15:00:00Z", -1, "America/Denver") == "2026-10-09T15:00:00Z"
+    # Fold-1 instant (01:30 MST = 08:30Z) shifted by 0 resolves to fold=0 (07:30Z).
+    assert ui_helpers.shift_local_date_in_tz("2026-11-01T08:30:00Z", 0, "America/Denver") == "2026-11-01T07:30:00Z"
+    # Microsecond precision is preserved in canonical UTC output.
+    assert ui_helpers.shift_local_date_in_tz("2026-10-10T15:00:00.123456Z", 1, "America/Denver") == (
+        "2026-10-11T15:00:00.123456Z"
+    )
+    # Shifting into spring-forward nonexistent wall time fails with INVALID_INPUT.
+    with pytest.raises(AppError) as gap_exc:
+        ui_helpers.shift_local_date_in_tz("2026-03-07T09:30:00Z", 1, "America/Denver")
+    assert gap_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    for bad_shift in (True, "1", 1.5):
+        with pytest.raises(AppError):
+            ui_helpers.shift_local_date_in_tz("2026-10-10T15:00:00Z", bad_shift, "America/Denver")  # type: ignore[arg-type]
+    with pytest.raises(AppError):
+        ui_helpers.shift_local_date_in_tz("not-iso", 1, "America/Denver")
+
+
+def test_wall_instant_round_trips_and_split() -> None:
+    assert ui_helpers.wall_instant_round_trips("2026-11-01T07:30:00Z", "America/Denver") is True
+    assert ui_helpers.wall_instant_round_trips("2026-11-01T08:30:00Z", "America/Denver") is False
+    assert ui_helpers.wall_instant_round_trips("2026-11-01T07:30:15Z", "America/Denver") is True
+    assert ui_helpers.wall_instant_round_trips("bad-iso", "America/Denver") is False
+    with pytest.raises(ui_helpers.AppError):
+        ui_helpers.wall_instant_round_trips("2026-11-01T07:30:00Z", "")
+
+    assert ui_helpers.split_iso_to_local_date_time("2026-10-10T15:04:00Z", "America/Denver") == ("2026-10-10", "09:04")
+    assert ui_helpers.split_iso_to_local_date_time("2026-10-10T05:04:00Z", "America/Denver") == ("2026-10-09", "23:04")
+    with pytest.raises(ui_helpers.AppError):
+        ui_helpers.split_iso_to_local_date_time("bad-iso", "America/Denver")
+    with pytest.raises(ui_helpers.AppError):
+        ui_helpers.split_iso_to_local_date_time("2026-10-10T15:04:00Z", "")
+
+
+def test_window_and_time_range_formatting_and_friendly_status() -> None:
+    assert (
+        ui_helpers.format_window_in_timezone("2026-03-01T16:00:00Z", "2026-03-02T00:00:00Z", "America/Denver")
+        == "Mar 1, 2026, 9:00 AM \u2013 5:00 PM (MST)"
+    )
+    assert (
+        ui_helpers.format_window_in_timezone("2026-03-01T16:00:00Z", "2026-03-03T00:00:00Z", "America/Denver")
+        == "Mar 1, 2026, 9:00 AM \u2013 Mar 2, 2026, 5:00 PM (MST)"
+    )
+    # Same UTC calendar date (Mar 2) but different local dates (Mar 1 and Mar 2).
+    assert (
+        ui_helpers.format_window_in_timezone("2026-03-02T06:00:00Z", "2026-03-02T18:00:00Z", "America/Denver")
+        == "Mar 1, 2026, 11:00 PM \u2013 Mar 2, 2026, 11:00 AM (MST)"
+    )
+    assert (
+        ui_helpers.format_window_in_timezone("2026-03-01T19:00:00Z", "2026-03-02T07:00:00Z", "America/Denver")
+        == "Mar 1, 2026, 12:00 PM \u2013 Mar 2, 2026, 12:00 AM (MST)"
+    )
+    with pytest.raises(ui_helpers.AppError):
+        ui_helpers.format_window_in_timezone("bad", "2026-03-02T07:00:00Z", "America/Denver")
+
+    assert ui_helpers.format_time_range_in_timezone(
+        "2026-10-10T15:00:00Z", "2026-10-10T17:00:00Z", "America/Denver"
+    ) == ("9:00 AM \u2013 11:00 AM")
+    with pytest.raises(ui_helpers.AppError):
+        ui_helpers.format_time_range_in_timezone("2026-10-10T15:00:00Z", "bad", "America/Denver")
+
+    for raw, expected in (
+        ("SCHEDULED", "Scheduled"),
+        ("ACTIVE", "Active"),
+        ("ENDED", "Ended"),
+        ("FINALIZED", "Finalized"),
+        ("REOPENED", "Reopened"),
+        ("CANCELLED", "Cancelled"),
+        ("ON_HOLD", "On hold"),
+    ):
+        assert ui_helpers.format_friendly_status(raw) == expected

@@ -16,6 +16,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 INVENTORY_PATH = REPO_ROOT / "src" / "domain" / "inventory.py"
 
 
+def test_filter_later_open_allocations() -> None:
+    allocations = [
+        inv.AllocationWindow("EVENT#earlier", "PRODUCT#p1", "2026-10-09T15:00:00Z", "2026-10-09T17:00:00Z", 5),
+        inv.AllocationWindow("EVENT#equal", "PRODUCT#p1", "2026-10-10T15:00:00Z", "2026-10-10T17:00:00Z", 3),
+        inv.AllocationWindow("EVENT#later", "PRODUCT#p1", "2026-10-10T17:00:00Z", "2026-10-10T19:00:00Z", 2),
+        inv.AllocationWindow(
+            "EVENT#tz-equal", "PRODUCT#p1", "2026-10-10T09:00:00-06:00", "2026-10-10T12:00:00-06:00", 1
+        ),
+    ]
+    kept = inv.filter_later_open_allocations(allocations, finalized_start_at="2026-10-10T15:00:00Z")
+    assert [w.show_and_sell_id for w in kept] == ["EVENT#equal", "EVENT#later", "EVENT#tz-equal"]
+    assert inv.filter_later_open_allocations([], finalized_start_at="2026-10-10T15:00:00Z") == []
+
+
 def test_inventory_module_has_zero_boto_imports_and_constants() -> None:
     tree = ast.parse(INVENTORY_PATH.read_text(encoding="utf-8"), filename=str(INVENTORY_PATH))
     forbidden = {"boto3", "botocore"}

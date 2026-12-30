@@ -2910,3 +2910,64 @@ def test_delete_order_fulfillment_history_condition_and_race(ddb: Any, monkeypat
     code_r, body_r = _call("DELETE", f"/api/v1/campaigns/orders/{oid_race}")
     assert code_r == 409 and body_r["errorCode"] == "CONFLICT"
     assert ddb.Table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": oid_race}).get("Item")
+
+
+def test_create_order_idempotent_replay_skips_catalog_unit_and_custody_reads(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#idem-skip", "UC#idem-skip", {"PRODUCT#p1": (5, 1)})
+    url = "/api/v1/campaigns/CAMPAIGN#idem-skip/orders"
+    body = _valid_order_body(
+        fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+        idempotencyKey="skip-reads-key-1",
+        lineItems=[{"productId": "PRODUCT#p1", "quantity": 2}],
+    )
+
+    orig_catalog = mod._catalog_products_map
+    orig_unit_status = mod.resolve_active_unit_origin_status
+    orig_custody = mod._load_scout_custody
+    orig_ledger_query = mod.query_ledger_prefix
+    counts = {"catalog": 0, "unit_status": 0, "custody": 0, "ledger_query": 0}
+
+    def _count_catalog(campaign: Any) -> Any:
+        counts["catalog"] += 1
+        return orig_catalog(campaign)
+
+    def _count_unit_status(db_cid: str, campaign: Any) -> Any:
+        counts["unit_status"] += 1
+        return orig_unit_status(db_cid, campaign)
+
+    def _count_custody(uc_id: str, db_pid: str) -> Any:
+        counts["custody"] += 1
+        return orig_custody(uc_id, db_pid)
+
+    def _count_ledger_query(*args: Any, **kwargs: Any) -> Any:
+        counts["ledger_query"] += 1
+        return orig_ledger_query(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_catalog_products_map", _count_catalog)
+    monkeypatch.setattr(mod, "resolve_active_unit_origin_status", _count_unit_status)
+    monkeypatch.setattr(mod, "_load_scout_custody", _count_custody)
+    monkeypatch.setattr(mod, "query_ledger_prefix", _count_ledger_query)
+
+    c1, o1 = _call("POST", url, body)
+    assert c1 == 201
+    assert counts == {"catalog": 1, "unit_status": 1, "custody": 1, "ledger_query": 1}
+
+    def _forbid(name: str) -> Any:
+        def _blocked(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError(f"{name} must not run on an idempotent replay")
+
+        return _blocked
+
+    monkeypatch.setattr(mod, "_catalog_products_map", _forbid("catalog read"))
+    monkeypatch.setattr(mod, "resolve_active_unit_origin_status", _forbid("unit origin read"))
+    monkeypatch.setattr(mod, "_load_scout_custody", _forbid("custody read"))
+    monkeypatch.setattr(mod, "query_ledger_prefix", _forbid("ledger query"))
+
+    c2, o2 = _call("POST", url, body)
+    assert c2 == 201 and o2 == o1
+    camp_row = _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#idem-skip")
+    assert int(camp_row["totalOrders"]) == 1
