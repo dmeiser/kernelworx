@@ -603,14 +603,18 @@ class ShowAndSellPage(BasePage):
 
         The slot's readable identity is its start–end window text rendered in
         the unit's timezone (see :meth:`slot_window_text`) — the dialogs
-        collect no label.  The slot card nests its header one Stack deeper
-        than the campaign-tab event card, so the card Stack is the header's
-        second ancestor div.
+        collect no label.  Matching exact text (rather than a substring)
+        prevents a full-event slot (e.g. late-night runs where
+        ``single_day_active_window`` clamps the event to ``23:59``) from
+        colliding with the page header's ``"{window} · {timezone}"``
+        subtitle.  The slot card nests its header one Stack deeper than the
+        campaign-tab event card, so the card Stack is the header's second
+        ancestor div.
 
         Args:
             slot_identity: The slot's window text (its header text).
         """
-        heading = self.page.locator("h6, p").filter(has_text=slot_identity).first
+        heading = self.page.locator("h6, p").filter(has_text=re.compile(rf"^\s*{re.escape(slot_identity)}\s*$")).first
         return heading.locator("xpath=ancestor::div[2]")
 
     def has_slots_empty(self) -> bool:
