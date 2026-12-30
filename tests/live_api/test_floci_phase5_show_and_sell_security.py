@@ -1532,6 +1532,148 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
     assert cancelled_ev.body["event"]["status"] == "CANCELLED"
 
 
+def test_we_owe_phase8_unassigned_reserve_and_external_source_rules(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    ctx.receive_stock(sc.inv.owner, sc.inv.uc_id, sc.inv.product_id, 10)
+    sale_at = _iso_offset(-1)
+
+    ev = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="We Owe Phase8 Market",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+        slots=[{"label": "Shift P8", "startAt": _iso_offset(-2), "endAt": _iso_offset(2), "capacity": 4}],
+        we_owe_enabled=True,
+    )
+    sale = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(str(ev['showAndSellId']))}/sales",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 1,
+            "saleAt": sale_at,
+            "paymentMethod": "Cash",
+            "buyerName": "Phase8 We Owe Buyer",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 6}],
+        },
+    )
+    assert sale.status == 201, sale.raw
+    wid = str(sale.body["createdWeOwe"][0]["weOweId"])
+    ctx.track_we_owe(wid)
+    wid_seg = _seg(wid)
+    pid = sc.inv.product_id
+    uc_id = sc.inv.uc_id
+    owner_token = sc.inv.owner.id_token
+
+    alloc_sk = f"ALLOC#{pid}#EVENT#alloc-we-owe-phase8-reserve"
+    ctx.ledger_table().put_item(
+        Item={
+            "pk": uc_id,
+            "sk": alloc_sk,
+            "productId": pid,
+            "status": "OPEN",
+            "remainingQty": 6,
+            "version": 1,
+        }
+    )
+    ctx.ledger_keys.add((uc_id, alloc_sk))
+
+    reserve_over_unassigned = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{wid_seg}/reserve",
+        token=owner_token,
+        body={"expectedVersion": 1, "quantity": 5},
+    )
+    assert reserve_over_unassigned.status == 409, reserve_over_unassigned.raw
+    assert reserve_over_unassigned.body["errorCode"] == "CONFLICT"
+    assert reserve_over_unassigned.body["error"]["details"]["subcode"] == "INSUFFICIENT_UNASSIGNED_STOCK", (
+        reserve_over_unassigned.raw
+    )
+
+    uc_we_owe_url = f"/api/v1/show-and-sells/unit-campaigns/{_seg(uc_id)}/we-owe"
+    listed_after_fail = ctx.request("GET", uc_we_owe_url, token=owner_token)
+    assert listed_after_fail.status == 200, listed_after_fail.raw
+    ow_after_fail = next(row for row in listed_after_fail.body["obligations"] if row["weOweId"] == wid)
+    assert int(ow_after_fail["reservedQty"]) == 0
+    assert int(ow_after_fail["version"]) == 1
+
+    reserve_four = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{wid_seg}/reserve",
+        token=owner_token,
+        body={"expectedVersion": 1, "quantity": 4},
+    )
+    assert reserve_four.status == 200, reserve_four.raw
+    assert reserve_four.body["obligation"]["reservedQty"] == 4
+
+    bad_source = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
+        token=owner_token,
+        body={"expectedVersion": 2, "quantity": 1, "source": "COUNCIL_DIRECT"},
+    )
+    assert bad_source.status == 400, bad_source.raw
+    assert bad_source.body["errorCode"] == "INVALID_INPUT"
+    scout_source = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
+        token=owner_token,
+        body={"expectedVersion": 2, "quantity": 1, "source": "SCOUT_CUSTODY"},
+    )
+    assert scout_source.status == 400, scout_source.raw
+
+    unreserved_kernel = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
+        token=owner_token,
+        body={"expectedVersion": 2, "quantity": 5, "source": "KERNEL_STOCK"},
+    )
+    assert unreserved_kernel.status == 409, unreserved_kernel.raw
+    assert unreserved_kernel.body["error"]["details"]["subcode"] == "INSUFFICIENT_RESERVED_WE_OWE", (
+        unreserved_kernel.raw
+    )
+
+    ext_fulfill = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
+        token=owner_token,
+        body={"expectedVersion": 2, "quantity": 2, "source": "EXTERNAL_COUNCIL"},
+    )
+    assert ext_fulfill.status == 200, ext_fulfill.raw
+    assert ext_fulfill.body["obligation"]["fulfilledQty"] == 2
+    assert ext_fulfill.body["obligation"]["remainingQty"] == 4
+    assert ext_fulfill.body["obligation"]["reservedQty"] == 4
+    assert ext_fulfill.body["obligation"]["fulfillments"][-1]["source"] == "EXTERNAL_COUNCIL"
+    assert ext_fulfill.body["balance"] is None
+    assert ext_fulfill.body["movement"]["movementType"] == "WE_OWE_EXTERNAL_FULFILLMENT"
+    assert ext_fulfill.body["movement"]["quantityDelta"] == 0
+    assert ext_fulfill.body["movement"]["physicalDelta"] == 0
+    assert ext_fulfill.body["movement"]["soldInPossessionDelta"] == 0
+
+    inv_after_ext = ctx.request("GET", f"/api/v1/inventory/unit-campaigns/{_seg(uc_id)}", token=owner_token)
+    assert inv_after_ext.status == 200, inv_after_ext.raw
+    pos_ext = next(p for p in inv_after_ext.body["products"] if p["productId"] == pid)
+    assert int(pos_ext["kernelPhysicalQty"]) == 10
+    assert int(pos_ext["soldInPossessionQty"]) == 4
+
+    kernel_fulfill = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
+        token=owner_token,
+        body={"expectedVersion": 3, "quantity": 2, "source": "KERNEL_STOCK"},
+    )
+    assert kernel_fulfill.status == 200, kernel_fulfill.raw
+    assert kernel_fulfill.body["obligation"]["fulfilledQty"] == 4
+    assert kernel_fulfill.body["balance"]["kernelPhysicalQty"] == 8
+    assert kernel_fulfill.body["balance"]["soldInPossessionQty"] == 2
+    assert kernel_fulfill.body["movement"]["movementType"] == "WE_OWE_FULFILLMENT"
+
+    ctx.ledger_table().delete_item(Key={"pk": uc_id, "sk": alloc_sk})
+    ctx.ledger_keys.discard((uc_id, alloc_sk))
+
+
 def test_wave1_sec1_uniform_404_pre_lookup_and_removed_member_cancel(ctx: ShowAndSellLiveContext) -> None:
     sc = ctx.setup_show_sell_scenario()
     unit_b_owner = ctx.make_user()

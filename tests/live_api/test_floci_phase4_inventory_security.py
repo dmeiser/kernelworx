@@ -39,7 +39,6 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _REVERSE_BTN_RE = re.compile(r'data-testid="reverse-btn-([^"]+)"')
 _NEXT_TOKEN_RE = re.compile(r"nextToken=([^&\"']+)")
 _ORDER_ERROR_ID_RE = re.compile(r'id="(kw-order-error-[^"]+)"')
-_EMPTY_FULFILLMENT_ERROR_RE = re.compile(r'<div id="kw-fulfillment-error" class="kw-error-slot">\s*</div>')
 _FORBIDDEN_PII_KEYS = frozenset(
     {
         "customerName",
@@ -245,7 +244,7 @@ def _route_matrix(
             "v1",
             "PATCH",
             f"{v1_base}/council-on-order",
-            {"productId": scenario.product_id, "councilOnOrderQty": 1, "expectedVersion": 0},
+            {"productId": scenario.product_id, "quantityDelta": 1, "expectedVersion": 0},
         ),
         (
             "v1",
@@ -290,7 +289,8 @@ def _route_matrix(
             f"{v1_base}/orders/{oid}/fulfillments/{fid}/reverse",
             {"expectedFulfillmentVersion": 1},
         ),
-        ("ui", "GET", f"{ui_base}/panel", None),
+        ("ui", "GET", f"{ui_base}/stock", None),
+        ("ui", "GET", f"{ui_base}/custody", None),
         (
             "ui",
             "POST",
@@ -307,7 +307,7 @@ def _route_matrix(
             "ui",
             "POST",
             f"{ui_base}/council-on-order",
-            {"productId": scenario.product_id, "councilOnOrderQty": "1", "expectedVersion": "0"},
+            {"productId": scenario.product_id, "quantityDelta": "1", "expectedVersion": "0"},
         ),
         (
             "ui",
@@ -424,7 +424,7 @@ def test_inventory_auth_csrf_cross_tenant_and_global_admin_isolation(
     assert "ADMIN" in admin_claims.get("cognito:groups", []), admin_claims
 
     routes = _route_matrix(scenario, order_id, line_item_id, fulfillment_id)
-    assert len(routes) == 21
+    assert len(routes) == 22
     assert sum(1 for _, method, _, _ in routes if method in _MUTATING_METHODS) == 14
 
     for tier, method, path, payload in routes:
@@ -464,7 +464,6 @@ def test_inventory_auth_csrf_cross_tenant_and_global_admin_isolation(
         "profileId": scenario.profile_id,
         "quantity": "not-an-int",
         "quantityDelta": "not-an-int",
-        "councilOnOrderQty": "not-an-int",
         "expectedVersion": "bad",
         "expectedBalanceVersion": "bad",
         "expectedCustodyVersion": "bad",
@@ -484,8 +483,8 @@ def test_inventory_auth_csrf_cross_tenant_and_global_admin_isolation(
     after = ctx.request("GET", v1_base, token=scenario.owner.id_token)
     assert after.status == 200, after.raw
     product_state = _find_product(after.body, scenario.product_id)
-    assert product_state["kernelPhysicalQty"] == 2
-    assert product_state["version"] == 3
+    assert product_state["kernelPhysicalQty"] == 3
+    assert product_state["version"] == 2
 
     stored_order = ctx.table("orders").get_item(
         Key={"campaignId": scenario.campaign_id, "orderId": order_id},
@@ -530,7 +529,8 @@ def test_inventory_immediate_revocation_replay(ctx: InventoryLiveContext) -> Non
         ("v1", v1_base),
         ("v1", f"{v1_base}/movements"),
         ("v1", f"{v1_base}/unit-orders"),
-        ("ui", f"{ui_base}/panel"),
+        ("ui", f"{ui_base}/stock"),
+        ("ui", f"{ui_base}/custody"),
         ("ui", f"{ui_base}/fulfillment"),
         ("ui", f"/api/ui/units/{uid_seg}/campaigns/{uc_seg}/shell?tab=inventory"),
     ]
@@ -670,13 +670,17 @@ def test_inventory_xss_auto_escaping(ctx: InventoryLiveContext) -> None:
     _assert_no_store(movements_json)
     assert len(movements_json.body["movements"]) == 2
 
-    for path in (f"{ui_base}/panel", f"{ui_base}/movements"):
-        html_resp = _form_request(ctx, "GET", path, token=scenario.owner.id_token)
-        _assert_html_ok(html_resp)
-        _assert_no_store(html_resp)
-        assert "<script>alert" not in html_resp.raw
-        assert _XSS_RECEIPT_ESCAPED in html_resp.raw
-        assert _XSS_ADJUSTMENT_ESCAPED in html_resp.raw
+    stock_html = _form_request(ctx, "GET", f"{ui_base}/stock", token=scenario.owner.id_token)
+    _assert_html_ok(stock_html)
+    _assert_no_store(stock_html)
+    assert "<script>alert" not in stock_html.raw
+    movements_path = f"{ui_base}/movements"
+    html_resp = _form_request(ctx, "GET", movements_path, token=scenario.owner.id_token)
+    _assert_html_ok(html_resp)
+    _assert_no_store(html_resp)
+    assert "<script>alert" not in html_resp.raw
+    assert _XSS_RECEIPT_ESCAPED in html_resp.raw
+    assert _XSS_ADJUSTMENT_ESCAPED in html_resp.raw
 
 
 @security_contract(
@@ -775,8 +779,8 @@ def test_inventory_idempotency_replay_and_payload_mismatch(ctx: InventoryLiveCon
         operation="updateCouncilOnOrder",
         method="PATCH",
         path=f"{v1_base}/council-on-order",
-        payload={"productId": scenario.product_id, "councilOnOrderQty": 5, "expectedVersion": 2},
-        altered_payload={"productId": scenario.product_id, "councilOnOrderQty": 6, "expectedVersion": 2},
+        payload={"productId": scenario.product_id, "quantityDelta": 5, "expectedVersion": 2},
+        altered_payload={"productId": scenario.product_id, "quantityDelta": 6, "expectedVersion": 2},
         expected_status=200,
         assert_state=lambda p: p["councilOnOrderQty"] == 5 and p["version"] == 3 or pytest.fail(str(p)),
     )
@@ -866,7 +870,7 @@ def test_inventory_idempotency_replay_and_payload_mismatch(ctx: InventoryLiveCon
         operation="reverseFulfillment",
         method="POST",
         path=f"{v1_base}/orders/{oid_seg}/fulfillments/{_seg(fulfillment_id)}/reverse",
-        payload={"expectedFulfillmentVersion": 1},
+        payload={"expectedFulfillmentVersion": 1, "reason": "Reverse via idem"},
         altered_payload={"expectedFulfillmentVersion": 1, "reason": "Different"},
         expected_status=200,
         assert_state=lambda p: p["kernelPhysicalQty"] == 6 and p["version"] == 7 or pytest.fail(str(p)),
@@ -925,9 +929,14 @@ def test_inventory_idempotency_replay_and_payload_mismatch(ctx: InventoryLiveCon
     second_fid = str(second_fulfilled.body["fulfillment"]["fulfillmentId"])
 
     for reverse_body in (
-        {"expectedFulfillmentVersion": 1, "idempotencyKey": reverse_key},
         {
             "expectedFulfillmentVersion": 1,
+            "reason": "Cross reverse",
+            "idempotencyKey": reverse_key,
+        },
+        {
+            "expectedFulfillmentVersion": 1,
+            "reason": "Cross reverse",
             "idempotencyKey": reverse_key,
             "orderId": order_id,
             "fulfillmentId": fulfillment_id,
@@ -961,6 +970,7 @@ def test_inventory_idempotency_replay_and_payload_mismatch(ctx: InventoryLiveCon
         token=scenario.owner.id_token,
         body={
             "expectedFulfillmentVersion": 1,
+            "reason": "Cross reverse",
             "idempotencyKey": reverse_key,
             "fulfillmentId": fulfillment_id,
         },
@@ -1057,9 +1067,12 @@ def test_season_closeout_removed_scout_return_and_consume_scout_custody(ctx: Inv
             "lineItems": [{"productId": personal_prod_id, "quantity": 1}],
         },
     )
-    assert unjoined_resp.status == 409, unjoined_resp.raw
-    assert unjoined_resp.body["errorCode"] == "CONFLICT", unjoined_resp.raw
-    assert unjoined_resp.body["error"]["details"]["subcode"] == "NOT_JOINED_TO_UNIT_CAMPAIGN", unjoined_resp.raw
+    assert unjoined_resp.status == 201, unjoined_resp.raw
+    assert unjoined_resp.body["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert unjoined_resp.body["fulfillmentVersion"] == 0
+    assert unjoined_resp.body["fulfillments"] == []
+    assert unjoined_resp.body["lineItems"][0]["fulfilledQuantity"] == 0
+    assert "unitCampaignId" not in unjoined_resp.body
 
     removed_member = ctx.request(
         "DELETE",
@@ -1120,9 +1133,12 @@ def test_season_closeout_removed_scout_return_and_consume_scout_custody(ctx: Inv
             "lineItems": [{"productId": scenario.product_id, "quantity": 1}],
         },
     )
-    assert consume_inactive.status == 409, consume_inactive.raw
-    assert consume_inactive.body["errorCode"] == "CONFLICT", consume_inactive.raw
-    assert consume_inactive.body["error"]["details"]["subcode"] == "UNIT_CAMPAIGN_INACTIVE", consume_inactive.raw
+    assert consume_inactive.status == 201, consume_inactive.raw
+    assert consume_inactive.body["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert consume_inactive.body["fulfillmentVersion"] == 0
+    assert consume_inactive.body["fulfillments"] == []
+    assert consume_inactive.body["lineItems"][0]["fulfilledQuantity"] == 0
+    assert "unitCampaignId" not in consume_inactive.body
 
     inactive_standard = ctx.create_order(
         scenario.scout_parent,
@@ -1405,7 +1421,8 @@ def test_inventory_concurrency_races(ctx: InventoryLiveContext) -> None:
 
 @security_contract(
     "GET /api/ui/units/{unitId}/campaigns/{unitCampaignId}/shell",
-    "GET /api/ui/inventory/unit-campaigns/{unitCampaignId}/panel",
+    "GET /api/ui/inventory/unit-campaigns/{unitCampaignId}/stock",
+    "GET /api/ui/inventory/unit-campaigns/{unitCampaignId}/custody",
     "POST /api/ui/inventory/unit-campaigns/{unitCampaignId}/receipts",
     "POST /api/ui/inventory/unit-campaigns/{unitCampaignId}/adjustments",
     "POST /api/ui/inventory/unit-campaigns/{unitCampaignId}/council-on-order",
@@ -1444,11 +1461,18 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     assert 'aria-selected="true"' in shell.raw
     assert "Inventory &amp; Custody" in shell.raw
 
-    panel = _form_request(ctx, "GET", f"{ui_base}/panel", token=scenario.owner.id_token)
-    _assert_html_ok(panel)
-    _assert_no_store(panel)
-    assert "data-kw-unit-campaign-panel" in panel.raw
-    assert f'data-testid="kernel-physical-{pid}"' in panel.raw
+    bare_pid = pid.split("#", 1)[-1]
+    bare_profile = scenario.profile_id.split("#", 1)[-1]
+    stock_view = _form_request(ctx, "GET", f"{ui_base}/stock", token=scenario.owner.id_token)
+    _assert_html_ok(stock_view)
+    _assert_no_store(stock_view)
+    assert "data-kw-unit-campaign-panel" in stock_view.raw
+    assert f'data-testid="kernel-physical-{bare_pid}"' in stock_view.raw
+    custody_view = _form_request(ctx, "GET", f"{ui_base}/custody", token=scenario.owner.id_token)
+    _assert_html_ok(custody_view)
+    _assert_no_store(custody_view)
+    assert 'id="kw-issue-custody-dialog"' in custody_view.raw
+    assert "UC%23" not in custody_view.raw
 
     receipt_html = _form_request(
         ctx,
@@ -1460,7 +1484,7 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     _assert_html_ok(receipt_html)
     _assert_no_store(receipt_html)
     assert "Receipt recorded" in receipt_html.raw
-    assert f'data-testid="kernel-physical-{pid}">10<' in receipt_html.raw
+    assert f'data-testid="kernel-physical-{bare_pid}">10<' in receipt_html.raw
 
     adjust_html = _form_request(
         ctx,
@@ -1472,19 +1496,19 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     _assert_html_ok(adjust_html)
     _assert_no_store(adjust_html)
     assert "Inventory adjustment recorded" in adjust_html.raw
-    assert f'data-testid="kernel-physical-{pid}">8<' in adjust_html.raw
+    assert f'data-testid="kernel-physical-{bare_pid}">8<' in adjust_html.raw
 
     council_html = _form_request(
         ctx,
         "POST",
         f"{ui_base}/council-on-order",
         token=scenario.owner.id_token,
-        form={"productId": pid, "councilOnOrderQty": "6", "expectedVersion": "2", "reason": "UI Council PO"},
+        form={"productId": pid, "quantityDelta": "6", "expectedVersion": "2", "reason": "UI Council PO"},
     )
     _assert_html_ok(council_html)
     _assert_no_store(council_html)
     assert "Council on order updated" in council_html.raw
-    assert f'data-testid="council-on-order-{pid}">6<' in council_html.raw
+    assert f'data-testid="council-on-order-{bare_pid}">6<' in council_html.raw
 
     ui_issue_key = ctx.track_ledger_idempotency(
         scenario.owner.account_id,
@@ -1510,8 +1534,8 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     _assert_html_ok(issue_html)
     _assert_no_store(issue_html)
     assert "Scout custody issued" in issue_html.raw
-    assert f'data-testid="with-scout-{pid}">3<' in issue_html.raw
-    assert f'data-testid="kernel-physical-{pid}">5<' in issue_html.raw
+    assert f'id="kw-custody-scout-{bare_profile}"' in issue_html.raw
+    assert '<td class="kw-text-right kw-mono">3</td>' in issue_html.raw
 
     issue_replay = _form_request(
         ctx,
@@ -1522,8 +1546,8 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     )
     _assert_html_ok(issue_replay)
     _assert_no_store(issue_replay)
-    assert f'data-testid="with-scout-{pid}">3<' in issue_replay.raw
-    assert f'data-testid="kernel-physical-{pid}">5<' in issue_replay.raw
+    assert f'id="kw-custody-scout-{bare_profile}"' in issue_replay.raw
+    assert '<td class="kw-text-right kw-mono">3</td>' in issue_replay.raw
     after_ui_issue_replay = ctx.request(
         "GET", f"/api/v1/inventory/unit-campaigns/{uc_seg}", token=scenario.owner.id_token
     )
@@ -1550,8 +1574,8 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     _assert_html_ok(return_html)
     _assert_no_store(return_html)
     assert "Scout custody returned" in return_html.raw
-    assert f'data-testid="with-scout-{pid}">2<' in return_html.raw
-    assert f'data-testid="kernel-physical-{pid}">6<' in return_html.raw
+    assert f'id="kw-custody-scout-{bare_profile}"' in return_html.raw
+    assert '<td class="kw-text-right kw-mono">2</td>' in return_html.raw
 
     movements_html = _form_request(ctx, "GET", f"{ui_base}/movements", token=scenario.owner.id_token)
     _assert_html_ok(movements_html)
@@ -1611,8 +1635,8 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     )
     assert stale_html.status == 409, stale_html.raw
     _assert_no_store(stale_html)
-    assert stale_html.headers.get("hx-retarget") == "#kw-uc-tab-panel"
-    assert stale_html.headers.get("hx-reswap") == "innerHTML"
+    assert stale_html.headers.get("hx-retarget") is None
+    assert "kw-callout--error" in stale_html.raw
 
     ledger = ctx.ledger_table()
     ledger_rows = [
@@ -1672,11 +1696,10 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     assert pos["physicalStockCouncilNeed"] == 4
     assert pos["afterAssignmentsCouncilNeed"] == 8
 
-    math_panel = _form_request(ctx, "GET", f"{ui_base}/panel", token=scenario.owner.id_token)
-    _assert_html_ok(math_panel)
-    _assert_no_store(math_panel)
-    assert f'data-testid="council-need-physical-{pid}">4<' in math_panel.raw
-    assert f'data-testid="council-need-after-assignments-{pid}">8<' in math_panel.raw
+    math_stock = _form_request(ctx, "GET", f"{ui_base}/stock", token=scenario.owner.id_token)
+    _assert_html_ok(math_stock)
+    _assert_no_store(math_stock)
+    assert f'data-testid="compact-council-need-{bare_pid}">After Assignments: 8<' in math_stock.raw
 
 
 def test_custody_validation_participant_redaction_and_ledger_schema(ctx: InventoryLiveContext) -> None:
@@ -1923,12 +1946,408 @@ def test_ui_fulfillment_stale_409_and_pagination_append(ctx: InventoryLiveContex
     )
     assert stale.status == 409, stale.raw
     _assert_no_store(stale)
-    assert stale.headers.get("hx-retarget") == "#kw-uc-tab-panel"
-    assert stale.headers.get("hx-reswap") == "innerHTML"
-    assert "kw-callout--warning" in stale.raw
-    assert "updated elsewhere" in stale.raw
-    assert "Version 1" in stale.raw
-    empty_err_match = _EMPTY_FULFILLMENT_ERROR_RE.search(stale.raw)
-    assert empty_err_match is not None, stale.raw[:800]
-    warning_pos = stale.raw.find("kw-callout--warning")
-    assert 0 <= warning_pos < empty_err_match.start(), stale.raw[:800]
+    assert stale.headers.get("hx-retarget") is None
+    assert "kw-callout--error" in stale.raw
+    assert "Order fulfillment was modified concurrently" in stale.raw
+
+
+def test_phase8_inventory_unassigned_guards_sources_and_batch_return(ctx: InventoryLiveContext) -> None:
+    scenario = ctx.setup_inventory_scenario()
+    uc_pk = scenario.uc_id
+    uc_seg = _seg(uc_pk)
+    v1_base = f"/api/v1/inventory/unit-campaigns/{uc_seg}"
+    prof = scenario.profile_id
+    pid_a = scenario.product_id
+    pid_b = scenario.second_product_id
+    owner_token = scenario.owner.id_token
+
+    def _ledger_row(sk: str) -> dict[str, Any]:
+        item = ctx.ledger_table().get_item(Key={"pk": uc_pk, "sk": sk}, ConsistentRead=True).get("Item")
+        return dict(item) if item else {}
+
+    def _bal_ver(pid: str) -> int:
+        return int(_ledger_row(f"BAL#{pid}").get("version", 0))
+
+    def _custody_ver(pid: str) -> int:
+        return int(_ledger_row(f"CUSTODY#{prof}#{pid}").get("version", 0))
+
+    def _pos(pid: str) -> dict[str, Any]:
+        resp = ctx.request("GET", v1_base, token=owner_token)
+        assert resp.status == 200, resp.raw
+        return _find_product(resp.body, pid)
+
+    receipt_a = ctx.request(
+        "POST",
+        f"{v1_base}/receipts",
+        token=owner_token,
+        body={"productId": pid_a, "quantity": 10, "expectedVersion": 0},
+    )
+    assert receipt_a.status == 201, receipt_a.raw
+
+    alloc_sk = f"ALLOC#{pid_a}#EVENT#alloc-phase8-unassigned"
+    ctx.ledger_table().put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": alloc_sk,
+            "productId": pid_a,
+            "status": "OPEN",
+            "remainingQty": 8,
+            "version": 1,
+        }
+    )
+    ctx.ledger_keys.add((uc_pk, alloc_sk))
+
+    short_issue = ctx.request(
+        "POST",
+        f"{v1_base}/custody/issue",
+        token=owner_token,
+        body={
+            "profileId": prof,
+            "productId": pid_a,
+            "quantity": 3,
+            "expectedBalanceVersion": _bal_ver(pid_a),
+            "expectedCustodyVersion": 0,
+        },
+    )
+    assert short_issue.status == 409, short_issue.raw
+    assert short_issue.body["errorCode"] == "CONFLICT"
+    assert short_issue.body["error"]["details"]["subcode"] == "INSUFFICIENT_UNASSIGNED_STOCK", short_issue.raw
+
+    order = ctx.create_order(
+        scenario.scout_parent,
+        scenario.campaign_id,
+        [{"productId": pid_a, "quantity": 5}],
+    )
+    order_id = str(order["orderId"])
+    line_id = str(order["lineItems"][0]["lineItemId"])
+    fulfill_url = f"{v1_base}/orders/{_seg(order_id)}/fulfill"
+
+    short_fulfill = ctx.request(
+        "POST",
+        fulfill_url,
+        token=owner_token,
+        body={"lineItemId": line_id, "source": "KERNEL_STOCK", "quantity": 3, "expectedFulfillmentVersion": 0},
+    )
+    assert short_fulfill.status == 409, short_fulfill.raw
+    assert short_fulfill.body["error"]["details"]["subcode"] == "INSUFFICIENT_UNASSIGNED_STOCK", short_fulfill.raw
+    assert _pos(pid_a)["kernelPhysicalQty"] == 10
+
+    ctx.ledger_table().delete_item(Key={"pk": uc_pk, "sk": alloc_sk})
+    ctx.ledger_keys.discard((uc_pk, alloc_sk))
+
+    issue_a = ctx.request(
+        "POST",
+        f"{v1_base}/custody/issue",
+        token=owner_token,
+        body={
+            "profileId": prof,
+            "productId": pid_a,
+            "quantity": 3,
+            "expectedBalanceVersion": _bal_ver(pid_a),
+            "expectedCustodyVersion": _custody_ver(pid_a),
+        },
+    )
+    assert issue_a.status == 201, issue_a.raw
+    receipt_b = ctx.request(
+        "POST",
+        f"{v1_base}/receipts",
+        token=owner_token,
+        body={"productId": pid_b, "quantity": 6, "expectedVersion": 0},
+    )
+    assert receipt_b.status == 201, receipt_b.raw
+    issue_b = ctx.request(
+        "POST",
+        f"{v1_base}/custody/issue",
+        token=owner_token,
+        body={
+            "profileId": prof,
+            "productId": pid_b,
+            "quantity": 4,
+            "expectedBalanceVersion": _bal_ver(pid_b),
+            "expectedCustodyVersion": _custody_ver(pid_b),
+        },
+    )
+    assert issue_b.status == 201, issue_b.raw
+
+    scout_src = ctx.request(
+        "POST",
+        fulfill_url,
+        token=owner_token,
+        body={"lineItemId": line_id, "source": "SCOUT_CUSTODY", "quantity": 1, "expectedFulfillmentVersion": 0},
+    )
+    assert scout_src.status == 400, scout_src.raw
+    assert scout_src.body["errorCode"] == "INVALID_INPUT"
+
+    fv = 0
+    for source, expected_source in (
+        ("EXTERNAL_COUNCIL", "COUNCIL_DIRECT"),
+        ("COUNCIL_DIRECT", "COUNCIL_DIRECT"),
+        ("KERNEL_STOCK", "KERNEL_STOCK"),
+    ):
+        ful = ctx.request(
+            "POST",
+            fulfill_url,
+            token=owner_token,
+            body={
+                "lineItemId": line_id,
+                "source": source,
+                "quantity": 1,
+                "expectedFulfillmentVersion": fv,
+            },
+        )
+        assert ful.status == 200, ful.raw
+        assert ful.body["fulfillment"]["source"] == expected_source, ful.raw
+        assert "totalAmountCents" not in ful.body["order"] and "status" not in ful.body["order"]
+        fv = int(ful.body["order"]["fulfillmentVersion"])
+        fid = str(ful.body["fulfillment"]["fulfillmentId"])
+
+    reverse_url = f"{v1_base}/orders/{_seg(order_id)}/fulfillments/{_seg(fid)}/reverse"
+    for blank_body in (
+        {"expectedFulfillmentVersion": fv},
+        {"expectedFulfillmentVersion": fv, "reason": ""},
+        {"expectedFulfillmentVersion": fv, "reason": "   "},
+    ):
+        bad_rev = ctx.request("POST", reverse_url, token=owner_token, body=blank_body)
+        assert bad_rev.status == 400, bad_rev.raw
+        assert bad_rev.body["errorCode"] == "INVALID_INPUT"
+
+    rev_ok = ctx.request(
+        "POST",
+        reverse_url,
+        token=owner_token,
+        body={"expectedFulfillmentVersion": fv, "reason": "Undo kernel fulfillment"},
+    )
+    assert rev_ok.status == 200, rev_ok.raw
+
+    def _core(pos: dict[str, Any]) -> tuple[int, int, int]:
+        return (int(pos["kernelPhysicalQty"]), int(pos["withScoutQty"]), int(pos["version"]))
+
+    before_a = _core(_pos(pid_a))
+    before_b = _core(_pos(pid_b))
+    mov_before = ctx.request("GET", f"{v1_base}/movements?limit=100", token=owner_token)
+    assert mov_before.status == 200, mov_before.raw
+    mov_count_before = len(mov_before.body["movements"])
+
+    valid_items = [
+        {
+            "productId": pid_a,
+            "quantity": 1,
+            "expectedBalanceVersion": _bal_ver(pid_a),
+            "expectedCustodyVersion": _custody_ver(pid_a),
+        },
+        {
+            "productId": pid_b,
+            "quantity": 2,
+            "expectedBalanceVersion": _bal_ver(pid_b),
+            "expectedCustodyVersion": _custody_ver(pid_b),
+        },
+    ]
+    stale_items = [
+        dict(valid_items[0]),
+        {**valid_items[1], "expectedBalanceVersion": int(valid_items[1]["expectedBalanceVersion"]) + 99},
+    ]
+    stale_batch = ctx.request(
+        "POST",
+        f"{v1_base}/custody/return",
+        token=owner_token,
+        body={"profileId": prof, "items": stale_items, "reason": "Atomic batch rollback probe"},
+    )
+    assert stale_batch.status == 409, stale_batch.raw
+    assert stale_batch.body["error"]["details"]["subcode"] == "VERSION_MISMATCH", stale_batch.raw
+    assert _core(_pos(pid_a)) == before_a
+    assert _core(_pos(pid_b)) == before_b
+    mov_after_failed = ctx.request("GET", f"{v1_base}/movements?limit=100", token=owner_token)
+    assert mov_after_failed.status == 200, mov_after_failed.raw
+    assert len(mov_after_failed.body["movements"]) == mov_count_before
+
+    batch_ok = ctx.request(
+        "POST",
+        f"{v1_base}/custody/return",
+        token=owner_token,
+        body={"profileId": prof, "items": valid_items, "reason": "Atomic scout batch return"},
+    )
+    assert batch_ok.status == 201, batch_ok.raw
+    assert len(batch_ok.body["balances"]) == 2
+    assert len(batch_ok.body["custodies"]) == 2
+    assert len(batch_ok.body["movements"]) == 2
+    assert "balance" not in batch_ok.body
+    after_a = _core(_pos(pid_a))
+    after_b = _core(_pos(pid_b))
+    assert after_a[0] == before_a[0] + 1 and after_a[1] == before_a[1] - 1 and after_a[2] == before_a[2] + 1
+    assert after_b[0] == before_b[0] + 2 and after_b[1] == before_b[1] - 2 and after_b[2] == before_b[2] + 1
+
+
+def test_phase8_unit_orders_filter_movement_deltas_and_clean_stock_custody_ui(
+    ctx: InventoryLiveContext,
+    admin_mfa: LiveUser,
+) -> None:
+    scenario = ctx.setup_inventory_scenario(seller_name="Phase Eight Scout")
+    owner_token = scenario.owner.id_token
+    uc_seg = _seg(scenario.uc_id)
+    v1_base = f"/api/v1/inventory/unit-campaigns/{uc_seg}"
+    ui_base = f"/api/ui/inventory/unit-campaigns/{uc_seg}"
+
+    second_profile = ctx.create_profile(scenario.scout_parent, seller_name="Second Joined Scout")
+    second_pid = str(second_profile["profileId"])
+    second_membership = ctx.join_scout(scenario.scout_parent, scenario.join_code, second_pid)
+    second_cid = str(second_membership["campaignId"])
+
+    order_a = ctx.create_order(
+        scenario.scout_parent, scenario.campaign_id, [{"productId": scenario.product_id, "quantity": 2}]
+    )
+    order_b = ctx.create_order(scenario.scout_parent, second_cid, [{"productId": scenario.product_id, "quantity": 1}])
+    oid_a, oid_b = str(order_a["orderId"]), str(order_b["orderId"])
+
+    listed = _eventually(
+        lambda: ctx.request("GET", f"{v1_base}/unit-orders", token=owner_token),
+        lambda r: r.status == 200 and {oid_a, oid_b}.issubset({row["orderId"] for row in r.body.get("orders", [])}),
+    )
+    assert listed.status == 200, listed.raw
+    _assert_no_store(listed)
+    for row in listed.body["orders"]:
+        assert "totalAmountCents" not in row and "status" not in row, row
+    _assert_no_pii_in_json(listed.body, _FORBIDDEN_PII_KEYS, _FORBIDDEN_PII_SUBSTRINGS)
+
+    filtered = ctx.request("GET", f"{v1_base}/unit-orders?campaignId={_seg(second_cid)}", token=owner_token)
+    assert filtered.status == 200, filtered.raw
+    _assert_no_store(filtered)
+    filtered_ids = {row["orderId"] for row in filtered.body["orders"]}
+    assert oid_b in filtered_ids and oid_a not in filtered_ids, filtered.raw
+    assert all(row["campaignId"] == second_cid for row in filtered.body["orders"])
+
+    mov_scenario = ctx.setup_inventory_scenario()
+    m_uc = _seg(mov_scenario.uc_id)
+    m_v1 = f"/api/v1/inventory/unit-campaigns/{m_uc}"
+    m_pid = mov_scenario.product_id
+    m_owner = mov_scenario.owner.id_token
+
+    def _m_bal_ver() -> int:
+        row = ctx.ledger_table().get_item(Key={"pk": mov_scenario.uc_id, "sk": f"BAL#{m_pid}"}, ConsistentRead=True)[
+            "Item"
+        ]
+        return int(row["version"])
+
+    r1 = ctx.request(
+        "POST", f"{m_v1}/receipts", token=m_owner, body={"productId": m_pid, "quantity": 10, "expectedVersion": 0}
+    )
+    assert r1.status == 201, r1.raw
+    c1 = ctx.request(
+        "PATCH",
+        f"{m_v1}/council-on-order",
+        token=m_owner,
+        body={"productId": m_pid, "quantityDelta": 4, "expectedVersion": _m_bal_ver(), "reason": "Phase8 PO"},
+    )
+    assert c1.status == 200, c1.raw
+    i1 = ctx.request(
+        "POST",
+        f"{m_v1}/custody/issue",
+        token=m_owner,
+        body={
+            "profileId": mov_scenario.profile_id,
+            "productId": m_pid,
+            "quantity": 3,
+            "expectedBalanceVersion": _m_bal_ver(),
+            "expectedCustodyVersion": 0,
+        },
+    )
+    assert i1.status == 201, i1.raw
+
+    all_mov = ctx.request("GET", f"{m_v1}/movements?limit=50", token=m_owner)
+    assert all_mov.status == 200, all_mov.raw
+    assert len(all_mov.body["movements"]) == 3
+
+    by_product = ctx.request("GET", f"{m_v1}/movements?productId={_seg(m_pid)}", token=m_owner)
+    assert by_product.status == 200 and len(by_product.body["movements"]) == 3, by_product.raw
+    other_product = ctx.request(
+        "GET", f"{m_v1}/movements?productId={_seg(mov_scenario.second_product_id)}", token=m_owner
+    )
+    assert other_product.status == 200 and other_product.body["movements"] == [], other_product.raw
+
+    by_type_issue = ctx.request("GET", f"{m_v1}/movements?movementType=CUSTODY_ISSUE", token=m_owner)
+    assert by_type_issue.status == 200 and len(by_type_issue.body["movements"]) == 1, by_type_issue.raw
+    issue_mov = by_type_issue.body["movements"][0]
+    assert issue_mov["quantityDelta"] == -3
+    assert issue_mov["physicalDelta"] == -3
+    assert issue_mov["custodyDelta"] == 3
+    assert issue_mov["soldInPossessionDelta"] == 0
+    assert issue_mov["councilOnOrderDelta"] == 0
+    assert issue_mov["profileId"] == mov_scenario.profile_id
+
+    by_type_council = ctx.request("GET", f"{m_v1}/movements?movementType=COUNCIL_ON_ORDER_ADJUSTMENT", token=m_owner)
+    assert by_type_council.status == 200 and len(by_type_council.body["movements"]) == 1
+    council_mov = by_type_council.body["movements"][0]
+    assert council_mov["councilOnOrderDelta"] == 4 and council_mov["physicalDelta"] == 0
+
+    by_type_receipt = ctx.request("GET", f"{m_v1}/movements?movementType=RECEIPT", token=m_owner)
+    assert by_type_receipt.status == 200 and len(by_type_receipt.body["movements"]) == 1
+    receipt_mov = by_type_receipt.body["movements"][0]
+    assert receipt_mov["physicalDelta"] == 10 and receipt_mov["custodyDelta"] == 0
+
+    by_profile = ctx.request("GET", f"{m_v1}/movements?profileId={_seg(mov_scenario.profile_id)}", token=m_owner)
+    assert by_profile.status == 200, by_profile.raw
+    assert [row["movementType"] for row in by_profile.body["movements"]] == ["CUSTODY_ISSUE"]
+
+    ts = str(issue_mov["occurredAt"])
+    by_window = ctx.request("GET", f"{m_v1}/movements?startAt={_seg(ts)}&endAt={_seg(ts)}", token=m_owner)
+    assert by_window.status == 200, by_window.raw
+    assert issue_mov["movementId"] in {row["movementId"] for row in by_window.body["movements"]}
+    assert all(row["occurredAt"] == ts for row in by_window.body["movements"])
+
+    bad_window = ctx.request(
+        "GET",
+        f"{m_v1}/movements?startAt={_seg('2026-12-02T00:00:00Z')}&endAt={_seg('2026-12-01T00:00:00Z')}",
+        token=m_owner,
+    )
+    assert bad_window.status == 400 and bad_window.body["errorCode"] == "INVALID_INPUT", bad_window.raw
+    bad_type = ctx.request("GET", f"{m_v1}/movements?movementType=NOT_A_TYPE", token=m_owner)
+    assert bad_type.status == 400 and bad_type.body["errorCode"] == "INVALID_INPUT", bad_type.raw
+
+    page1 = ctx.request("GET", f"{m_v1}/movements?limit=2", token=m_owner)
+    assert page1.status == 200 and len(page1.body["movements"]) == 2, page1.raw
+    token1 = page1.body["nextToken"]
+    assert token1
+    page2 = ctx.request("GET", f"{m_v1}/movements?limit=2&nextToken={_seg(str(token1))}", token=m_owner)
+    assert page2.status == 200 and len(page2.body["movements"]) == 1, page2.raw
+    assert not page2.body["nextToken"]
+    paged_ids = [row["movementId"] for row in (*page1.body["movements"], *page2.body["movements"])]
+    assert len(set(paged_ids)) == 3
+    assert set(paged_ids) == {row["movementId"] for row in all_mov.body["movements"]}
+
+    stock_url = f"{ui_base}/stock"
+    custody_url = f"{ui_base}/custody"
+    legacy_url = f"{ui_base}/panel"
+
+    stock_ok = _form_request(ctx, "GET", stock_url, token=owner_token)
+    _assert_html_ok(stock_ok)
+    _assert_no_store(stock_ok)
+    for modal_id in ("kw-stock-receipt-dialog", "kw-stock-adjust-dialog", "kw-stock-on-order-dialog"):
+        assert f'id="{modal_id}"' in stock_ok.raw, modal_id
+    assert 'id="kw-stock-heading"' in stock_ok.raw
+    for bad in ("UC%23", "ORDER%23", "style=", legacy_url):
+        assert bad not in stock_ok.raw, bad
+
+    custody_ok = _form_request(ctx, "GET", custody_url, token=owner_token)
+    _assert_html_ok(custody_ok)
+    _assert_no_store(custody_ok)
+    assert 'id="kw-issue-custody-dialog"' in custody_ok.raw
+    assert 'id="kw-custody-heading"' in custody_ok.raw
+    for bad in ("UC%23", "ORDER%23", "style=", legacy_url):
+        assert bad not in custody_ok.raw, bad
+
+    for url in (stock_url, custody_url):
+        assert _form_request(ctx, "GET", url, token=None).status == 401
+        assert _form_request(ctx, "GET", url, token=scenario.owner.access_token).status == 401
+
+    outsider_admin = ctx.make_user()
+    ctx.create_unit(outsider_admin)
+    for label, token in (
+        ("cross-unit admin", outsider_admin.id_token),
+        ("scout parent", scenario.scout_parent.id_token),
+        ("global admin", admin_mfa.id_token),
+    ):
+        for url in (stock_url, custody_url):
+            denied = _form_request(ctx, "GET", url, token=token)
+            assert denied.status == 404, f"{label} {url}: {denied.raw[:300]}"
+
+    legacy = _form_request(ctx, "GET", legacy_url, token=owner_token)
+    assert legacy.status == 404, legacy.raw

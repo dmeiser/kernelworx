@@ -300,19 +300,47 @@ class TestPhase1TableAndRoleConsolidation:
         assert "dynamodb:DeleteItem" not in ledger_write_stmts[0]["actions"]
         assert "dynamodb:BatchWriteItem" not in ledger_write_stmts[0]["actions"]
 
+        units_stmts = [stmt for stmt in statements if stmt.get("resources") == ['${var.dynamodb_table_arns["units"]}']]
+        assert len(units_stmts) == 1
+        assert sorted(units_stmts[0]["actions"]) == [
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:TransactWriteItems",
+        ]
+        for forbidden_units_action in (
+            "dynamodb:PutItem",
+            "dynamodb:UpdateItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:BatchWriteItem",
+            "dynamodb:GetItem",
+            "dynamodb:Query",
+            "dynamodb:Scan",
+        ):
+            assert forbidden_units_action not in units_stmts[0]["actions"]
+
         write_actions = {
             "dynamodb:PutItem",
             "dynamodb:UpdateItem",
             "dynamodb:DeleteItem",
             "dynamodb:BatchWriteItem",
-            "dynamodb:TransactWriteItems",
-            "dynamodb:ConditionCheckItem",
         }
         for stmt in statements:
             if set(stmt.get("actions", [])) & write_actions:
                 resources_text = str(stmt.get("resources", []))
                 assert '"units"' not in resources_text
                 assert '"accounts"' not in resources_text
+
+        accounts_txn_writes = [
+            stmt
+            for stmt in statements
+            if "dynamodb:TransactWriteItems" in stmt.get("actions", [])
+            and stmt.get("resources") == ['${var.dynamodb_table_arns["accounts"]}']
+        ]
+        assert accounts_txn_writes == []
+
+        s3_stmts = _policy_document(IAM_DOC, "lambda_campaign_s3")["statement"]
+        assert len(s3_stmts) == 1
+        assert s3_stmts[0]["actions"] == ["s3:GetObject"]
+        assert s3_stmts[0]["resources"] == ["${var.exports_bucket_arn}/payment-qr-codes/*"]
 
     def test_inventory_ops_role_policy_tightened(self) -> None:
         locals_ = _locals(IAM_DOC)

@@ -1546,9 +1546,111 @@ def test_unit_shell_and_tab_routes_security_contract(ctx: UnitLiveContext, admin
 
     shell_ok = _form_request(ctx, "GET", shell_path, token=owner.id_token)
     assert 'id="kw-unit-detail-root"' in shell_ok.raw
+    assert "hasSelectableProfiles" not in shell_ok.raw
 
 
-@security_contract("POST /api/v1/units/join")
+@security_contract(
+    "GET /api/v1/units/{unitId}/campaigns/{unitCampaignId}/credits",
+    "GET /api/ui/units/{unitId}/campaigns/{unitCampaignId}/credits",
+)
+def test_unit_campaign_credits_v1_and_ui_security_contract(ctx: UnitLiveContext, admin_mfa: LiveUser) -> None:
+    owner = ctx.make_user()
+    other_admin = ctx.make_user()
+    scout_parent = ctx.make_user()
+    outsider = ctx.make_user()
+
+    catalog = ctx.create_catalog(owner)
+    unit_a = ctx.create_unit(owner)
+    unit_b = ctx.create_unit(other_admin)
+    uid_a = str(unit_a["unitId"])
+    uid_b = str(unit_b["unitId"])
+    uc_a = ctx.create_unit_campaign(owner, uid_a, str(catalog["catalogId"]))
+    uc_id = str(uc_a["unitCampaignId"])
+
+    scout_profile = ctx.create_profile(scout_parent, seller_name="Credits Scout")
+    scout_pid = str(scout_profile["profileId"])
+    joined = ctx.request(
+        "POST",
+        "/api/v1/units/join",
+        token=scout_parent.id_token,
+        body={"joinCode": uc_a["joinCode"], "profileId": scout_pid},
+    )
+    assert joined.status == 201, joined.raw
+    ctx.campaign_keys.add((scout_pid, str(joined.body["campaignId"])))
+
+    ledger = ctx.ledger_table()
+    ledger.put_item(
+        Item={
+            "pk": uc_id,
+            "sk": "EVENT#EVENT#ss-credit-live",
+            "showAndSellId": "EVENT#ss-credit-live",
+            "locationName": "Credits Market",
+            "startAt": "2026-10-10T15:00:00Z",
+        }
+    )
+    ledger.put_item(
+        Item={
+            "pk": uc_id,
+            "sk": f"CREDIT_SUMMARY#{scout_pid}",
+            "profileId": scout_pid,
+            "campaignId": str(joined.body["campaignId"]),
+            "approvedAmountCents": 2500,
+            "byShowAndSellId": {
+                "EVENT#ss-credit-live": {"actualMinutes": 60, "amountCents": 2500},
+            },
+        }
+    )
+
+    v1_url = f"/api/v1/units/{_seg(uid_a)}/campaigns/{_seg(uc_id)}/credits"
+    ui_url = f"/api/ui/units/{_seg(uid_a)}/campaigns/{_seg(uc_id)}/credits"
+    cross_unit_v1 = f"/api/v1/units/{_seg(uid_b)}/campaigns/{_seg(uc_id)}/credits"
+    cross_unit_ui = f"/api/ui/units/{_seg(uid_b)}/campaigns/{_seg(uc_id)}/credits"
+
+    for url in (v1_url, cross_unit_v1):
+        anon = ctx.request("GET", url, token=None)
+        assert anon.status == 401, anon.raw
+        wrong = ctx.request("GET", url, token=owner.access_token)
+        assert wrong.status == 401, wrong.raw
+    for url in (cross_unit_ui,):
+        anon_ui = _form_request(ctx, "GET", url, token=None)
+        assert anon_ui.status == 401, anon_ui.raw
+
+    for label, token in (
+        ("cross-unit admin on unit A", other_admin.id_token),
+        ("outsider", outsider.id_token),
+        ("global admin without grant", admin_mfa.id_token),
+    ):
+        denied_v1 = ctx.request("GET", v1_url, token=token)
+        assert denied_v1.status == 404, f"{label}: {denied_v1.raw}"
+        assert denied_v1.body["errorCode"] == "NOT_FOUND"
+        denied_ui = _form_request(ctx, "GET", ui_url, token=token)
+        assert denied_ui.status == 404, f"{label}: {denied_ui.raw}"
+    assert ctx.request("GET", cross_unit_v1, token=other_admin.id_token).status == 404
+    assert _form_request(ctx, "GET", cross_unit_ui, token=other_admin.id_token).status == 404
+
+    v1_ok = ctx.request("GET", v1_url, token=owner.id_token)
+    assert v1_ok.status == 200, v1_ok.raw
+    _assert_no_store(v1_ok)
+    assert v1_ok.body["unitCampaignId"] == uc_id
+    assert v1_ok.body["totalApprovedAmountCents"] == 2500
+    assert len(v1_ok.body["scouts"]) == 1
+    scout_entry = v1_ok.body["scouts"][0]
+    assert scout_entry["profileId"] == scout_pid
+    assert scout_entry["sellerName"] == "Credits Scout"
+    assert scout_entry["approvedAmountCents"] == 2500
+    assert scout_entry["eventCount"] == 1
+
+    ui_ok = _form_request(ctx, "GET", ui_url, token=owner.id_token)
+    _assert_html_ok(ui_ok)
+    _assert_no_store(ui_ok)
+    assert 'data-testid="scout-credits-panel"' in ui_ok.raw
+    assert "Credits Scout" in ui_ok.raw
+    assert "Credits Market" in ui_ok.raw
+    assert "%23" not in ui_ok.raw
+    assert "UC#" not in ui_ok.raw
+    assert "style=" not in ui_ok.raw
+
+
 def test_unit_one_click_join_auto_campaign_and_idempotency(ctx: UnitLiveContext, admin_mfa: LiveUser) -> None:
     owner = ctx.make_user()
     parent_a = ctx.make_user()
@@ -1644,7 +1746,6 @@ def test_unit_one_click_join_auto_campaign_and_idempotency(ctx: UnitLiveContext,
     assert replay.body["campaignId"] == new_cid and replay.body["unitCampaignId"] == uc_id, replay.raw
 
 
-@security_contract("DELETE /api/v1/units/{unitId}/campaigns/{unitCampaignId}/members/{profileId}")
 def test_unit_remove_member_blocked_by_active_show_and_sell_signup(ctx: UnitLiveContext, admin_mfa: LiveUser) -> None:
     owner = ctx.make_user()
     scout_parent = ctx.make_user()

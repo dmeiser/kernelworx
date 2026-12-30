@@ -80,9 +80,9 @@ def _table_accessor_env_vars() -> set[str]:
     raise AssertionError("TableAccessor class not found in src/utils/dynamodb.py")
 
 
-def test_manifest_has_unique_239_routes() -> None:
+def test_manifest_has_unique_242_routes() -> None:
     keys = [entry.contract_key for entry in REST_SECURITY_MANIFEST]
-    assert len(keys) == 239
+    assert len(keys) == 242
     assert len(set(keys)) == len(keys)
     assert {entry.module_name for entry in REST_SECURITY_MANIFEST} == set(PHASE1_MODULES)
 

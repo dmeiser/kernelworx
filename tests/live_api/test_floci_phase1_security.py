@@ -1450,6 +1450,135 @@ def test_campaigns_public_settings_and_orders_cents_totals(ctx: LiveContext) -> 
     assert ctx.request("GET", f"/api/v1/campaigns/{_seg(cid)}", token=owner.id_token).status == 404
 
 
+def test_phase8_order_zero_custody_address_idempotency_and_delete_guards(ctx: LiveContext) -> None:
+    owner = ctx.make_user()
+    catalog = ctx.create_catalog(owner, products=[{"productName": "Mint", "priceCents": 300}])
+    prod_id = str(catalog["products"][0]["productId"])
+    profile = ctx.create_profile(owner)
+    campaign = ctx.create_campaign(owner, str(profile["profileId"]), str(catalog["catalogId"]))
+    cid = str(campaign["campaignId"])
+    order_path = f"/api/v1/campaigns/{_seg(cid)}/orders"
+
+    before_camp = ctx.request("GET", f"/api/v1/campaigns/{_seg(cid)}", token=owner.id_token)
+    assert before_camp.status == 200, before_camp.raw
+
+    zero = ctx.request(
+        "POST",
+        order_path,
+        token=owner.id_token,
+        body={
+            "customerName": "Zero Custody Buyer",
+            "orderDate": "2026-12-26",
+            "paymentMethod": "Cash",
+            "fulfillmentMode": "CONSUME_SCOUT_CUSTODY",
+            "lineItems": [{"productId": prod_id, "quantity": 3}],
+        },
+    )
+    assert zero.status == 201, zero.raw
+    assert zero.body["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert zero.body["fulfillmentVersion"] == 0
+    assert zero.body["fulfillments"] == []
+    assert zero.body["lineItems"][0]["fulfilledQuantity"] == 0
+    assert "unitCampaignId" not in zero.body
+
+    partial = ctx.request(
+        "POST",
+        order_path,
+        token=owner.id_token,
+        body={
+            "customerName": "Partial Address Buyer",
+            "orderDate": "2026-12-26",
+            "paymentMethod": "Cash",
+            "customerAddress": {"city": " Denver ", "zipCode": " 80202 "},
+            "lineItems": [{"productId": prod_id, "quantity": 1}],
+        },
+    )
+    assert partial.status == 201, partial.raw
+    assert partial.body["customerAddress"] == {"city": "Denver", "zipCode": "80202"}
+
+    bad_zip = ctx.request(
+        "POST",
+        order_path,
+        token=owner.id_token,
+        body={
+            "customerName": "Bad Zip Buyer",
+            "orderDate": "2026-12-26",
+            "paymentMethod": "Cash",
+            "customerAddress": {"zipCode": "12"},
+            "lineItems": [{"productId": prod_id, "quantity": 1}],
+        },
+    )
+    assert bad_zip.status == 400, bad_zip.raw
+    assert bad_zip.body["errorCode"] == "INVALID_INPUT"
+
+    idem_key = f"phase1-create-idem-{uuid.uuid4().hex}"
+    idem_body = {
+        "customerName": "Idem Buyer",
+        "orderDate": "2026-12-26",
+        "paymentMethod": "Cash",
+        "notes": "leave on porch",
+        "idempotencyKey": idem_key,
+        "lineItems": [{"productId": prod_id, "quantity": 2}],
+    }
+    idem_first = ctx.request("POST", order_path, token=owner.id_token, body=idem_body)
+    assert idem_first.status == 201, idem_first.raw
+    idem_replay = ctx.request("POST", order_path, token=owner.id_token, body=idem_body)
+    assert idem_replay.status == 201, idem_replay.raw
+    assert idem_replay.body == idem_first.body
+    idem_mismatch = ctx.request("POST", order_path, token=owner.id_token, body={**idem_body, "notes": "changed note"})
+    assert idem_mismatch.status == 400, idem_mismatch.raw
+    assert idem_mismatch.body["errorCode"] == "INVALID_INPUT"
+    assert idem_mismatch.body["error"]["details"]["subcode"] == "IDEMPOTENCY_CONFLICT"
+
+    after_camp = ctx.request("GET", f"/api/v1/campaigns/{_seg(cid)}", token=owner.id_token)
+    assert after_camp.status == 200, after_camp.raw
+    assert after_camp.body["totalOrders"] - before_camp.body["totalOrders"] == 3
+    expected_rev = 3 * 300 + 1 * 300 + 2 * 300
+    assert after_camp.body["totalRevenueCents"] - before_camp.body["totalRevenueCents"] == expected_rev
+
+    history_order = ctx.request(
+        "POST",
+        order_path,
+        token=owner.id_token,
+        body={
+            "customerName": "History Buyer",
+            "orderDate": "2026-12-26",
+            "paymentMethod": "Cash",
+            "lineItems": [{"productId": prod_id, "quantity": 2}],
+        },
+    )
+    assert history_order.status == 201, history_order.raw
+    oid = str(history_order.body["orderId"])
+    fulfillment_entry = {
+        "fulfillmentId": f"ful-{uuid.uuid4().hex}",
+        "recordType": "FULFILLMENT",
+        "lineItemId": str(history_order.body["lineItems"][0]["lineItemId"]),
+        "productId": prod_id,
+        "quantity": 2,
+        "source": "COUNCIL_DIRECT",
+    }
+    reversal_entry = {
+        "fulfillmentId": f"rev-{uuid.uuid4().hex}",
+        "recordType": "REVERSAL",
+        "lineItemId": str(history_order.body["lineItems"][0]["lineItemId"]),
+        "productId": prod_id,
+        "quantity": 2,
+        "source": "COUNCIL_DIRECT",
+        "reversalOfFulfillmentId": fulfillment_entry["fulfillmentId"],
+    }
+    ctx.table("orders").update_item(
+        Key={"campaignId": cid, "orderId": oid},
+        UpdateExpression="SET fulfillments = :fl, fulfillmentVersion = :fv",
+        ExpressionAttributeValues={":fl": [fulfillment_entry, reversal_entry], ":fv": 2},
+    )
+    blocked_delete = ctx.request("DELETE", f"/api/v1/campaigns/orders/{_seg(oid)}", token=owner.id_token)
+    assert blocked_delete.status == 409, blocked_delete.raw
+    assert blocked_delete.body["errorCode"] == "CONFLICT"
+    assert blocked_delete.body["message"] == "Cannot delete order with Unit or fulfilled line items"
+    still_there = ctx.request("GET", f"/api/v1/campaigns/orders/{_seg(oid)}", token=owner.id_token)
+    assert still_there.status == 200, still_there.raw
+
+
 @security_contract(
     "GET /api/public/offers/{campaignId}/{token}",
     "POST /api/public/offers/{campaignId}/{token}/orders",
