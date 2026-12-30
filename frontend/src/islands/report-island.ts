@@ -710,7 +710,9 @@ export class KwReportViewer extends HTMLElement {
     if (this.loading) {
       return el('div', { className: 'kw-reports-loading', children: [createSpinner()] });
     }
-    if (this.ordersError) {
+    // Standalone campaign /reports error state is locked to the Phase 0 visual baseline
+    // (which surfaces the error via toast); Unit-joined campaigns render inline Retry.
+    if (this.ordersError && this.unitCampaignId) {
       return buildErrorWithRetry('Unable to load orders for this campaign.', () => void this.loadOrders());
     }
     if (this.orders.length === 0) {

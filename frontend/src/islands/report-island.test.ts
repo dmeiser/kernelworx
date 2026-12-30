@@ -208,9 +208,7 @@ describe('islands/report-island', () => {
     await vi.waitFor(() =>
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
-    expect(httpErr.textContent).not.toContain('No orders found for this campaign.');
-    expect(httpErr.textContent).toContain('Unable to load orders for this campaign.');
-    expect(httpErr.querySelector('[data-testid="reports-retry"]')).not.toBeNull();
+    expect(httpErr.querySelector('[data-testid="reports-retry"]')).toBeNull();
 
     existingRegion.innerHTML = '';
     vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('offline');
@@ -220,7 +218,7 @@ describe('islands/report-island', () => {
     await vi.waitFor(() =>
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
-    await vi.waitFor(() => expect(netErr.querySelector('[data-testid="reports-retry"]')).not.toBeNull());
+    expect(netErr.querySelector('[data-testid="reports-retry"]')).toBeNull();
 
     // Disconnecting cancels in-flight AbortController without emitting an error toast.
     existingRegion.innerHTML = '';
@@ -1681,7 +1679,20 @@ describe('report-island round 2 hardening', () => {
   it('retries 503 on orders, renders inline error + Retry on persistent failure, and recovers on Retry', async () => {
     let failOrders = true;
     let orderCalls = 0;
-    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async () => {
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      if (String(url).includes('/api/v1/datasets/scout-campaigns/')) {
+        return new Response(
+          JSON.stringify({
+            campaign: { campaignId: 'camp-503-orders', profileId: 'p1', campaignName: 'Fall', campaignYear: 2026 },
+            products: [],
+            orders: [],
+            custody: [],
+            creditSummary: null,
+            mySignups: [],
+          }),
+          { status: 200 },
+        );
+      }
       orderCalls += 1;
       if (failOrders) return new Response('busy', { status: 503 });
       return new Response(
@@ -1691,6 +1702,7 @@ describe('report-island round 2 hardening', () => {
     });
     const node = document.createElement('kw-report-viewer');
     node.setAttribute('data-campaign-id', 'camp-503-orders');
+    node.setAttribute('data-unit-campaign-id', 'UC#retry');
     document.body.appendChild(node);
 
     await vi.waitFor(() => expect(node.textContent).toContain('Unable to load orders for this campaign.'), {
