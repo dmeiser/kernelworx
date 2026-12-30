@@ -87,7 +87,7 @@ def _seed_open_allocation(
 ) -> None:
     _ddb_table("unit_campaign_ledger").put_item(
         Item={
-            "pk": uc_id,
+            "pk": uc_id if uc_id.startswith("UC#") else f"UC#{uc_id}",
             "sk": f"ALLOC#{product_id}#{show_and_sell_id}",
             "productId": product_id,
             "showAndSellId": show_and_sell_id,
@@ -194,7 +194,7 @@ def test_ss_sm_03_inventory_receipt_trade_gift_audit(contributor_page: Page) -> 
     assert orders_body["orders"] == []
 
     ledger_rows = _ddb_table("unit_campaign_ledger").query(
-        KeyConditionExpression=Key("pk").eq(uc_id),
+        KeyConditionExpression=Key("pk").eq(uc_id if uc_id.startswith("UC#") else f"UC#{uc_id}"),
         ConsistentRead=True,
     )["Items"]
     assert len(ledger_rows) == 4, ledger_rows

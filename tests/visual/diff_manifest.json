@@ -5,8 +5,8 @@
   "intentionalChanges": [
     {
       "id": "retired_shared_campaign_nav",
-      "description": "Shared Campaigns and Campaign Reports navigation links retired in favor of Units and Unit Campaigns.",
-      "routes": ["*"],
+      "description": "Sidebar navigation reorganized: Shared Campaigns retired, Units kept, Show & Sells added and Campaign Reports repurposed as Campaign Reports hub; Accept Invite, Settings, and admin-only Admin Console shift down by one 49.14px nav item on desktop.",
+      "routes": [ "*" ],
       "maskPixels": true,
       "selectors": [
         "role=button:Shared Campaigns",
@@ -18,13 +18,35 @@
         "role=button:Join Unit",
         "role=link:Join Unit",
         "role=button:Unit Campaigns",
-        "role=link:Unit Campaigns"
+        "role=link:Unit Campaigns",
+        "role=button:Show & Sells",
+        "role=link:Show & Sells"
+      ],
+      "reflowRules": [
+        {
+          "viewports": [ "1024x768", "1366x768", "1440x900" ],
+          "selector": "key=button|Accept Invite#0",
+          "axes": { "y": { "min": 48.5, "max": 49.8 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768", "1366x768", "1440x900" ],
+          "selector": "key=button|Settings#0",
+          "axes": { "y": { "min": 48.5, "max": 49.8 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768", "1366x768", "1440x900" ],
+          "selector": "key=button|Admin Console#0",
+          "axes": { "y": { "min": 48.5, "max": 49.8 } },
+          "maskPixels": true
+        }
       ]
     },
     {
       "id": "retired_shared_campaign_surfaces",
       "description": "Route-scoped SharedCampaign retirement surfaces across home Quick Actions, catalog preview actions, and admin user data tabs/columns.",
-      "routes": ["/home", "/catalogs/cat-1/preview", "/admin/user-data/acc-1"],
+      "routes": [ "/home", "/catalogs/cat-1/preview", "/admin/user-data/acc-1" ],
       "maskPixels": true,
       "selectors": [
         "role=button:Shared Campaigns Join or manage shared fundraising campaigns.",
@@ -44,77 +66,77 @@
       ],
       "reflowRules": [
         {
-          "routes": ["/admin/user-data/acc-1"],
+          "routes": [ "/admin/user-data/acc-1" ],
           "selector": "key=tab|Shares#0",
           "axes": { "x": { "min": -181, "max": -166 } },
           "maskPixels": true
         },
         {
-          "routes": ["/home"],
-          "viewports": ["1024x768"],
+          "routes": [ "/home" ],
+          "viewports": [ "1024x768" ],
           "selector": "key=card|container#5",
           "axes": { "height": { "min": -22.1, "max": -21.1 } },
           "maskPixels": false
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["820x1180", "1024x768", "1366x768", "1440x900"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "820x1180", "1024x768", "1366x768", "1440x900" ],
           "selector": "key=button|Create Campaign#0",
           "axes": { "x": { "min": 222.3, "max": 223.3 } },
           "maskPixels": true
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["820x1180", "1024x768", "1366x768", "1440x900"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "820x1180", "1024x768", "1366x768", "1440x900" ],
           "selector": "key=button|Create Campaign#1",
           "axes": { "x": { "min": 151.4, "max": 152.5 } },
           "maskPixels": true
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["360x800", "390x844"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "360x800", "390x844" ],
           "selector": "key=button|Create Campaign#0",
           "axes": { "x": { "min": -16.5, "max": -15.5 } },
           "maskPixels": true
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["360x800", "390x844"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "360x800", "390x844" ],
           "selector": "key=button|Create Campaign#1",
           "axes": { "y": { "min": -32.5, "max": -31.5 } },
           "maskPixels": true
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["360x800", "390x844"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "360x800", "390x844" ],
           "selector": "role:columnheader",
           "axes": { "y": { "min": -32.5, "max": -31.5 } },
           "maskPixels": true
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["360x800", "390x844"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "360x800", "390x844" ],
           "selector": "role:cell",
           "axes": { "y": { "min": -32.5, "max": -31.5 } },
           "maskPixels": true
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["360x800", "390x844"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "360x800", "390x844" ],
           "selector": "key=main|container#0",
           "axes": { "height": { "min": -72.5, "max": -38.9 } },
           "maskPixels": false
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["360x800", "390x844"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "360x800", "390x844" ],
           "selector": "key=contentinfo|container#0",
           "axes": { "y": { "min": -72.5, "max": -38.9 } },
           "maskPixels": false
         },
         {
-          "routes": ["/catalogs/cat-1/preview"],
-          "viewports": ["360x800", "390x844"],
+          "routes": [ "/catalogs/cat-1/preview" ],
+          "viewports": [ "360x800", "390x844" ],
           "domMaskSelector": "#kw-catalog-preview > .kw-paper:nth-of-type(3)",
           "baselineShiftY": 32,
           "maskPixels": true
@@ -123,24 +145,321 @@
     },
     {
       "id": "unified_accept_invite_copy",
-      "description": "Unified /accept-invite heading and helper copy covers both Profile share codes and 16-char Unit Admin codes.",
-      "routes": ["/accept-invite"],
+      "description": "Unified /accept-invite heading and helper copy covers Scout share, Unit Admin, and Unit Campaign invites; 3-mode segmented invite-type tab strip adds vertical reflow to Invite Code and Accept Invite.",
+      "routes": [ "/accept-invite" ],
       "maskPixels": true,
       "selectors": [
-        "h1"
+        "h1",
+        "role=tablist:Invite type",
+        "role=tab:Scout Share Invite",
+        "role=tab:Unit Admin Invite",
+        "role=tab:Unit Campaign Invite"
       ],
       "domMaskSelectors": [
         "main p",
         "main span:has(> strong)"
+      ],
+      "reflowRules": [
+        {
+          "viewports": [ "1024x768", "1366x768", "1440x900" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 114.2, "max": 115.3 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768", "1366x768", "1440x900" ],
+          "selector": "key=textbox|Invite Code#0",
+          "axes": { "y": { "min": 114.2, "max": 115.3 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768", "1366x768", "1440x900" ],
+          "selector": "key=button|Accept Invite#1",
+          "axes": { "y": { "min": 114.2, "max": 115.3 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 114.2, "max": 115.3 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=textbox|Invite Code#0",
+          "axes": { "y": { "min": 114.2, "max": 115.3 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=button|Accept Invite#0",
+          "axes": { "y": { "min": 114.2, "max": 115.3 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "390x844" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 111.5, "max": 112.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "390x844" ],
+          "selector": "key=textbox|Invite Code#0",
+          "axes": { "y": { "min": 111.5, "max": 112.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "390x844" ],
+          "selector": "key=button|Accept Invite#0",
+          "axes": { "y": { "min": 111.5, "max": 112.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 152.5, "max": 153.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800" ],
+          "selector": "key=textbox|Invite Code#0",
+          "axes": { "y": { "min": 152.5, "max": 153.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800" ],
+          "selector": "key=button|Accept Invite#0",
+          "axes": { "y": { "min": 152.5, "max": 153.5 } },
+          "maskPixels": true
+        }
+      ]
+    },
+    {
+      "id": "scouts_join_unit_campaign_cta",
+      "description": "My Scouts header adds outlined 'Join a Unit Campaign' CTA between Accept Invite and Create Scout (GroupAdd icon, data-nav=/join), shifting header controls horizontally on wide desktop, wrapping the header on tablet, and stacking an extra button row on mobile.",
+      "routes": [ "/scouts" ],
+      "maskPixels": true,
+      "selectors": [
+        "role=button:Join a Unit Campaign",
+        "role=link:Join a Unit Campaign"
+      ],
+      "reflowRules": [
+        {
+          "viewports": [ "1366x768", "1440x900" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 0, "max": 0 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1366x768", "1440x900" ],
+          "selector": "key=switch|Show read-only#0",
+          "axes": { "x": { "min": -209.2, "max": 0 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1366x768", "1440x900" ],
+          "selector": "key=button|Accept Invite#1",
+          "axes": { "x": { "min": -209.2, "max": 0 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "key=main|container#0",
+          "axes": { "height": { "min": 0, "max": 188.5 } },
+          "maskPixels": false
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 0, "max": 188.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "key=heading|My Scouts#0",
+          "axes": { "width": { "min": -96, "max": 0.5 }, "height": { "min": 0, "max": 193 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "role:heading",
+          "axes": { "y": { "min": -2.8, "max": 188.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "role:card",
+          "axes": { "y": { "min": 0, "max": 188.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "key=switch|Show read-only#0",
+          "axes": { "x": { "min": -209.2, "max": 0 }, "y": { "min": 0, "max": 94.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "key=button|Accept Invite#1",
+          "axes": { "x": { "min": -209.2, "max": 0 }, "y": { "min": 0, "max": 94.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "key=button|Create Scout#0",
+          "axes": { "y": { "min": 0, "max": 94.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "text:View Latest Campaign",
+          "axes": { "y": { "min": 0, "max": 188.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "text:View All Campaigns",
+          "axes": { "y": { "min": 0, "max": 188.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "1024x768" ],
+          "selector": "text:Manage Scout",
+          "axes": { "y": { "min": 0, "max": 188.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 0, "max": 51 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=heading|My Scouts#0",
+          "axes": { "width": { "min": -44, "max": 0.5 }, "height": { "min": 0, "max": 56 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "role:heading",
+          "axes": { "y": { "min": -2.8, "max": 51 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "role:card",
+          "axes": { "y": { "min": 0, "max": 51 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=switch|Show read-only#0",
+          "axes": { "x": { "min": -209.2, "max": 0 }, "y": { "min": 0, "max": 26 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=button|Accept Invite#0",
+          "axes": { "x": { "min": -209.2, "max": 0 }, "y": { "min": 0, "max": 26 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "key=button|Create Scout#0",
+          "axes": { "y": { "min": 0, "max": 26 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "text:View Latest Campaign",
+          "axes": { "y": { "min": 0, "max": 51 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "text:View All Campaigns",
+          "axes": { "y": { "min": 0, "max": 51 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "820x1180" ],
+          "selector": "text:Manage Scout",
+          "axes": { "y": { "min": 0, "max": 51 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "key=main|container#0",
+          "axes": { "height": { "min": 0, "max": 48.5 } },
+          "maskPixels": false
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "key=card|container#0",
+          "axes": { "height": { "min": 0, "max": 48.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "role:heading",
+          "axes": { "y": { "min": 0, "max": 48.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "role:card",
+          "axes": { "y": { "min": 0, "max": 48.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "key=switch|Show read-only#0",
+          "axes": { "x": { "min": 0, "max": 25 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "key=button|Accept Invite#0",
+          "axes": { "width": { "min": 0, "max": 49.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "key=button|Create Scout#0",
+          "axes": { "y": { "min": 0, "max": 48.5 }, "width": { "min": 0, "max": 49.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "text:View Latest Campaign",
+          "axes": { "y": { "min": 0, "max": 48.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "text:View All Campaigns",
+          "axes": { "y": { "min": 0, "max": 48.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "text:Manage Scout",
+          "axes": { "y": { "min": 0, "max": 48.5 } },
+          "maskPixels": true
+        },
+        {
+          "viewports": [ "360x800", "390x844" ],
+          "selector": "key=contentinfo|container#0",
+          "axes": { "y": { "min": 0, "max": 48.5 } },
+          "maskPixels": true
+        }
       ]
     },
     {
       "id": "order_editor_custody_toggle",
       "description": "Joined-campaign OrderEditorPage adds the optional CONSUME_SCOUT_CUSTODY fulfillment toggle.",
-      "routes": [
-        "/scouts/prof-1/campaigns/camp-1/orders/new",
-        "/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit"
-      ],
+      "routes": [ "/scouts/prof-1/campaigns/camp-1/orders/new", "/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit" ],
       "maskPixels": true,
       "selectors": [
         "[data-testid=\"consume-scout-custody-toggle\"]",
@@ -150,9 +469,7 @@
     {
       "id": "dynamic_campaign_share_pixels",
       "description": "Pixel-only mask for live-generated share URL and QR code on campaign settings while keeping both elements verified by the DOM oracle.",
-      "routes": [
-        "/scouts/prof-1/campaigns/camp-1/settings"
-      ],
+      "routes": [ "/scouts/prof-1/campaigns/camp-1/settings" ],
       "maskPixels": true,
       "pixelOnly": true,
       "selectors": [
@@ -167,9 +484,7 @@
     {
       "id": "dynamic_account_id_pixel",
       "description": "Pixel-only mask for live Cognito-assigned Account ID value on account settings while keeping the page verified by the DOM oracle.",
-      "routes": [
-        "/account/settings"
-      ],
+      "routes": [ "/account/settings" ],
       "maskPixels": true,
       "pixelOnly": true,
       "selectors": [],

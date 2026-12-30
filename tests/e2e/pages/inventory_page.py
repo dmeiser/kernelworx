@@ -44,8 +44,8 @@ class InventoryPage(BasePage):
         self.wait_for_settled()
 
     def _uc_path(self, unit_id: str, unit_campaign_id: str, suffix: str = "") -> str:
-        uid = urllib.parse.quote(unit_id, safe="")
-        uc_id = urllib.parse.quote(unit_campaign_id, safe="")
+        uid = urllib.parse.quote(unit_id.split("#")[-1], safe="")
+        uc_id = urllib.parse.quote(unit_campaign_id.split("#")[-1], safe="")
         return f"/units/{uid}/campaigns/{uc_id}{suffix}"
 
     def goto_overview(self, unit_id: str, unit_campaign_id: str) -> None:
@@ -340,8 +340,8 @@ class InventoryPage(BasePage):
         self.wait_for_settled()
 
     def goto_new_order(self, profile_id: str, campaign_id: str) -> None:
-        pid = urllib.parse.quote(profile_id, safe="")
-        cid = urllib.parse.quote(campaign_id, safe="")
+        pid = urllib.parse.quote(profile_id.split("#")[-1], safe="")
+        cid = urllib.parse.quote(campaign_id.split("#")[-1], safe="")
         self.navigate(f"/scouts/{pid}/campaigns/{cid}/orders/new")
         expect(self.page.locator("#kw-order-editor-page")).to_be_visible(timeout=15_000)
         self.wait_for_settled()

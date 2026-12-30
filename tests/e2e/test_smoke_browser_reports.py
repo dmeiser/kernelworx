@@ -615,7 +615,7 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         scout_guards.assert_strict_csp_and_clean()
 
         owner_page.goto(
-            f"{_base_url()}/units/{seg(sc.unit_id)}/campaigns/{seg(sc.uc_id)}/reports",
+            f"{_base_url()}/units/{seg(sc.unit_id.split('#')[-1])}/campaigns/{seg(sc.uc_id.split('#')[-1])}/reports",
             wait_until="domcontentloaded",
         )
         _wait_viewer_table(viewer)
@@ -689,7 +689,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         sc = _seed_report_scenario(owner_page, contributor_page, tracker)
 
         owner_page.goto(
-            f"{_base_url()}/units/{seg(sc.unit_id)}/campaigns/{seg(sc.uc_id)}/show-sells/{seg(sc.event_id)}/report",
+            f"{_base_url()}/units/{seg(sc.unit_id.split('#')[-1])}/campaigns/{seg(sc.uc_id.split('#')[-1])}/show-sells/{seg(sc.event_id.split('#')[-1])}/report",
             wait_until="domcontentloaded",
         )
         _wait_viewer_table(viewer)
@@ -854,7 +854,7 @@ def test_scout_campaign_reports_and_ics_and_aaa(
     try:
         sc = _seed_report_scenario(owner_page, contributor_page, tracker)
         contributor_page.goto(
-            f"{_base_url()}/scouts/{seg(sc.scout1_profile_id)}/campaigns/{seg(sc.scout1_campaign_id)}/reports",
+            f"{_base_url()}/scouts/{seg(sc.scout1_profile_id.split('#')[-1])}/campaigns/{seg(sc.scout1_campaign_id.split('#')[-1])}/reports",
             wait_until="domcontentloaded",
         )
         _wait_viewer_table(viewer)
@@ -1025,7 +1025,7 @@ def test_scout_campaign_reports_pre_final_show_and_sell(
 
         # No Show & Sell has been finalized: dataset, tables, and ICS must render cleanly.
         contributor_page.goto(
-            f"{_base_url()}/scouts/{seg(pid)}/campaigns/{seg(cid)}/reports",
+            f"{_base_url()}/scouts/{seg(pid.split('#')[-1])}/campaigns/{seg(cid.split('#')[-1])}/reports",
             wait_until="domcontentloaded",
         )
         _wait_viewer_table(viewer)

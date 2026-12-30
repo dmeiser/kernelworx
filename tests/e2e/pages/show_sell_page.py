@@ -25,12 +25,12 @@ class ShowSellPage(BasePage):
         return response.request.method == method and path_fragment in response.url and response.status != 401
 
     def _uc_path(self, unit_id: str, unit_campaign_id: str, suffix: str = "") -> str:
-        uid = urllib.parse.quote(unit_id, safe="")
-        uc_id = urllib.parse.quote(unit_campaign_id, safe="")
+        uid = urllib.parse.quote(unit_id.split("#")[-1], safe="")
+        uc_id = urllib.parse.quote(unit_campaign_id.split("#")[-1], safe="")
         return f"/units/{uid}/campaigns/{uc_id}{suffix}"
 
     def _event_path(self, unit_id: str, unit_campaign_id: str, event_id: str, tab: str = "slots") -> str:
-        ev_enc = urllib.parse.quote(event_id, safe="")
+        ev_enc = urllib.parse.quote(event_id.split("#")[-1], safe="")
         return self._uc_path(unit_id, unit_campaign_id, f"/show-sells/{ev_enc}/{tab}")
 
     def uc_tab_panel(self) -> Locator:
@@ -724,7 +724,7 @@ class ShowSellPage(BasePage):
         return resp_info.value
 
     def goto_opportunities(self, campaign_id: str) -> None:
-        cid = urllib.parse.quote(campaign_id, safe="")
+        cid = urllib.parse.quote(campaign_id.split("#")[-1], safe="")
         self.navigate(f"/campaigns/{cid}/opportunities")
         expect(self.opportunities_root()).to_be_visible(timeout=15_000)
         self.wait_for_settled()
