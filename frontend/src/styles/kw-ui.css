@@ -6967,6 +6967,10 @@ kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined:active {
   flex: 1 1 auto;
 }
 
+.kw-order-payment-row .kw-icon-btn[hidden] {
+  display: none;
+}
+
 .kw-line-locked-caption {
   display: block;
   margin-top: 4px;
