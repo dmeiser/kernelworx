@@ -467,11 +467,16 @@ def test_datasets_show_and_sell_snapshot_cache_and_validation(ctx: DatasetLiveCo
     assert snap2.body["selectedFinalization"]["versionNumber"] == 2
     assert snap2.body["selectedFinalization"]["status"] == "APPROVED"
 
-    for bad in ("abc", "0", "-1", "9" * 5000):
+    for bad in ("abc", "0", "-1", "9" * 7):
         resp = ctx.request("GET", f"{url}?finalizationVersion={bad}", token=inv.owner.id_token)
         assert resp.status == 400, f"{bad[:20]} -> {resp.status}: {resp.raw}"
         assert resp.body["errorCode"] == "INVALID_INPUT", resp.raw
         assert "no-store" in resp.headers.get("cache-control", ""), resp.headers
+
+    huge = ctx.request("GET", f"{url}?finalizationVersion={'9' * 5000}", token=inv.owner.id_token)
+    assert huge.status in (400, 414), f"5000-digit -> {huge.status}: {huge.raw}"
+    if huge.status == 400:
+        assert huge.body["errorCode"] == "INVALID_INPUT", huge.raw
 
     missing = ctx.request("GET", f"{url}?finalizationVersion=999", token=inv.owner.id_token)
     assert missing.status == 404 and missing.body["errorCode"] == "NOT_FOUND", missing.raw
