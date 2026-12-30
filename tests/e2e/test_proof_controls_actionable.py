@@ -261,12 +261,17 @@ def test_proof_accept_invite_modes_actionable_desktop(owner_page: Page) -> None:
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-desktop")
 
     # The third mode (the reported missing option) renders the shared join
-    # workflow: join-code field + Look Up, both actionable. Look Up follows
-    # the same contract — disabled until a code exists, then actionable.
+    # workflow: join-code field + Look Up, both actionable. Toggling modes
+    # carries the already-typed code into `/accept-invite/unit-campaign/:code`
+    # so users do not lose their input when picking the right tab; clearing the
+    # carried code then proves Look Up follows the same contract — disabled
+    # until a code exists, then actionable.
     campaign_toggle.click()
     expect(owner_page.get_by_role("heading", name="Accept Unit Campaign Invite").first).to_be_visible(timeout=10_000)
     join_code_input = owner_page.get_by_label("Join Code").first
     expect_actionable(owner_page, join_code_input, name="Join Code field (unit-campaign mode)")
+    expect(join_code_input).to_have_value("ABCDEFGH23456789", timeout=5_000)
+    join_code_input.fill("")
     look_up = owner_page.get_by_role("main").get_by_role("button", name="Look Up", exact=True).first
     expect(look_up).to_be_disabled(timeout=5_000)
     join_code_input.fill("ABCDEFGH")
