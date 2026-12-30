@@ -1361,9 +1361,9 @@ def _format_scout_credit_entry(
 
 
 def _credit_profile_ids(summaries: Sequence[Mapping[str, Any]], members: Sequence[Mapping[str, Any]]) -> set[str]:
-    pids = {str(s["profileId"]) for s in summaries if s.get("profileId")}
-    pids.update(str(m["profileId"]) for m in members if m.get("profileId"))
-    return pids
+    profile_ids = {str(s["profileId"]) for s in summaries if s.get("profileId")}
+    profile_ids.update(str(m["profileId"]) for m in members if m.get("profileId"))
+    return profile_ids
 
 
 def _member_seller_names(members: Sequence[Mapping[str, Any]]) -> dict[str, str]:
