@@ -204,8 +204,10 @@ class TestStaticAssetUpload:
 
         assert result.returncode == 0, result.stdout + result.stderr
         syncs = s3_sync_calls(run_dir)
-        assert len(syncs) == 1, f"expected one s3 sync, got {syncs}"
-        assert "--delete" not in syncs[0], f"the destructive --delete is back: {syncs[0]}"
+        assert len(syncs) == 2, f"expected root + assets s3 sync calls, got {syncs}"
+        for sync in syncs:
+            assert "--delete" not in sync, f"the destructive --delete is back: {sync}"
+            assert "--cache-control" in sync, f"missing --cache-control in {sync}"
 
 
 class TestApiEndpointConfig:

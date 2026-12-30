@@ -9,10 +9,9 @@ indexes into the raw event.
 import math
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, Optional
 
 from .errors import AppError, ErrorCode
-from .validation import validate_unit_number
 
 # Helper functions for safe extraction
 
@@ -68,50 +67,6 @@ def require_str(arguments: Mapping[str, Any], name: str) -> str:
     if not isinstance(value, str) or not value:
         raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' must be a non-empty string")
     return value
-
-
-def require_int(arguments: Mapping[str, Any], name: str) -> int:
-    """
-    Require a present argument that converts to an integer.
-
-    Args:
-        arguments: The resolver's argument mapping (event["arguments"] or a nested input object)
-        name: Argument name
-
-    Returns:
-        The argument value as an int
-
-    Raises:
-        AppError: INVALID_INPUT if the argument is missing, null, or not an integer
-    """
-    value = arguments.get(name)
-    if value is None:
-        raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' is required")
-    try:
-        return int(value)
-    except ValueError, TypeError:
-        raise AppError(ErrorCode.INVALID_INPUT, f"Argument '{name}' must be an integer") from None
-
-
-def require_unit_number(arguments: Mapping[str, Any], name: str) -> int:
-    """
-    Require a present scout unit number within the valid bounds.
-
-    Delegates to validation.validate_unit_number so the "positive integer" rule lives in one
-    place; a missing, empty, non-numeric, or non-positive value raises INVALID_INPUT naming
-    unitNumber rather than flowing into the GSI key condition as a bogus-but-empty result.
-
-    Args:
-        arguments: The resolver's argument mapping (event["arguments"] or a nested input object)
-        name: Argument name ("unitNumber")
-
-    Returns:
-        The unit number as an int
-
-    Raises:
-        AppError: INVALID_INPUT if the value is missing, empty, non-numeric, or < 1
-    """
-    return cast(int, validate_unit_number(arguments.get(name), required=True))
 
 
 def as_float(value: Any) -> Optional[float]:

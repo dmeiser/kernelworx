@@ -2,9 +2,6 @@
 Input validation utilities.
 
 The module holds the shared "positive integer" rule for a scout unit number.
-``utils.appsync_types.require_unit_number`` delegates to
-``validate_unit_number`` so the rule lives in one place, and the AppSync
-resolvers enforce the same bounds in ``js-resolvers/``.
 
 Everything else that used to live here (seller-name length, unit-type enum,
 address/invite-code/phone/date validation and the typed ``*Input`` models) had

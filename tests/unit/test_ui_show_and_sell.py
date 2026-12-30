@@ -334,8 +334,10 @@ def test_templates_have_no_unsafe_directives_or_inline_styles() -> None:
         forbidden_brand = "Kernel" + "worx"
         for marker in ("TO" + "DO", "FIX" + "ME", "X" * 3, forbidden_brand):
             assert marker not in text, path
-    scan_files = sorted((REPO_ROOT / "src" / "templates").rglob("*.html")) + sorted(
-        (REPO_ROOT / "src" / "handlers").rglob("*.py")
+    scan_files = (
+        sorted((REPO_ROOT / "src" / "templates").rglob("*.html"))
+        + sorted((REPO_ROOT / "src" / "handlers").rglob("*.py"))
+        + sorted((REPO_ROOT / "frontend" / "src").rglob("*.ts"))
     )
     assert scan_files
     for path in scan_files:

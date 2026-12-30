@@ -35,7 +35,7 @@ function salesConfig(overrides: Partial<SalesDeskConfig> = {}): SalesDeskConfig 
     ],
     paymentMethods: [
       { displayName: 'Cash' },
-      { displayName: 'Venmo', qrCodeUrl: 'https://example.com/venmo.png', isActive: true },
+      { displayName: 'Venmo', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/venmo.png', isActive: true },
       { displayName: 'UnsafePay', qrCodeUrl: 'javascript:alert(1)', isActive: true },
       { displayName: 'InactivePay', isActive: false },
     ],
@@ -304,7 +304,7 @@ describe('islands/pos-island', () => {
     const qrError = desk.querySelector<HTMLElement>('[data-qr-error]')!;
     expect(qrImg.crossOrigin).toBe('anonymous');
     expect(qrImg.referrerPolicy).toBe('no-referrer');
-    expect(qrImg.getAttribute('src')).toBe('https://example.com/venmo.png');
+    expect(qrImg.getAttribute('src')).toBe('https://bucket.s3.us-east-1.amazonaws.com/venmo.png');
     qrImg.dispatchEvent(new Event('error'));
     expect(qrImg.hidden).toBe(true);
     expect(qrError.hidden).toBe(false);

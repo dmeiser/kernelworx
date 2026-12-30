@@ -2,8 +2,7 @@
 
 from typing import Any, Dict
 
-from src.utils.appsync_types import get_caller_id, require_int, require_unit_number
-from src.utils.errors import AppError, ErrorCode
+from src.utils.appsync_types import get_caller_id
 
 
 class TestGetCallerId:
@@ -33,37 +32,3 @@ class TestGetCallerId:
         """
         event: Dict[str, Any] = {"identity": None}
         assert get_caller_id(event) is None
-
-
-class TestRequireInt:
-    def test_missing_raises(self) -> None:
-        try:
-            require_int({}, "x")
-        except AppError as exc:
-            assert exc.error_code == ErrorCode.INVALID_INPUT
-        else:
-            raise AssertionError("expected AppError")
-
-    def test_invalid_raises(self) -> None:
-        try:
-            require_int({"x": "abc"}, "x")
-        except AppError as exc:
-            assert exc.error_code == ErrorCode.INVALID_INPUT
-        else:
-            raise AssertionError("expected AppError")
-
-    def test_valid_returns_int(self) -> None:
-        assert require_int({"x": "42"}, "x") == 42
-
-
-class TestRequireUnitNumber:
-    def test_valid_returns_int(self) -> None:
-        assert require_unit_number({"unitNumber": 158}, "unitNumber") == 158
-
-    def test_invalid_raises_invalid_input(self) -> None:
-        try:
-            require_unit_number({"unitNumber": 0}, "unitNumber")
-        except AppError as exc:
-            assert exc.error_code == ErrorCode.INVALID_INPUT
-        else:
-            raise AssertionError("expected AppError")

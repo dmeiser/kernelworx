@@ -1357,7 +1357,7 @@ def test_order_lines_empty_page_short_circuits_and_reversal_shape(ddb: Any, monk
     path = f"/api/v1/datasets/unit-campaigns/{_enc(UC_PK)}/order-lines"
     last_key = {"unitCampaignId": UC_PK, "orderSortKey": "k", "campaignId": CID_1, "orderId": "ORDER#x"}
 
-    def _no_page_members(_uc: str, _pids: set[str]) -> list[dict[str, Any]]:
+    def _no_page_members(_uc: str, _profile_ids: set[str]) -> list[dict[str, Any]]:
         raise AssertionError("member lookup ran for empty order page")
 
     with monkeypatch.context() as mp:

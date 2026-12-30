@@ -181,7 +181,7 @@ describe('islands/media-admin-island', () => {
 
     vi.spyOn(qrDecode, 'decodeQrLink').mockReturnValueOnce('https://pay.example.com/alice');
     const withQr = document.createElement('kw-qr-payment');
-    withQr.setAttribute('data-qr-url', 'https://s3.example.com/qr.png');
+    withQr.setAttribute('data-qr-url', 'https://bucket.s3.us-east-1.amazonaws.com/qr.png');
     withQr.setAttribute('data-method-name', 'Venmo');
     document.body.appendChild(withQr);
     const img = withQr.querySelector('img') as HTMLImageElement;
@@ -754,7 +754,7 @@ describe('islands/media-admin-island', () => {
   it('ignores kw-qr-payment image load and error callbacks after disconnect', () => {
     const decodeSpy = vi.spyOn(qrDecode, 'decodeQrLink').mockReturnValue('https://pay.example.com/late');
     const qr = document.createElement('kw-qr-payment');
-    qr.setAttribute('data-qr-url', 'https://s3.example.com/qr.png');
+    qr.setAttribute('data-qr-url', 'https://bucket.s3.us-east-1.amazonaws.com/qr.png');
     qr.setAttribute('data-method-name', 'Venmo');
     document.body.appendChild(qr);
     const img = qr.querySelector('img') as HTMLImageElement;

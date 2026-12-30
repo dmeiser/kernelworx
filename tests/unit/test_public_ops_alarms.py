@@ -54,13 +54,14 @@ def test_alarms_module_exists_and_owns_every_alarm() -> None:
     labels = {label for label, _ in alarms}
     assert labels == {
         "apigw_4xx",
+        "apigw_5xx",
         "public_token_mismatch",
         "public_cap_rejected",
         "invite_redemption_throttle",
         "ses_bounce_rate",
         "ses_complaint_rate",
     }
-    assert len(alarms) == 6
+    assert len(alarms) == 7
 
     for tf in TOFU_ROOT.rglob("*.tf"):
         if ALARMS_DIR in tf.parents:
@@ -95,6 +96,18 @@ def test_apigw_4xx_alarm_uses_api_name_and_stage_dimensions() -> None:
     assert body["comparison_operator"] == "GreaterThanOrEqualToThreshold"
     assert "var.apigw_4xx_threshold" in str(body["threshold"])
     assert "var.apigw_4xx_period_seconds" in str(body["period"])
+
+    body_5xx = alarms["apigw_5xx"]
+    assert body_5xx["namespace"] == "AWS/ApiGateway"
+    assert body_5xx["metric_name"] == "5XXError"
+    assert set(body_5xx["dimensions"]) == {"ApiName", "Stage"}
+    assert "var.api_gateway_name" in str(body_5xx["dimensions"]["ApiName"])
+    assert "var.api_gateway_stage" in str(body_5xx["dimensions"]["Stage"])
+    assert body_5xx["treat_missing_data"] == "notBreaching"
+    assert body_5xx["statistic"] == "Sum"
+    assert body_5xx["comparison_operator"] == "GreaterThanOrEqualToThreshold"
+    assert "var.apigw_5xx_threshold" in str(body_5xx["threshold"])
+    assert "var.apigw_5xx_period_seconds" in str(body_5xx["period"])
 
 
 def test_ses_reputation_alarms_carry_no_dimensions_and_are_prod_only() -> None:
@@ -143,19 +156,19 @@ def test_log_metric_filters_watch_lambda_log_groups_for_exact_markers() -> None:
     expected = {
         "public_token_mismatch": (
             "${var.public_orders_log_group_name}",
-            '"PUBLIC_ORDER_TOKEN_MISMATCH"',
+            '{ ($.message = "PUBLIC_ORDER_TOKEN_MISMATCH") && ($.level = "ERROR") }',
             "PublicOrderTokenMismatch",
             "KernelWorx/PublicOrders",
         ),
         "public_cap_rejected": (
             "${var.public_orders_log_group_name}",
-            '"PUBLIC_ORDER_CAP_REJECTED"',
+            '{ ($.message = "PUBLIC_ORDER_CAP_REJECTED") && ($.level = "WARNING") }',
             "PublicOrderCapRejected",
             "KernelWorx/PublicOrders",
         ),
         "invite_redemption_throttle": (
             "${var.unit_operations_log_group_name}",
-            '"INVITE_REDEMPTION_THROTTLE"',
+            '{ ($.message = "INVITE_REDEMPTION_THROTTLE") && ($.level = "WARNING") }',
             "InviteRedemptionThrottle",
             "KernelWorx/Units",
         ),

@@ -462,8 +462,8 @@ def get_unit_campaign_dataset(req: HttpRequest) -> HttpResponse:
     )
 
 
-def _page_members(uc_pk: str, pids: set[str]) -> list[dict[str, Any]]:
-    keys = [{"pk": uc_pk, "sk": f"MEMBER#{pid}"} for pid in sorted(pids)]
+def _page_members(uc_pk: str, profile_ids: set[str]) -> list[dict[str, Any]]:
+    keys = [{"pk": uc_pk, "sk": f"MEMBER#{pid}"} for pid in sorted(profile_ids)]
     members: list[dict[str, Any]] = []
     batch_get_chunked(tables.units.table_name, keys, lambda item: members.append(dict(item)), consistent_read=True)
     return members
@@ -486,9 +486,9 @@ def get_unit_campaign_order_lines(req: HttpRequest) -> HttpResponse:
     next_token = unit_auth.encode_cursor(response.get("LastEvaluatedKey"))
     if not rows:
         return json_response({"orderLines": [], "nextToken": next_token}, cache_control=_NO_STORE)
-    pids = _row_profile_ids(rows)
-    raw_members = _page_members(uc_pk, pids)
-    live_names = unit_auth.hydrate_live_seller_names(raw_members, profile_ids=pids)
+    profile_ids = _row_profile_ids(rows)
+    raw_members = _page_members(uc_pk, profile_ids)
+    live_names = unit_auth.hydrate_live_seller_names(raw_members, profile_ids=profile_ids)
     member_names = _member_names_map(raw_members)
     order_lines = [_format_order_lines_item(r, live_names, member_names) for r in rows]
     return json_response({"orderLines": order_lines, "nextToken": next_token}, cache_control=_NO_STORE)
