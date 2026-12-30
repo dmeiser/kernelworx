@@ -1,7 +1,7 @@
 /* cspell:ignore describedby finalizable finalization finalized novalidate tabpanel */
 import htmx from 'htmx.org';
 import { formatCents, formatCentsDecimal } from '../lib/reportExport';
-import { localInputToIso, toLocalInputValue } from '../lib/timezone';
+import { createZoneFormatter, localInputToIso, readDateParts, toLocalInputValue } from '../lib/timezone';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
 import { clearEl, createCallout, el } from '../shell/dom';
 import { authenticatedFetch, awaitPendingTargetRetry, extractErrorMessage, getAuthEpoch } from '../shell/htmxBridge';
@@ -32,6 +32,7 @@ export interface SalesDeskProduct {
   productName: string;
   priceCents: number;
   remainingQty?: number;
+  remainingAllocation?: number;
 }
 
 export interface SalesDeskPaymentMethod {
@@ -79,9 +80,57 @@ export interface FinalizationEligibleScout {
   actualMinutes: number;
 }
 
+export interface FinalizationSnapshotCash {
+  calculatedExpectedCashCents?: number;
+  manualAdjustmentCents?: number;
+  adjustmentReason?: string | null;
+  adjustedExpectedCashCents?: number;
+  actualCashCents?: number;
+  discrepancyCents?: number;
+  discrepancyExplanation?: string | null;
+}
+
+export interface FinalizationSnapshotReturnLine {
+  productId?: string;
+  productName?: string;
+  expectedReturnQty?: number;
+  actualReturnQty?: number;
+  varianceQty?: number;
+  varianceReason?: string | null;
+}
+
+export interface FinalizationSnapshotCredit {
+  profileId?: string;
+  displayName?: string;
+  actualMinutes?: number;
+  baseAmountCents?: number;
+  roundingCents?: number;
+  amountCents?: number;
+}
+
+export interface FinalizationSnapshot {
+  versionNumber?: number;
+  wholePoolCents?: number;
+  splitMethod?: string;
+  approvedBy?: string;
+  approvedByAccountId?: string;
+  approvedAt?: string;
+  cash?: FinalizationSnapshotCash;
+  returnLines?: FinalizationSnapshotReturnLine[];
+  credits?: FinalizationSnapshotCredit[];
+  warnings?: FinalizationApiWarning[];
+}
+
 export interface FinalizationFormConfig {
   showAndSellId: string;
   status: string;
+  effectiveStatus?: string;
+  eventStatus?: string;
+  unitTimezone?: string;
+  openWeOweCents?: number;
+  openWeOweCount?: number;
+  unassignedCents?: number;
+  confirmedMinutes?: number;
   eventVersion: number;
   splitMethod: 'EQUAL' | 'TIME_WORKED';
   wholePoolCents: number;
@@ -91,6 +140,7 @@ export interface FinalizationFormConfig {
   roundingDraftByProfileId: Record<string, number>;
   isReopen: boolean;
   approvedFinalizationVersion?: number;
+  approvedSnapshot?: FinalizationSnapshot;
 }
 
 export interface SplitPreviewResult {
@@ -104,7 +154,7 @@ interface SalesLineState {
   weOweQty: number;
 }
 
-interface FinalizationApiWarning {
+export interface FinalizationApiWarning {
   code?: string;
   message?: string;
 }
@@ -115,7 +165,11 @@ interface FinalizationApiResponse {
 }
 
 const OTHER_HELP_TEXT = 'For split payments, select Other and enter each payment method and amount.';
-const DEFAULT_VOID_REASON = 'Voided from Sales Desk';
+const IMMEDIATE_CAP_HINT =
+  'Immediate quantities cannot exceed remaining allocation. Enter unallocated units as We Owe.';
+const FINALIZATION_OPENS_MSG = 'Finalization opens once the Show & Sell ends.';
+const CORRECTION_REASON_MSG = 'Enter a correction reason to update this sale.';
+const ROUNDING_SUM_EXCEEDS_MSG = 'Rounding assignments cannot exceed unassigned cents.';
 const INVALID_QTY_MSG = 'Enter whole numbers (0 or greater) for all product quantities.';
 const INVALID_FINALIZATION_INT_MSG = 'Enter whole numbers (0 or greater) for all return and rounding quantities.';
 const INVALID_ROUNDING_INT_MSG = 'Enter whole numbers (0 or greater) for all rounding quantities.';
@@ -496,6 +550,175 @@ export function computeSplitPreview(
     : computeTimeWorkedShares(poolCents, eligible);
 }
 
+function resolveRemainingAllocation(product: SalesDeskProduct): number | undefined {
+  const raw = product.remainingAllocation ?? product.remainingQty;
+  return isFiniteNumber(raw) ? Math.max(0, raw) : undefined;
+}
+
+function exceedsAllocationCap(product: SalesDeskProduct, immediateQty: number): boolean {
+  const cap = resolveRemainingAllocation(product);
+  return cap !== undefined && immediateQty > cap;
+}
+
+function findImmediateCapError(products: SalesDeskProduct[], lines: Map<string, SalesLineState>): string | null {
+  for (const product of products) {
+    const immediateQty = lines.get(product.productId)!.immediateQty;
+    if (!exceedsAllocationCap(product, immediateQty)) continue;
+    const state = lines.get(product.productId)!;
+    const cap = resolveRemainingAllocation(product)!;
+    return `${product.productName} immediate quantity (${state.immediateQty}) exceeds remaining allocation (${cap}). ${IMMEDIATE_CAP_HINT}`;
+  }
+  return null;
+}
+
+function formatZonedTimestamp(iso: string, timezone?: string): string {
+  const date = new Date(iso);
+  const formatter = timezone ? createZoneFormatter(timezone) : null;
+  if (Number.isNaN(date.getTime()) || !formatter) return iso;
+  const parts = readDateParts(date, formatter);
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.timeZoneName}`;
+}
+
+function openModalDialog(dialog: HTMLDialogElement): void {
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+function closeModalDialog(dialog: HTMLDialogElement): void {
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+function resolveFinStatus(config: FinalizationFormConfig): string {
+  return config.effectiveStatus ?? config.eventStatus ?? config.status;
+}
+
+function isFinalizableStatus(status: string): boolean {
+  return status === 'ENDED' || status === 'REOPENED';
+}
+
+function expectedReturnFor(product: FinalizationReturnProduct): number {
+  return product.expectedReturnQty ?? Math.max(0, product.allocatedQty - product.soldImmediateQty);
+}
+
+function numOr(value: number | undefined, fallback: number): number {
+  return isFiniteNumber(value) ? value : fallback;
+}
+
+function needsVarianceReason(variance: number, reason: string): boolean {
+  return variance !== 0 && reason.length === 0;
+}
+
+function sumRoundingAssignments(assignments: Record<string, number>, eligible: FinalizationEligibleScout[]): number {
+  return eligible.reduce((sum, scout) => sum + assignments[scout.profileId], 0);
+}
+
+function buildSummaryTilesElement(tiles: Array<{ label: string; value: string }>): HTMLDivElement {
+  return el('div', {
+    className: 'kw-fin-tiles',
+    children: tiles.map((tile) =>
+      el('div', {
+        className: 'kw-fin-tile',
+        attrs: { 'data-fin-tile': tile.label },
+        children: [
+          el('div', { className: 'kw-fin-tile__label', text: tile.label }),
+          el('div', { className: 'kw-fin-tile__value kw-font-bold', text: tile.value }),
+        ],
+      }),
+    ),
+  });
+}
+
+function formatOpenWeOweValue(config: FinalizationFormConfig): string {
+  if (isFiniteNumber(config.openWeOweCents)) return formatCents(config.openWeOweCents);
+  if (isFiniteNumber(config.openWeOweCount)) return String(config.openWeOweCount);
+  return '$0.00';
+}
+
+function buildSimpleTable(ariaLabel: string, headers: string[], rows: string[][]): HTMLDivElement {
+  return el('div', {
+    className: 'kw-table-wrap',
+    attrs: { tabindex: '0', role: 'region', 'aria-label': ariaLabel },
+    children: [
+      el('table', {
+        className: 'kw-table kw-table--compact',
+        children: [
+          el('thead', {
+            children: [el('tr', { children: headers.map((h) => el('th', { text: h, attrs: { scope: 'col' } })) })],
+          }),
+          el('tbody', {
+            children: rows.map((row) => el('tr', { children: row.map((cell) => el('td', { text: cell })) })),
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+interface SnapshotCashLine {
+  label: string;
+  amount: string;
+  note: string;
+}
+
+function snapshotCashLines(config: FinalizationFormConfig, snap: FinalizationSnapshot): SnapshotCashLine[] {
+  const cash = snap.cash ?? {};
+  const calc = numOr(cash.calculatedExpectedCashCents, config.calculatedExpectedCashCents);
+  const adj = numOr(cash.manualAdjustmentCents, 0);
+  const adjusted = numOr(cash.adjustedExpectedCashCents, calc + adj);
+  const actual = numOr(cash.actualCashCents, adjusted);
+  const discrepancy = numOr(cash.discrepancyCents, actual - adjusted);
+  return [
+    { label: 'Calculated Expected Cash', amount: formatCents(calc), note: '' },
+    { label: 'Manual Adjustment', amount: formatCents(adj), note: cash.adjustmentReason ?? '' },
+    { label: 'Adjusted Expected Cash', amount: formatCents(adjusted), note: '' },
+    { label: 'Actual Cash Counted', amount: formatCents(actual), note: '' },
+    { label: 'Cash Discrepancy', amount: formatCents(discrepancy), note: cash.discrepancyExplanation ?? '' },
+  ];
+}
+
+function snapshotCashTable(config: FinalizationFormConfig, snap: FinalizationSnapshot): HTMLDivElement {
+  const rows = snapshotCashLines(config, snap).map((line) => [line.label, line.amount, line.note]);
+  return buildSimpleTable('Approved snapshot cash reconciliation table', ['Cash Line', 'Amount', 'Reason / Notes'], rows);
+}
+
+function snapshotReturnRows(snap: FinalizationSnapshot, config: FinalizationFormConfig): string[][] {
+  if (Array.isArray(snap.returnLines)) {
+    return snap.returnLines.map((line) => {
+      const expected = numOr(line.expectedReturnQty, 0);
+      const actual = numOr(line.actualReturnQty, 0);
+      const variance = numOr(line.varianceQty, actual - expected);
+      return [line.productName ?? line.productId ?? '', String(expected), String(actual), String(variance), line.varianceReason ?? ''];
+    });
+  }
+  return config.returnProducts.map((product) => {
+    const expected = expectedReturnFor(product);
+    const actual = product.actualReturnQty ?? expected;
+    return [product.productName, String(expected), String(actual), String(actual - expected), ''];
+  });
+}
+
+function snapshotCreditRows(split: SplitPreviewResult, snap: FinalizationSnapshot): string[][] {
+  if (Array.isArray(snap.credits)) {
+    return snap.credits.map((credit) => {
+      const base = numOr(credit.baseAmountCents, 0);
+      const total = numOr(credit.amountCents, base);
+      const rounding = numOr(credit.roundingCents, total - base);
+      return [
+        credit.displayName ?? credit.profileId ?? '',
+        String(numOr(credit.actualMinutes, 0)),
+        formatCents(base),
+        formatCents(rounding),
+        formatCents(total),
+      ];
+    });
+  }
+  return split.eligible.map((scout) => {
+    const base = split.baseSharesByProfileId[scout.profileId];
+    return [scout.displayName, String(scout.actualMinutes), formatCents(base), formatCents(0), formatCents(base)];
+  });
+}
+
 function buildPaymentOptionsList(customMethods: SalesDeskPaymentMethod[]): SalesDeskPaymentMethod[] {
   const seen = new Set<string>(BUILTIN_PAYMENT_METHODS);
   const options: SalesDeskPaymentMethod[] = BUILTIN_PAYMENT_METHODS.map((displayName) => ({ displayName }));
@@ -551,7 +774,6 @@ export class KwSalesDesk extends HTMLElement {
   private editingSaleId: string | null = null;
   private editingSaleRevision: number | undefined = undefined;
   private pendingVoid: PendingVoidState | null = null;
-  private initialSaleAtIso = '';
   private initialLocalValue = '';
   private submitting = false;
   private writeIntent = new WriteIntent();
@@ -559,6 +781,8 @@ export class KwSalesDesk extends HTMLElement {
 
   private errorSlot!: HTMLDivElement;
   private editBanner!: HTMLDivElement;
+  private correctionReasonGroup!: HTMLDivElement;
+  private correctionReasonInput!: HTMLInputElement;
   private editLabel!: HTMLSpanElement;
   private cancelEditBtn!: HTMLButtonElement;
   private voidConfirmBox!: HTMLFormElement;
@@ -693,8 +917,7 @@ export class KwSalesDesk extends HTMLElement {
     this.submitting = false;
     this.writeIntent.reset();
     this.voidIntents.clear();
-    this.initialSaleAtIso = clampSaleAtIso(config.startAt, config.endAt);
-    this.initialLocalValue = toLocalInputValue(this.initialSaleAtIso, config.timezone);
+    this.initialLocalValue = toLocalInputValue(clampSaleAtIso(config.startAt, config.endAt), config.timezone);
   }
 
   private buildVoidConfirmBox(): HTMLFormElement {
@@ -706,7 +929,8 @@ export class KwSalesDesk extends HTMLElement {
         name: 'voidReason',
         type: 'text',
         maxlength: '500',
-        value: DEFAULT_VOID_REASON,
+        value: '',
+        required: true,
         'data-void-reason': '',
       },
     });
@@ -763,6 +987,8 @@ export class KwSalesDesk extends HTMLElement {
 
   private buildProductRow(product: SalesDeskProduct, weOweEnabled: boolean): HTMLTableRowElement {
     const immInput = buildQtyInput(product, 'immediate', 'immediate quantity');
+    const cap = resolveRemainingAllocation(product);
+    if (cap !== undefined) immInput.max = String(cap);
     this.qtyInputs.push(immInput);
     const cells: HTMLTableCellElement[] = [
       buildProductNameCell(product),
@@ -793,7 +1019,7 @@ export class KwSalesDesk extends HTMLElement {
     if (config.weOweEnabled) headers.push(el('th', { text: 'We Owe Qty', attrs: { scope: 'col' } }));
     headers.push(el('th', { className: 'kw-text-right', text: 'Subtotal', attrs: { scope: 'col' } }));
     const rows = config.products.map((product) => this.buildProductRow(product, config.weOweEnabled));
-    return el('div', {
+    const tableWrap = el('div', {
       className: 'kw-table-wrap kw-sales-desk__products',
       attrs: { tabindex: '0', role: 'region', 'aria-label': 'Sales desk products table' },
       children: [
@@ -802,6 +1028,35 @@ export class KwSalesDesk extends HTMLElement {
           children: [el('thead', { children: [el('tr', { children: headers })] }), el('tbody', { children: rows })],
         }),
       ],
+    });
+    return el('div', {
+      className: 'kw-stack kw-stack--sm',
+      children: [
+        tableWrap,
+        el('p', {
+          className: 'kw-body2 kw-text-muted kw-sales-desk__cap-hint',
+          text: IMMEDIATE_CAP_HINT,
+          attrs: { 'data-allocation-cap-hint': '' },
+        }),
+      ],
+    });
+  }
+
+  private buildCorrectionReasonField(): HTMLDivElement {
+    this.correctionReasonInput = el('input', {
+      className: 'kw-input',
+      attrs: {
+        id: 'kw-sd-correction-reason',
+        name: 'correctionReason',
+        type: 'text',
+        maxlength: '500',
+        required: true,
+        'data-testid': 'ss-sale-correction-reason',
+      },
+    });
+    return el('div', {
+      attrs: { hidden: true, 'data-correction-reason-group': '' },
+      children: [buildLabeledField('Correction Reason', this.correctionReasonInput, 'kw-sd-correction-reason')],
     });
   }
 
@@ -905,6 +1160,7 @@ export class KwSalesDesk extends HTMLElement {
     const canRecord = RECORDABLE_STATUSES.has(config.status);
     this.errorSlot = el('div', { attrs: { 'data-sales-desk-error': '' } });
     this.editBanner = this.buildEditBanner();
+    this.correctionReasonGroup = this.buildCorrectionReasonField();
     this.voidConfirmBox = this.buildVoidConfirmBox();
     this.totalValueEl = el('span', {
       className: 'kw-sales-desk__total',
@@ -922,6 +1178,7 @@ export class KwSalesDesk extends HTMLElement {
     }
     formChildren.push(
       this.editBanner,
+      this.correctionReasonGroup,
       this.errorSlot,
       this.buildProductsTable(config),
       el('div', {
@@ -1071,9 +1328,10 @@ export class KwSalesDesk extends HTMLElement {
     this.buyerNameInput.value = detail.buyerName ?? '';
     this.buyerPhoneInput.value = detail.buyerPhone ?? '';
     this.buyerEmailInput.value = detail.buyerEmail ?? '';
-    this.initialSaleAtIso = detail.saleAt;
     this.initialLocalValue = toLocalInputValue(detail.saleAt, this.config!.timezone);
     this.saleAtInput.value = this.initialLocalValue;
+    this.correctionReasonInput.value = '';
+    this.correctionReasonGroup.hidden = false;
     this.qrVisible = false;
     this.syncPaymentUi();
     this.syncTotalsAndRequirements(this.config!);
@@ -1125,20 +1383,19 @@ export class KwSalesDesk extends HTMLElement {
     this.buyerNameInput.value = '';
     this.buyerPhoneInput.value = '';
     this.buyerEmailInput.value = '';
-    this.initialSaleAtIso = clampSaleAtIso(config.startAt, config.endAt);
-    this.initialLocalValue = toLocalInputValue(this.initialSaleAtIso, config.timezone);
+    this.initialLocalValue = toLocalInputValue(clampSaleAtIso(config.startAt, config.endAt), config.timezone);
     this.saleAtInput.value = this.initialLocalValue;
+    this.correctionReasonInput.value = '';
+    this.correctionReasonGroup.hidden = true;
     this.qrVisible = false;
     this.syncPaymentUi();
     this.syncTotalsAndRequirements(config);
     renderAlert(this.errorSlot, 'error', null);
   }
 
-  private resolveSaleAtIso(config: SalesDeskConfig): string | null {
+  private modifiedSaleAtIso(config: SalesDeskConfig): string | null | undefined {
     const raw = this.saleAtInput.value.trim();
-    if (raw === this.initialLocalValue) {
-      return this.initialSaleAtIso;
-    }
+    if (raw === this.initialLocalValue) return undefined;
     return localInputToIso(raw, config.timezone);
   }
 
@@ -1165,14 +1422,36 @@ export class KwSalesDesk extends HTMLElement {
     return null;
   }
 
-  private validatePayload(
+  private validateBasePayload(
     items: Array<{ productId: string; immediateQty: number; weOweQty: number }>,
-    saleAt: string | null,
+    saleAt: string | null | undefined,
   ): string | null {
     if (this.invalidQtyInputs.size > 0) return INVALID_QTY_MSG;
     if (items.length === 0) return 'Enter at least one product quantity.';
-    if (!saleAt) return 'Enter a valid sale date and time.';
-    return this.validatePaymentAndBuyer(items);
+    if (saleAt === null) return 'Enter a valid sale date and time.';
+    return null;
+  }
+
+  private validateCorrectionReason(): string | null {
+    if (this.editingSaleId === null) return null;
+    return this.correctionReasonInput.value.trim() ? null : CORRECTION_REASON_MSG;
+  }
+
+  private collectSubmitError(
+    config: SalesDeskConfig,
+    items: Array<{ productId: string; immediateQty: number; weOweQty: number }>,
+    saleAt: string | null | undefined,
+  ): string | null {
+    const errors = [
+      this.validateBasePayload(items, saleAt),
+      findImmediateCapError(config.products, this.lines),
+      this.validateCorrectionReason(),
+      this.validatePaymentAndBuyer(items),
+    ];
+    for (const error of errors) {
+      if (error !== null) return error;
+    }
+    return null;
   }
 
   private setOptionalPayloadField(payload: Record<string, unknown>, key: string, raw: string): void {
@@ -1180,20 +1459,24 @@ export class KwSalesDesk extends HTMLElement {
     if (trimmed) payload[key] = trimmed;
   }
 
+  private applyEditPayloadFields(payload: Record<string, unknown>, saleAt: string | null | undefined): void {
+    if (this.editingSaleId === null) return;
+    payload.reason = this.correctionReasonInput.value.trim();
+    if (this.editingSaleRevision !== undefined) payload.expectedRevision = this.editingSaleRevision;
+    if (typeof saleAt === 'string') payload.saleAt = saleAt;
+  }
+
   private buildRequestPayload(
     config: SalesDeskConfig,
     items: Array<{ productId: string; immediateQty: number; weOweQty: number }>,
-    saleAt: string,
+    saleAt: string | null | undefined,
   ): Record<string, unknown> {
     const payload: Record<string, unknown> = {
       expectedVersion: config.eventVersion,
-      saleAt,
       paymentMethod: this.paymentSelect.value,
       items,
     };
-    if (this.editingSaleId !== null && this.editingSaleRevision !== undefined) {
-      payload.expectedRevision = this.editingSaleRevision;
-    }
+    this.applyEditPayloadFields(payload, saleAt);
     if (this.paymentSelect.value === 'Other') {
       this.setOptionalPayloadField(payload, 'otherDetails', this.otherInput.value);
     }
@@ -1234,7 +1517,7 @@ export class KwSalesDesk extends HTMLElement {
   private clearVoidConfirm(): void {
     this.pendingVoid = null;
     this.voidConfirmBox.hidden = true;
-    this.voidReasonInput.value = DEFAULT_VOID_REASON;
+    this.voidReasonInput.value = '';
   }
 
   private buildPendingVoidState(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): PendingVoidState {
@@ -1250,7 +1533,7 @@ export class KwSalesDesk extends HTMLElement {
     if (this.editingSaleId !== null) this.resetForm(config);
     this.pendingVoid = this.buildPendingVoidState(config, btn, url);
     this.voidConfirmLabel.textContent = `Confirm voiding sale ${this.pendingVoid.saleId}`;
-    this.voidReasonInput.value = DEFAULT_VOID_REASON;
+    this.voidReasonInput.value = '';
     this.voidConfirmBox.hidden = false;
     renderAlert(this.errorSlot, 'error', null);
     this.voidReasonInput.focus();
@@ -1419,13 +1702,13 @@ export class KwSalesDesk extends HTMLElement {
   private async handleSubmit(config: SalesDeskConfig): Promise<void> {
     if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
     const items = this.collectLineItems();
-    const saleAt = this.resolveSaleAtIso(config);
-    const error = this.validatePayload(items, saleAt);
+    const saleAt = this.editingSaleId === null ? undefined : this.modifiedSaleAtIso(config);
+    const error = this.collectSubmitError(config, items, saleAt);
     if (error) {
       renderAlert(this.errorSlot, 'error', error);
       return;
     }
-    const payload = this.buildRequestPayload(config, items, saleAt!);
+    const payload = this.buildRequestPayload(config, items, saleAt);
     await this.submitSaleRequest(config, payload);
   }
 }
@@ -1436,8 +1719,12 @@ export class KwFinalizationForm extends HTMLElement {
   private writeIntent = new WriteIntent();
   private submitting = false;
   private showingInvalidIntError = false;
+  private unassignedCents = 0;
   private returnInputs = new Map<string, HTMLInputElement>();
   private roundingInputs = new Map<string, HTMLInputElement>();
+  private varianceCells = new Map<string, HTMLTableCellElement>();
+  private varianceReasonInputs = new Map<string, HTMLInputElement>();
+  private varianceReasonGroups = new Map<string, HTMLDivElement>();
   private finalShareCells = new Map<string, HTMLTableCellElement>();
   private splitPreview!: SplitPreviewResult;
 
@@ -1456,6 +1743,7 @@ export class KwFinalizationForm extends HTMLElement {
   private finalizeBtn!: HTMLButtonElement;
   private reopenReasonInput!: HTMLTextAreaElement;
   private reopenBtn!: HTMLButtonElement;
+  private reopenDialog!: HTMLDialogElement;
 
   private readonly onAuthCleared = (): void => {
     this.abortPendingRequests();
@@ -1493,12 +1781,24 @@ export class KwFinalizationForm extends HTMLElement {
     this.showingInvalidIntError = false;
     this.returnInputs.clear();
     this.roundingInputs.clear();
+    this.varianceCells.clear();
+    this.varianceReasonInputs.clear();
+    this.varianceReasonGroups.clear();
     this.finalShareCells.clear();
-    if (this.config.status === 'FINALIZED') {
-      this.renderReopenForm(this.config);
+    this.renderForConfig(this.config);
+  }
+
+  private renderForConfig(config: FinalizationFormConfig): void {
+    const status = resolveFinStatus(config);
+    if (status === 'SCHEDULED' || status === 'ACTIVE') {
+      this.renderStatusGate(config);
       return;
     }
-    this.renderFinalizeForm(this.config);
+    if (status === 'FINALIZED' || config.approvedSnapshot) {
+      this.renderSnapshotView(config);
+      return;
+    }
+    this.renderFinalizeForm(config);
   }
 
   disconnectedCallback(): void {
@@ -1506,7 +1806,87 @@ export class KwFinalizationForm extends HTMLElement {
     document.removeEventListener('kw:auth-cleared', this.onAuthCleared);
   }
 
-  private renderReopenForm(config: FinalizationFormConfig): void {
+  private buildSummaryTiles(config: FinalizationFormConfig): HTMLDivElement {
+    const split = computeSplitPreview(config.wholePoolCents, config.splitMethod, config.eligibleScouts);
+    const minutes = isFiniteNumber(config.confirmedMinutes)
+      ? config.confirmedMinutes
+      : split.eligible.reduce((sum, scout) => sum + scout.actualMinutes, 0);
+    return buildSummaryTilesElement([
+      { label: 'Whole-Event Pool', value: formatCents(config.wholePoolCents) },
+      { label: 'Split Method', value: config.splitMethod },
+      { label: 'Confirmed Minutes', value: String(minutes) },
+      { label: 'Calculated Expected Cash', value: formatCents(config.calculatedExpectedCashCents) },
+      { label: 'Open We Owe', value: formatOpenWeOweValue(config) },
+    ]);
+  }
+
+  private renderStatusGate(config: FinalizationFormConfig): void {
+    this.appendChild(this.buildSummaryTiles(config));
+    this.appendChild(createCallout('info', FINALIZATION_OPENS_MSG));
+  }
+
+  private buildSnapshotMetaText(config: FinalizationFormConfig): string {
+    const versionText =
+      config.approvedFinalizationVersion !== undefined
+        ? `Approved snapshot version ${config.approvedFinalizationVersion}.`
+        : 'Approved snapshot is currently active.';
+    return `${versionText} Reopening suspends credits without moving stock.`;
+  }
+
+  private buildSnapshotApproverText(snap: FinalizationSnapshot, config: FinalizationFormConfig): string {
+    const approver = snap.approvedBy ?? snap.approvedByAccountId ?? 'Unknown approver';
+    const approvedAt = snap.approvedAt ? formatZonedTimestamp(snap.approvedAt, config.unitTimezone) : '—';
+    return `Approved by ${approver} at ${approvedAt}`;
+  }
+
+  private buildSnapshotWarnings(snap: FinalizationSnapshot): HTMLDivElement {
+    const warningsBox = el('div', { className: 'kw-stack kw-stack--sm kw-snapshot-warnings' });
+    for (const warning of snap.warnings ?? []) {
+      warningsBox.appendChild(createCallout('warning', this.formatWarningText(warning)));
+    }
+    return warningsBox;
+  }
+
+  private renderSnapshotView(config: FinalizationFormConfig): void {
+    this.splitPreview = computeSplitPreview(config.wholePoolCents, config.splitMethod, config.eligibleScouts);
+    const snap = config.approvedSnapshot ?? {};
+    this.reopenDialog = this.buildReopenDialog(config);
+    const poolCents = numOr(snap.wholePoolCents, config.wholePoolCents);
+    const openDialogBtn = el('button', {
+      className: 'kw-btn kw-btn--primary',
+      text: 'Reopen Event',
+      attrs: { type: 'button', 'data-open-reopen-dialog': '' },
+    });
+    openDialogBtn.addEventListener('click', () => openModalDialog(this.reopenDialog));
+
+    const card = el('section', {
+      className: 'kw-snapshot-card kw-paper kw-paper--padded kw-stack',
+      children: [
+        el('h3', { className: 'kw-h6', text: 'Approved Snapshot' }),
+        el('p', { className: 'kw-body2', text: this.buildSnapshotMetaText(config) }),
+        el('p', { className: 'kw-body2', text: this.buildSnapshotApproverText(snap, config) }),
+        el('p', { className: 'kw-body1 kw-font-bold', text: `Whole-Event Pool: ${formatCents(poolCents)}` }),
+        snapshotCashTable(config, snap),
+        buildSimpleTable(
+          'Approved snapshot return lines table',
+          ['Product', 'Expected Return', 'Actual Return', 'Variance', 'Variance Reason'],
+          snapshotReturnRows(snap, config),
+        ),
+        buildSimpleTable(
+          'Approved snapshot credit table',
+          ['Scout', 'Minutes', 'Base', 'Rounding', 'Total'],
+          snapshotCreditRows(this.splitPreview, snap),
+        ),
+        this.buildSnapshotWarnings(snap),
+        el('div', { className: 'kw-sales-desk__actions', children: [openDialogBtn] }),
+        this.reopenDialog,
+      ],
+    });
+    this.appendChild(this.buildSummaryTiles(config));
+    this.appendChild(card);
+  }
+
+  private buildReopenDialog(config: FinalizationFormConfig): HTMLDialogElement {
     this.errorSlot = el('div', { attrs: { 'data-finalization-error': '' } });
     this.reopenReasonInput = el('textarea', {
       className: 'kw-textarea',
@@ -1514,28 +1894,40 @@ export class KwFinalizationForm extends HTMLElement {
     });
     this.reopenBtn = el('button', {
       className: 'kw-btn kw-btn--primary',
-      text: 'Reopen Event',
+      text: 'Confirm Reopen',
       attrs: { type: 'submit' },
     });
-    const versionText =
-      config.approvedFinalizationVersion !== undefined
-        ? `Approved snapshot version ${config.approvedFinalizationVersion}.`
-        : 'Approved snapshot is currently active.';
+    const closeBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined',
+      text: 'Cancel',
+      attrs: { type: 'button', 'data-close-reopen-dialog': '' },
+    });
     const form = el('form', {
       className: 'kw-finalization kw-stack',
       attrs: { novalidate: true, 'data-reopen-form': '' },
       children: [
-        createCallout('info', `${versionText} Reopening suspends credits without moving stock.`),
+        el('h3', { className: 'kw-h6', text: 'Reopen Event', attrs: { id: 'kw-reopen-dialog-title' } }),
         this.errorSlot,
         buildLabeledField('Reason for Reopening', this.reopenReasonInput, 'kw-reopen-reason'),
-        el('div', { className: 'kw-sales-desk__actions', children: [this.reopenBtn] }),
+        el('div', { className: 'kw-sales-desk__actions', children: [closeBtn, this.reopenBtn] }),
       ],
     });
+    const dialog = el('dialog', {
+      className: 'kw-dialog',
+      attrs: {
+        id: 'kw-reopen-dialog',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'kw-reopen-dialog-title',
+      },
+      children: [form],
+    });
+    closeBtn.addEventListener('click', () => closeModalDialog(dialog));
     form.addEventListener('submit', (evt) => {
       evt.preventDefault();
       void this.handleReopenSubmit(config);
     });
-    this.appendChild(form);
+    return dialog;
   }
 
   private async finishPanelRefresh(
@@ -1567,6 +1959,7 @@ export class KwFinalizationForm extends HTMLElement {
     startEpoch: number,
   ): Promise<RefreshResult> {
     this.writeIntent.reset();
+    closeModalDialog(this.reopenDialog);
     showToast('Event reopened.', 'success');
     return this.finishPanelRefresh(config, signal, startEpoch, 'Event reopened, but failed to refresh latest data.');
   }
@@ -1647,59 +2040,79 @@ export class KwFinalizationForm extends HTMLElement {
     await this.runReopenRequest(config, reason);
   }
 
-  private buildReturnsSection(config: FinalizationFormConfig): HTMLElement {
-    const rows = config.returnProducts.map((product) => {
-      const defaultReturn =
-        product.actualReturnQty ??
-        product.expectedReturnQty ??
-        Math.max(0, product.allocatedQty - product.soldImmediateQty);
-      const input = el('input', {
-        className: 'kw-input kw-sales-desk__qty-input',
-        attrs: {
-          type: 'number',
-          min: '0',
-          step: '1',
-          value: String(defaultReturn),
-          'data-return-product-id': product.productId,
-          'aria-label': `${product.productName} actual return quantity`,
-        },
-      });
-      this.returnInputs.set(product.productId, input);
-      return el('tr', {
-        children: [
-          el('td', { text: product.productName }),
-          el('td', { className: 'kw-text-right', text: String(product.allocatedQty) }),
-          el('td', { className: 'kw-text-right', text: String(product.soldImmediateQty) }),
-          el('td', { children: [input] }),
-        ],
-      });
+  private buildReturnRow(product: FinalizationReturnProduct): HTMLTableRowElement {
+    const expected = expectedReturnFor(product);
+    const defaultReturn = product.actualReturnQty ?? expected;
+    const initialVariance = defaultReturn - expected;
+    const input = el('input', {
+      className: 'kw-input kw-sales-desk__qty-input',
+      attrs: {
+        type: 'number',
+        min: '0',
+        step: '1',
+        value: String(defaultReturn),
+        'data-return-product-id': product.productId,
+        'aria-label': `${product.productName} actual return quantity`,
+      },
     });
+    this.returnInputs.set(product.productId, input);
+    const varianceCell = el('td', {
+      className: 'kw-text-right kw-font-bold',
+      text: String(initialVariance),
+      attrs: { 'data-variance-for': product.productId },
+    });
+    this.varianceCells.set(product.productId, varianceCell);
+    const reasonInput = el('input', {
+      className: 'kw-input',
+      attrs: {
+        type: 'text',
+        maxlength: '500',
+        'data-variance-reason-for': product.productId,
+        'aria-label': `${product.productName} variance reason`,
+      },
+    });
+    reasonInput.required = initialVariance !== 0;
+    this.varianceReasonInputs.set(product.productId, reasonInput);
+    const reasonGroup = el('div', {
+      attrs: { hidden: initialVariance === 0, 'data-variance-reason-group': product.productId },
+      children: [reasonInput],
+    });
+    this.varianceReasonGroups.set(product.productId, reasonGroup);
+    return el('tr', {
+      children: [
+        el('td', { text: product.productName }),
+        el('td', { className: 'kw-text-right', text: String(expected) }),
+        el('td', { children: [input] }),
+        varianceCell,
+        el('td', { children: [reasonGroup] }),
+      ],
+    });
+  }
+
+  private buildReturnsSection(config: FinalizationFormConfig): HTMLElement {
+    const rows = config.returnProducts.map((product) => this.buildReturnRow(product));
+    const headers = ['Product', 'Expected Return', 'Actual Return', 'Variance', 'Variance Reason'];
     return el('section', {
       className: 'kw-finalization__section kw-stack kw-stack--sm',
       children: [
-        el('h3', { className: 'kw-h6', text: 'Returned Inventory' }),
-        el('div', {
-          className: 'kw-table-wrap',
-          attrs: { tabindex: '0', role: 'region', 'aria-label': 'Returned inventory table' },
+        el('h3', { className: 'kw-h6', text: 'Return Reconciliation' }),
+        this.buildReturnTableWithRows(headers, rows),
+      ],
+    });
+  }
+
+  private buildReturnTableWithRows(headers: string[], rows: HTMLTableRowElement[]): HTMLDivElement {
+    return el('div', {
+      className: 'kw-table-wrap',
+      attrs: { tabindex: '0', role: 'region', 'aria-label': 'Return reconciliation table' },
+      children: [
+        el('table', {
+          className: 'kw-table kw-table--compact',
           children: [
-            el('table', {
-              className: 'kw-table kw-table--compact',
-              children: [
-                el('thead', {
-                  children: [
-                    el('tr', {
-                      children: [
-                        el('th', { text: 'Product', attrs: { scope: 'col' } }),
-                        el('th', { className: 'kw-text-right', text: 'Allocated', attrs: { scope: 'col' } }),
-                        el('th', { className: 'kw-text-right', text: 'Sold Immediate', attrs: { scope: 'col' } }),
-                        el('th', { text: 'Actual Return', attrs: { scope: 'col' } }),
-                      ],
-                    }),
-                  ],
-                }),
-                el('tbody', { children: rows }),
-              ],
+            el('thead', {
+              children: [el('tr', { children: headers.map((h) => el('th', { text: h, attrs: { scope: 'col' } })) })],
             }),
+            el('tbody', { children: rows }),
           ],
         }),
       ],
@@ -1773,7 +2186,11 @@ export class KwFinalizationForm extends HTMLElement {
     });
   }
 
-  private buildScoutRoundingRow(scout: FinalizationEligibleScout, config: FinalizationFormConfig): HTMLTableRowElement {
+  private buildScoutRoundingRow(
+    scout: FinalizationEligibleScout,
+    config: FinalizationFormConfig,
+    showRounding: boolean,
+  ): HTMLTableRowElement {
     const baseCents = this.splitPreview.baseSharesByProfileId[scout.profileId];
     const draftCents = config.roundingDraftByProfileId[scout.profileId] ?? 0;
     const input = el('input', {
@@ -1799,13 +2216,14 @@ export class KwFinalizationForm extends HTMLElement {
         el('td', { text: scout.displayName }),
         el('td', { className: 'kw-text-right', text: `${scout.actualMinutes}m` }),
         el('td', { className: 'kw-text-right', text: formatCents(baseCents) }),
-        el('td', { children: [input] }),
+        el('td', { attrs: { hidden: !showRounding }, children: [input] }),
         finalCell,
       ],
     });
   }
 
   private buildRoundingSection(config: FinalizationFormConfig): HTMLElement {
+    const showRounding = this.unassignedCents !== 0;
     this.unassignedEl = el('span', { className: 'kw-rounding-bar__metric', attrs: { 'data-unassigned-cents': '' } });
     this.roundingHintEl = el('p', {
       className: 'kw-rounding-bar__hint',
@@ -1815,7 +2233,7 @@ export class KwFinalizationForm extends HTMLElement {
       className: 'kw-rounding-bar',
       children: [this.unassignedEl, this.roundingHintEl],
     });
-    const rows = this.splitPreview.eligible.map((scout) => this.buildScoutRoundingRow(scout, config));
+    const rows = this.splitPreview.eligible.map((scout) => this.buildScoutRoundingRow(scout, config, showRounding));
     const tableContent: Node =
       rows.length === 0
         ? el('p', { className: 'kw-body2 kw-text-muted', text: 'No eligible Scouts with positive worked minutes.' })
@@ -1833,7 +2251,7 @@ export class KwFinalizationForm extends HTMLElement {
                           el('th', { text: 'Scout', attrs: { scope: 'col' } }),
                           el('th', { className: 'kw-text-right', text: 'Minutes', attrs: { scope: 'col' } }),
                           el('th', { className: 'kw-text-right', text: 'Base Share', attrs: { scope: 'col' } }),
-                          el('th', { text: 'Rounding Cents', attrs: { scope: 'col' } }),
+                          el('th', { text: 'Rounding Cents', attrs: { scope: 'col', hidden: !showRounding } }),
                           el('th', { className: 'kw-text-right', text: 'Final Share', attrs: { scope: 'col' } }),
                         ],
                       }),
@@ -1856,8 +2274,12 @@ export class KwFinalizationForm extends HTMLElement {
   }
 
   private renderFinalizeForm(config: FinalizationFormConfig): void {
-    const canFinalize = RECORDABLE_STATUSES.has(config.status);
+    const status = resolveFinStatus(config);
+    const canFinalize = isFinalizableStatus(status);
     this.splitPreview = computeSplitPreview(config.wholePoolCents, config.splitMethod, config.eligibleScouts);
+    this.unassignedCents = isFiniteNumber(config.unassignedCents)
+      ? config.unassignedCents
+      : this.splitPreview.unassignedCents;
     this.errorSlot = el('div', { attrs: { 'data-finalization-error': '' } });
     this.warningsSlot = el('div', { className: 'kw-stack kw-stack--sm', attrs: { 'data-finalization-warnings': '' } });
     this.saveDraftBtn = el('button', {
@@ -1872,9 +2294,10 @@ export class KwFinalizationForm extends HTMLElement {
     });
     const children: Node[] = [];
     if (!canFinalize) {
-      children.push(createCallout('info', `Event cannot be finalized while status is ${config.status}.`));
+      children.push(createCallout('info', `Event cannot be finalized while status is ${status}.`));
     }
     children.push(
+      this.buildSummaryTiles(config),
       this.errorSlot,
       this.warningsSlot,
       this.buildReturnsSection(config),
@@ -1914,7 +2337,7 @@ export class KwFinalizationForm extends HTMLElement {
       const cell = this.finalShareCells.get(scout.profileId);
       if (cell) cell.textContent = formatCents(this.splitPreview.baseSharesByProfileId[scout.profileId] + extra);
     }
-    return this.splitPreview.unassignedCents - assignedTotal;
+    return this.unassignedCents - assignedTotal;
   }
 
   private syncCashDisplay(config: FinalizationFormConfig): boolean {
@@ -1933,9 +2356,22 @@ export class KwFinalizationForm extends HTMLElement {
 
   private resolveRoundingHint(remaining: number): string {
     if (remaining === 0) return 'All cents assigned. Ready to finalize.';
-    if (this.splitPreview.eligible.length === 0 && remaining > 0) return NO_ELIGIBLE_SCOUTS_MSG;
-    if (remaining > 0) return `Assign the remaining ${remaining} cent(s) before finalizing.`;
-    return `Rounding exceeds pool by ${Math.abs(remaining)} cent(s).`;
+    if (remaining < 0) return `Rounding exceeds pool by ${Math.abs(remaining)} cent(s).`;
+    if (this.splitPreview.eligible.length === 0) return NO_ELIGIBLE_SCOUTS_MSG;
+    return `${remaining} cent(s) available for rounding (sum may be less than unassigned).`;
+  }
+
+  private syncVarianceRow(product: FinalizationReturnProduct): void {
+    const input = this.returnInputs.get(product.productId)!;
+    const reasonInput = this.varianceReasonInputs.get(product.productId)!;
+    const group = this.varianceReasonGroups.get(product.productId)!;
+    const cell = this.varianceCells.get(product.productId)!;
+    const actual = parseNonNegativeInt(input.value, false);
+    const variance = actual === null ? null : actual - expectedReturnFor(product);
+    cell.textContent = variance === null ? 'Invalid' : String(variance);
+    const showReason = variance !== 0;
+    group.hidden = !showReason;
+    reasonInput.required = showReason;
   }
 
   private applyInvalidIntFinalizeState(preserveError = false): void {
@@ -1950,6 +2386,10 @@ export class KwFinalizationForm extends HTMLElement {
     }
   }
 
+  private isFinalizeBusyOrLocked(config: FinalizationFormConfig): boolean {
+    return this.submitting || !isFinalizableStatus(resolveFinStatus(config));
+  }
+
   private applyValidFinalizeState(
     config: FinalizationFormConfig,
     assignments: Record<string, number>,
@@ -1962,14 +2402,17 @@ export class KwFinalizationForm extends HTMLElement {
     const remaining = this.computeRemainingUnassigned(assignments);
     this.unassignedEl.textContent = `Unassigned cents: ${remaining}`;
     this.roundingHintEl.textContent = this.resolveRoundingHint(remaining);
-    const blocked = remaining !== 0 || !cashValid;
-    this.roundingBarEl.classList.toggle('kw-rounding-bar--blocked', remaining !== 0);
-    this.roundingBarEl.classList.toggle('kw-rounding-bar--ready', remaining === 0);
-    this.finalizeBtn.disabled = this.submitting || !RECORDABLE_STATUSES.has(config.status) || blocked;
+    const blocked = remaining < 0 || !cashValid;
+    this.roundingBarEl.classList.toggle('kw-rounding-bar--blocked', remaining < 0);
+    this.roundingBarEl.classList.toggle('kw-rounding-bar--ready', remaining >= 0);
+    this.finalizeBtn.disabled = this.isFinalizeBusyOrLocked(config) || blocked;
   }
 
   private syncFinalizeState(config: FinalizationFormConfig, preserveError = false): void {
-    this.saveDraftBtn.disabled = this.submitting || !RECORDABLE_STATUSES.has(config.status);
+    this.saveDraftBtn.disabled = this.isFinalizeBusyOrLocked(config);
+    for (const product of config.returnProducts) {
+      this.syncVarianceRow(product);
+    }
     const cashValid = this.syncCashDisplay(config);
     const returns = parseIntMap(this.returnInputs);
     const assignments = parseIntMap(this.roundingInputs);
@@ -2057,9 +2500,14 @@ export class KwFinalizationForm extends HTMLElement {
   }
 
   private async handleSaveRoundingDraft(config: FinalizationFormConfig): Promise<void> {
-    if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
+    if (this.submitting || !isFinalizableStatus(resolveFinStatus(config))) return;
     const roundingAssignments = this.readValidatedDraftAssignments();
-    if (roundingAssignments) await this.runSaveRoundingDraft(config, roundingAssignments);
+    if (!roundingAssignments) return;
+    if (sumRoundingAssignments(roundingAssignments, this.splitPreview.eligible) > this.unassignedCents) {
+      this.writeRequestAlert(ROUNDING_SUM_EXCEEDS_MSG);
+      return;
+    }
+    await this.runSaveRoundingDraft(config, roundingAssignments);
   }
 
   private validateCashReasons(adjCents: number, discrepancyCents: number): string | null {
@@ -2096,12 +2544,43 @@ export class KwFinalizationForm extends HTMLElement {
     return {
       expectedVersion: config.eventVersion,
       returnsByProductId,
+      returnLines: this.buildReturnLinesEntries(config, returnsByProductId),
       manualCashAdjustmentCents: adjCents,
       manualCashAdjustmentReason: this.manualAdjReasonInput.value.trim(),
       actualCashCents: actualCents,
       cashDiscrepancyReason: this.discrepancyReasonInput.value.trim(),
       roundingAssignments: assignments,
     };
+  }
+
+  private buildReturnLinesEntries(
+    config: FinalizationFormConfig,
+    returns: Record<string, number>,
+  ): Array<Record<string, unknown>> {
+    return config.returnProducts.map((product) => {
+      const expected = expectedReturnFor(product);
+      const actual = returns[product.productId];
+      const variance = actual - expected;
+      const reason = this.varianceReasonInputs.get(product.productId)!.value.trim();
+      return {
+        productId: product.productId,
+        expectedReturnQty: expected,
+        actualReturnQty: actual,
+        varianceQty: variance,
+        ...(variance !== 0 ? { varianceReason: reason } : {}),
+      };
+    });
+  }
+
+  private validateVarianceReasons(config: FinalizationFormConfig, returns: Record<string, number>): string | null {
+    for (const product of config.returnProducts) {
+      const variance = returns[product.productId] - expectedReturnFor(product);
+      const reason = this.varianceReasonInputs.get(product.productId)!.value.trim();
+      if (needsVarianceReason(variance, reason)) {
+        return `Enter a variance reason for ${product.productName} (return variance ${variance}).`;
+      }
+    }
+    return null;
   }
 
   private async finishFinalizeSuccess(
@@ -2188,8 +2667,24 @@ export class KwFinalizationForm extends HTMLElement {
     const adjCents = parseDollarsToCents(this.manualAdjInput.value, true, true);
     const actualCents = parseDollarsToCents(this.actualCashInput.value, false);
     if (adjCents === null || actualCents === null) return null;
-    if (this.computeRemainingUnassigned(assignments) !== 0) return null;
+    if (this.computeRemainingUnassigned(assignments) < 0) return null;
     return { adjCents, actualCents };
+  }
+
+  private collectFinalizeReasonError(
+    config: FinalizationFormConfig,
+    returns: Record<string, number>,
+    assignments: Record<string, number>,
+    cash: { adjCents: number; actualCents: number } | null,
+  ): string | null {
+    if (sumRoundingAssignments(assignments, this.splitPreview.eligible) > this.unassignedCents) {
+      return ROUNDING_SUM_EXCEEDS_MSG;
+    }
+    const varianceError = this.validateVarianceReasons(config, returns);
+    if (varianceError) return varianceError;
+    if (!cash) return 'Enter valid cash reconciliation amounts.';
+    const discrepancy = cash.actualCents - (config.calculatedExpectedCashCents + cash.adjCents);
+    return this.validateCashReasons(cash.adjCents, discrepancy);
   }
 
   private prepareFinalizePayload(config: FinalizationFormConfig): Record<string, unknown> | null {
@@ -2200,21 +2695,17 @@ export class KwFinalizationForm extends HTMLElement {
       return null;
     }
     const cash = this.readReadyCashInputs(assignments);
-    if (!cash) {
-      this.syncFinalizeState(config);
-      return null;
-    }
-    const discrepancy = cash.actualCents - (config.calculatedExpectedCashCents + cash.adjCents);
-    const reasonError = this.validateCashReasons(cash.adjCents, discrepancy);
+    if (!cash) this.syncFinalizeState(config, true);
+    const reasonError = this.collectFinalizeReasonError(config, returns, assignments, cash);
     if (reasonError) {
       this.writeRequestAlert(reasonError);
       return null;
     }
-    return this.buildFinalizePayload(config, returns, cash.adjCents, cash.actualCents, assignments);
+    return this.buildFinalizePayload(config, returns, cash!.adjCents, cash!.actualCents, assignments);
   }
 
   private async handleFinalizeSubmit(config: FinalizationFormConfig): Promise<void> {
-    if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
+    if (this.submitting || !isFinalizableStatus(resolveFinStatus(config))) return;
     const payload = this.prepareFinalizePayload(config);
     if (!payload) return;
     await this.submitFinalizeRequest(config, payload);

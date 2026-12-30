@@ -709,7 +709,7 @@ describe('islands/report-island', () => {
     const printWrap = sheet.querySelector('.kw-table-wrap')!;
     expect(printWrap.getAttribute('role')).toBe('region');
     expect(printWrap.getAttribute('tabindex')).toBe('0');
-    expect(sheet.querySelectorAll('thead th[scope="col"]')).toHaveLength(4);
+    expect(printWrap.querySelectorAll('thead th[scope="col"]')).toHaveLength(4);
     expect(fetchSpy.mock.calls[0][1]).toEqual(
       expect.objectContaining({ referrerPolicy: 'no-referrer', credentials: 'omit' }),
     );
@@ -2112,4 +2112,136 @@ describe('report-island round 2 hardening', () => {
   function readToastText(): string {
     return document.getElementById('kw-toast-region')?.textContent ?? '';
   }
+});
+
+describe('kw-print-sheets 2-tab Printable Sheets parity', () => {
+  const pngBuffer = (): ArrayBuffer =>
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    registerReportIslands();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function mountPrint(config: PrintSheetsConfig): KwPrintSheets {
+    const sheet = document.createElement('kw-print-sheets') as KwPrintSheets;
+    sheet.setAttribute('data-config', JSON.stringify(config));
+    document.body.appendChild(sheet);
+    return sheet;
+  }
+
+  it('renders 2 tabs with role=tablist, clean hidden toggling, and zero inline styles', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(pngBuffer(), { status: 200 }));
+    const sheet = mountPrint({
+      locationName: 'Booth One',
+      dateRange: 'July 15',
+      products: [{ productName: 'Choc', priceCents: 2000, allocatedQty: 5 }],
+      paymentMethods: [{ displayName: 'Venmo', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/v.png' }],
+      unitTimezone: 'America/Denver',
+    });
+    const tablist = sheet.querySelector('[role="tablist"]')!;
+    expect(tablist).not.toBeNull();
+    const tabs = Array.from(sheet.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((t) => t.textContent)).toEqual(['Sales Sheet', 'Payment Help Sheet']);
+    const salesPanel = sheet.querySelector<HTMLDivElement>('[data-print-panel="sales"]')!;
+    const payPanel = sheet.querySelector<HTMLDivElement>('[data-print-panel="payment"]')!;
+    expect(salesPanel.getAttribute('role')).toBe('tabpanel');
+    expect(payPanel.getAttribute('role')).toBe('tabpanel');
+    expect(salesPanel.hidden).toBe(false);
+    expect(payPanel.hidden).toBe(true);
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+    expect(tabs[1].getAttribute('aria-selected')).toBe('false');
+
+    tabs[1].click();
+    expect(salesPanel.hidden).toBe(true);
+    expect(payPanel.hidden).toBe(false);
+    expect(tabs[0].getAttribute('aria-selected')).toBe('false');
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+    expect(tabs[1].classList.contains('kw-tab--active')).toBe(true);
+    expect(tabs[0].classList.contains('kw-tab--active')).toBe(false);
+
+    tabs[0].click();
+    expect(salesPanel.hidden).toBe(false);
+    expect(payPanel.hidden).toBe(true);
+
+    await vi.waitFor(() => expect(sheet.getAttribute('data-qr-ready')).toBe('true'));
+    sheet.remove();
+    document.body.appendChild(sheet);
+    expect(sheet.querySelector<HTMLDivElement>('[data-print-panel="payment"]')!.hidden).toBe(true);
+    await vi.waitFor(() => expect(sheet.getAttribute('data-qr-ready')).toBe('true'));
+    expect(sheet.querySelectorAll('[style]')).toHaveLength(0);
+    expect(sheet.innerHTML).not.toContain('style=');
+  });
+
+  it('renders Sales Sheet catalog price/tally table plus active recorded sales and running Total', async () => {
+    const sheet = mountPrint({
+      locationName: 'Booth Two',
+      dateRange: 'July 15',
+      products: [{ productName: 'Choc', priceCents: 2000 }],
+      paymentMethods: [],
+      activeSales: [
+        { saleAt: '2026-07-15T16:00:00Z', buyerName: 'Sam', paymentDisplayName: 'Cash', otherDetails: 'Two twenties', itemsSummary: '1 Choc', totalCents: 2500 },
+        { saleAt: '2026-07-15T16:05:00Z', buyerName: '   ', paymentDisplayName: 'Venmo', itemsSummary: '2 Choc', totalCents: 4000 },
+        { saleAt: '2026-07-15T16:10:00Z', paymentDisplayName: 'Check', itemsSummary: '1 Choc', totalCents: 1500 },
+      ],
+    });
+    const salesTable = sheet.querySelector('[aria-label="Active recorded sales table"]')!;
+    expect(salesTable.textContent).toContain('Sam');
+    expect(salesTable.textContent).toContain('Two twenties');
+    expect(salesTable.textContent).toContain('Check');
+    expect(salesTable.textContent).toContain('$25.00');
+    expect(sheet.querySelectorAll('[data-print-sales-total]')).toHaveLength(1);
+    expect(sheet.querySelector('[data-print-sales-total]')!.textContent).toBe('Total: $80.00');
+    const rows = salesTable.querySelectorAll('tbody tr');
+    expect(rows[1].textContent).toContain('Walk-up');
+    expect(rows[2].textContent).toContain('Walk-up');
+    expect(sheet.querySelector('[data-print-panel="sales"]')!.textContent).toContain('Price & Tally Sheet');
+
+    const emptySales = mountPrint({ locationName: 'Zero', dateRange: 'July 15', products: [], paymentMethods: [] });
+    expect(emptySales.querySelector('[data-print-sales-total]')!.textContent).toBe('Total: $0.00');
+  });
+
+  it('renders all active payment methods including built-ins cleanly and Generated in unitTimezone', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(pngBuffer(), { status: 200 }));
+    const sheet = mountPrint({
+      locationName: 'Booth Three',
+      dateRange: 'July 15',
+      unitTimezone: 'America/Denver',
+      products: [],
+      paymentMethods: [
+        { displayName: 'Cash' },
+        { displayName: 'Venmo', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/v.png' },
+        { displayName: 'InactiveCustom', isActive: false },
+        { displayName: 'NoQrCustom' },
+      ],
+    });
+    await vi.waitFor(() => expect(sheet.getAttribute('data-qr-ready')).toBe('true'));
+    const cards = Array.from(sheet.querySelectorAll('.kw-print-qr-card'));
+    const names = cards.map((c) => c.querySelector('h4')!.textContent);
+    expect(names).toEqual(['Cash', 'Check', 'Other', 'Venmo', 'NoQrCustom']);
+    expect(sheet.querySelector('[data-print-panel="payment"]')!.textContent).toContain('Payment Help Sheet');
+    for (const name of ['Cash', 'Check', 'Other']) {
+      const card = cards.find((c) => c.querySelector('h4')!.textContent === name)!;
+      expect(card.querySelector('.kw-print-qr-slot')!.textContent).toBe('');
+    }
+    expect(cards.find((c) => c.querySelector('h4')!.textContent === 'NoQrCustom')!.textContent).toContain('No QR code');
+    expect(sheet.querySelectorAll('img.kw-print-qr-img')).toHaveLength(1);
+    const ts = sheet.querySelector('[data-print-timestamp]')!;
+    expect(ts.textContent).toMatch(/^Generated \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (MDT|MST|EDT|EST)$/);
+    expect(sheet.querySelector('[data-print-panel="payment"]')!.contains(ts)).toBe(true);
+
+    const noTz = mountPrint({ locationName: 'NoTz', dateRange: 'July 15', products: [], paymentMethods: [] });
+    await vi.waitFor(() => expect(noTz.getAttribute('data-qr-ready')).toBe('true'));
+    expect(noTz.querySelector('[data-print-timestamp]')!.textContent).toMatch(/^Generated \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+    const badTz = mountPrint({ locationName: 'BadTz', dateRange: 'July 15', unitTimezone: 'Bad/Zone', products: [], paymentMethods: [] });
+    await vi.waitFor(() => expect(badTz.getAttribute('data-qr-ready')).toBe('true'));
+    expect(badTz.querySelector('[data-print-timestamp]')!.textContent).toMatch(/^Generated \d{4}-\d{2}-\d{2}T/);
+  });
 });

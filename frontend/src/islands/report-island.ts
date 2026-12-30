@@ -16,6 +16,7 @@ import {
   formatCents,
   formatPhone,
 } from '../lib/reportExport';
+import { createZoneFormatter, readDateParts } from '../lib/timezone';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
 import type {
   CalendarDataEntry,
@@ -1018,15 +1019,29 @@ export interface PrintSheetProduct {
 export interface PrintSheetPaymentMethod {
   displayName: string;
   qrCodeUrl?: string | null;
+  isActive?: boolean;
+}
+
+export interface PrintSheetActiveSale {
+  saleAt: string;
+  buyerName?: string;
+  paymentDisplayName: string;
+  otherDetails?: string;
+  itemsSummary: string;
+  totalCents: number;
 }
 
 export interface PrintSheetsConfig {
   locationName: string;
   address?: string | null;
   dateRange: string;
+  unitTimezone?: string;
   products: PrintSheetProduct[];
   paymentMethods: PrintSheetPaymentMethod[];
+  activeSales?: PrintSheetActiveSale[];
 }
+
+type PrintTabKey = 'sales' | 'payment';
 
 const QR_FETCH_TIMEOUT_MS = 10_000;
 const MAX_QR_BYTES = 5 * 1024 * 1024;
@@ -1192,6 +1207,89 @@ function buildPrintProductsSection(products: PrintSheetProduct[]): HTMLElement {
   });
 }
 
+const BUILTIN_PRINT_METHODS = ['Cash', 'Check', 'Other'] as const;
+
+function isBuiltinPrintMethod(name: string): boolean {
+  return name === 'Cash' || name === 'Check' || name === 'Other';
+}
+
+function buildPrintPaymentMethods(methods: PrintSheetPaymentMethod[]): PrintSheetPaymentMethod[] {
+  const candidates: PrintSheetPaymentMethod[] = [
+    ...BUILTIN_PRINT_METHODS.map((displayName) => ({ displayName })),
+    ...methods.filter((m) => m.isActive !== false),
+  ];
+  const seen = new Set<string>();
+  const out: PrintSheetPaymentMethod[] = [];
+  for (const candidate of candidates) {
+    if (seen.has(candidate.displayName)) continue;
+    seen.add(candidate.displayName);
+    out.push(candidate);
+  }
+  return out;
+}
+
+function formatZonedIso(iso: string, timezone?: string): string {
+  const formatter = timezone ? createZoneFormatter(timezone) : null;
+  if (!formatter) return iso;
+  const parts = readDateParts(new Date(iso), formatter);
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.timeZoneName}`;
+}
+
+function buildPrintTable(ariaLabel: string, headers: string[], rows: HTMLTableRowElement[]): HTMLDivElement {
+  return el('div', {
+    className: 'kw-table-wrap',
+    attrs: { tabindex: '0', role: 'region', 'aria-label': ariaLabel },
+    children: [
+      el('table', {
+        className: 'kw-table kw-table--compact',
+        children: [
+          el('thead', {
+            children: [el('tr', { children: headers.map((h) => el('th', { text: h, attrs: { scope: 'col' } })) })],
+          }),
+          el('tbody', { children: rows }),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildActiveSaleRow(sale: PrintSheetActiveSale): HTMLTableRowElement {
+  return el('tr', {
+    children: [
+      el('td', { text: sale.saleAt }),
+      el('td', { text: sale.buyerName?.trim() ? sale.buyerName : 'Walk-up' }),
+      el('td', {
+        children: [
+          sale.paymentDisplayName,
+          sale.otherDetails ? el('div', { className: 'kw-caption kw-text-muted', text: sale.otherDetails }) : null,
+        ],
+      }),
+      el('td', { text: sale.itemsSummary }),
+      el('td', { className: 'kw-text-right kw-font-bold', text: formatCents(sale.totalCents) }),
+    ],
+  });
+}
+
+function buildRecordedSalesSection(sales: PrintSheetActiveSale[]): HTMLElement {
+  const totalCents = sales.reduce((sum, sale) => sum + sale.totalCents, 0);
+  return el('section', {
+    className: 'kw-print-section',
+    children: [
+      el('h3', { className: 'kw-h6', text: 'Active Recorded Sales' }),
+      buildPrintTable(
+        'Active recorded sales table',
+        ['Sale Time', 'Buyer', 'Payment Method', 'Items', 'Total'],
+        sales.map(buildActiveSaleRow),
+      ),
+      el('p', {
+        className: 'kw-body1 kw-font-bold',
+        text: `Total: ${formatCents(totalCents)}`,
+        attrs: { 'data-print-sales-total': '' },
+      }),
+    ],
+  });
+}
+
 export class KwIcsButton extends HTMLElement {
   connectedCallback(): void {
     clearEl(this);
@@ -1248,12 +1346,14 @@ export class KwPrintSheets extends HTMLElement {
   private cachedConfig: PrintSheetsConfig | null = null;
   private printBtn!: HTMLButtonElement;
   private qrSlots: Array<{ method: PrintSheetPaymentMethod; container: HTMLDivElement }> = [];
+  private tabs: Array<{ key: PrintTabKey; btn: HTMLButtonElement; panel: HTMLDivElement }> = [];
 
   private readonly handleAuthCleared = (): void => {
     this.abortController?.abort();
     this.abortController = null;
     this.cachedConfig = null;
     this.qrSlots = [];
+    this.tabs = [];
     this.removeAttribute('data-qr-ready');
     clearEl(this);
   };
@@ -1267,6 +1367,7 @@ export class KwPrintSheets extends HTMLElement {
     const config = this.cachedConfig;
     clearEl(this);
     this.qrSlots = [];
+    this.tabs = [];
     if (!config) {
       this.appendChild(createCallout('error', 'Unable to load print sheet configuration.'));
       return;
@@ -1286,13 +1387,6 @@ export class KwPrintSheets extends HTMLElement {
     if (config.address?.trim()) {
       metaChildren.push(el('p', { className: 'kw-body2', text: config.address.trim() }));
     }
-    metaChildren.push(
-      el('p', {
-        className: 'kw-body2 kw-text-muted',
-        text: `Generated ${new Date().toLocaleString()}`,
-        attrs: { 'data-print-timestamp': '' },
-      }),
-    );
     return el('header', {
       className: 'kw-print-sheets__header',
       children: [
@@ -1303,7 +1397,7 @@ export class KwPrintSheets extends HTMLElement {
   }
 
   private buildPaymentQrSection(methods: PrintSheetPaymentMethod[]): HTMLElement {
-    const cards = methods.map((method) => {
+    const cards = buildPrintPaymentMethods(methods).map((method) => {
       const container = el('div', { className: 'kw-print-qr-slot' });
       this.qrSlots.push({ method, container });
       return el('article', {
@@ -1314,10 +1408,93 @@ export class KwPrintSheets extends HTMLElement {
     return el('section', {
       className: 'kw-print-section',
       children: [
-        el('h3', { className: 'kw-h6', text: 'Payment QR Codes' }),
+        el('h3', { className: 'kw-h6', text: 'Payment Help Sheet' }),
         el('div', { className: 'kw-print-qr-grid', children: cards }),
       ],
     });
+  }
+
+  private buildSalesPanel(config: PrintSheetsConfig): HTMLDivElement {
+    return el('div', {
+      className: 'kw-print-sheets__panel kw-stack',
+      attrs: { role: 'tabpanel', id: 'kw-print-panel-sales', 'aria-labelledby': 'kw-print-tab-sales', 'data-print-panel': 'sales' },
+      children: [
+        buildPrintProductsSection(config.products),
+        buildRecordedSalesSection(config.activeSales ?? []),
+      ],
+    });
+  }
+
+  private buildPaymentPanel(config: PrintSheetsConfig): HTMLDivElement {
+    const generatedAt = formatZonedIso(new Date().toISOString(), config.unitTimezone);
+    return el('div', {
+      className: 'kw-print-sheets__panel kw-stack',
+      attrs: {
+        role: 'tabpanel',
+        id: 'kw-print-panel-payment',
+        'aria-labelledby': 'kw-print-tab-payment',
+        'data-print-panel': 'payment',
+        hidden: true,
+      },
+      children: [
+        this.buildPaymentQrSection(config.paymentMethods),
+        el('p', {
+          className: 'kw-body2 kw-text-muted',
+          text: `Generated ${generatedAt}`,
+          attrs: { 'data-print-timestamp': '' },
+        }),
+      ],
+    });
+  }
+
+  private buildTabbedPanels(config: PrintSheetsConfig): HTMLDivElement {
+    const salesBtn = el('button', {
+      className: 'kw-tab kw-tab--active',
+      text: 'Sales Sheet',
+      attrs: {
+        type: 'button',
+        role: 'tab',
+        id: 'kw-print-tab-sales',
+        'aria-selected': 'true',
+        'aria-controls': 'kw-print-panel-sales',
+        'data-print-tab': 'sales',
+      },
+    });
+    const paymentBtn = el('button', {
+      className: 'kw-tab',
+      text: 'Payment Help Sheet',
+      attrs: {
+        type: 'button',
+        role: 'tab',
+        id: 'kw-print-tab-payment',
+        'aria-selected': 'false',
+        'aria-controls': 'kw-print-panel-payment',
+        'data-print-tab': 'payment',
+      },
+    });
+    const salesPanel = this.buildSalesPanel(config);
+    const paymentPanel = this.buildPaymentPanel(config);
+    this.tabs = [
+      { key: 'sales', btn: salesBtn, panel: salesPanel },
+      { key: 'payment', btn: paymentBtn, panel: paymentPanel },
+    ];
+    salesBtn.addEventListener('click', () => this.setActiveTab('sales'));
+    paymentBtn.addEventListener('click', () => this.setActiveTab('payment'));
+    const tablist = el('div', {
+      className: 'kw-tabs kw-no-print',
+      attrs: { role: 'tablist', 'aria-label': 'Printable sheets' },
+      children: [salesBtn, paymentBtn],
+    });
+    return el('div', { className: 'kw-print-sheets__body kw-stack', children: [tablist, salesPanel, paymentPanel] });
+  }
+
+  private setActiveTab(activeKey: PrintTabKey): void {
+    for (const tab of this.tabs) {
+      const isActive = tab.key === activeKey;
+      tab.btn.classList.toggle('kw-tab--active', isActive);
+      tab.btn.setAttribute('aria-selected', String(isActive));
+      tab.panel.hidden = !isActive;
+    }
   }
 
   private renderSheet(config: PrintSheetsConfig): void {
@@ -1330,18 +1507,25 @@ export class KwPrintSheets extends HTMLElement {
     const toolbar = el('div', { className: 'kw-print-sheets__toolbar kw-no-print', children: [this.printBtn] });
     const root = el('div', {
       className: 'kw-print-sheets kw-stack',
-      children: [
-        toolbar,
-        this.buildHeader(config),
-        buildPrintProductsSection(config.products),
-        this.buildPaymentQrSection(config.paymentMethods),
-      ],
+      children: [toolbar, this.buildHeader(config), this.buildTabbedPanels(config)],
     });
     this.appendChild(root);
   }
 
   private isQrSignalActive(signal: AbortSignal, startEpoch: number): boolean {
     return !signal.aborted && this.isConnected && getAuthEpoch() === startEpoch;
+  }
+
+  private renderMissingQrSlot(
+    method: PrintSheetPaymentMethod,
+    container: HTMLDivElement,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): void {
+    if (!this.isQrSignalActive(signal, startEpoch)) return;
+    if (!isBuiltinPrintMethod(method.displayName)) {
+      container.appendChild(el('p', { className: 'kw-body2 kw-text-muted', text: 'No QR code' }));
+    }
   }
 
   private async populateQrSlot(
@@ -1351,9 +1535,7 @@ export class KwPrintSheets extends HTMLElement {
     startEpoch: number,
   ): Promise<void> {
     if (!method.qrCodeUrl) {
-      if (this.isQrSignalActive(signal, startEpoch)) {
-        container.appendChild(el('p', { className: 'kw-body2 kw-text-muted', text: 'No QR code' }));
-      }
+      this.renderMissingQrSlot(method, container, signal, startEpoch);
       return;
     }
     const dataUrl = await fetchQrDataUrl(method.qrCodeUrl, signal);

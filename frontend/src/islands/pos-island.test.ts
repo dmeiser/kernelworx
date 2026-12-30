@@ -99,6 +99,20 @@ function setInput(el: HTMLInputElement | HTMLTextAreaElement, value: string): vo
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+function fillVoidReason(host: HTMLElement, reason = 'Duplicate sale'): void {
+  const input = host.querySelector<HTMLInputElement>('input[data-void-reason]');
+  if (input) input.value = reason;
+}
+
+function fillCorrectionReason(desk: HTMLElement, reason = 'Corrected items'): void {
+  setInput(desk.querySelector<HTMLInputElement>('input[name="correctionReason"]')!, reason);
+}
+
+function fillCaramelVarianceReason(fin: HTMLElement, reason = 'One unit damaged'): void {
+  const input = fin.querySelector<HTMLInputElement>('input[data-variance-reason-for="p-caramel"]');
+  if (input) input.value = reason;
+}
+
 function assertRetiredScriptIgnored(tag: string, scriptAttr: string, config: object): void {
   const host = document.createElement(tag);
   const script = document.createElement('script');
@@ -324,12 +338,11 @@ describe('islands/pos-island', () => {
     expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Buyer name is required');
 
     setInput(desk.querySelector<HTMLInputElement>('input[name="buyerName"]')!, 'Quinn');
-    setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '2026-03-08T02:30');
+    setInput(chocImm, '3');
     submit();
-    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('valid sale date');
-    setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '');
-    submit();
-    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('valid sale date');
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('exceeds remaining allocation');
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('We Owe');
+    expect(desk.querySelector('[data-allocation-cap-hint]')!.textContent).toContain('unallocated units as We Owe');
   });
 
   it('submits strict sales payload with WriteIntent retry reuse and refreshes panel on success', async () => {
@@ -369,6 +382,8 @@ describe('islands/pos-island', () => {
     expect(firstBody.items).toEqual([{ productId: 'p-choc', immediateQty: 1, weOweQty: 2 }]);
     expect(firstBody).not.toHaveProperty('totalCents');
     expect(firstBody).not.toHaveProperty('unitPriceCents');
+    expect(firstBody).not.toHaveProperty('saleAt');
+    expect(firstBody).not.toHaveProperty('reason');
 
     fetchSpy.mockRejectedValueOnce(new Error('offline'));
     submit();
@@ -466,9 +481,18 @@ describe('islands/pos-island', () => {
       'RenamedLegacyPay',
     );
 
-    const fetchSpy = vi
-      .spyOn(bridge, 'authenticatedFetch')
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const correctionInput = desk.querySelector<HTMLInputElement>('input[data-testid="ss-sale-correction-reason"]')!;
+    expect(correctionInput.name).toBe('correctionReason');
+    expect(correctionInput.required).toBe(true);
+    expect(desk.querySelector<HTMLElement>('[data-correction-reason-group]')!.hidden).toBe(false);
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('correction reason');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fillCorrectionReason(desk, 'Wrong item qty');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '2026-07-15T16:15');
     desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
@@ -476,11 +500,14 @@ describe('islands/pos-island', () => {
     );
     expect(fetchSpy.mock.calls[0][0]).toBe('/api/v1/show-and-sells/EVENT%23ev-1/sales/sale-99');
     expect(fetchSpy.mock.calls[0][1]!.method).toBe('PUT');
-    expect(JSON.parse(String(fetchSpy.mock.calls[0][1]!.body)).expectedRevision).toBe(4);
+    const editBody0 = JSON.parse(String(fetchSpy.mock.calls[0][1]!.body));
+    expect(editBody0.expectedRevision).toBe(4);
+    expect(editBody0.reason).toBe('Wrong item qty');
+    expect(editBody0.saleAt).toBe('2026-07-15T16:15:00.000Z');
     expect(document.getElementById('kw-toast-region')!.textContent).toContain('Sale updated.');
     expect(paymentSelect.querySelector('option[data-temp-payment-option="true"]')).toBeNull();
 
-    // Edit with unchanged initialLocalValue keeps initialSaleAtIso and reuses built-in payment option.
+    // Edit with unchanged saleAt omits saleAt so server keeps stored saleAt; modified invalid saleAt is rejected.
     const unchangedDetail: EditSaleDetail = {
       ...detail,
       revision: undefined,
@@ -488,46 +515,60 @@ describe('islands/pos-island', () => {
       saleAt: '2026-07-15T16:00:00.000Z',
     };
     desk.dispatchEvent(new CustomEvent('kw:ss-edit-sale', { detail: unchangedDetail }));
+    expect(correctionInput.value).toBe('');
+    fillCorrectionReason(desk, 'Buyer name fix');
+    setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '');
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('valid sale date');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    desk.dispatchEvent(new CustomEvent('kw:ss-edit-sale', { detail: unchangedDetail }));
+    fillCorrectionReason(desk, 'Buyer name fix');
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(desk.querySelector('[data-edit-banner]')!.hasAttribute('hidden')).toBe(true),
+    );
     const body1 = JSON.parse(String(fetchSpy.mock.calls[1][1]!.body));
-    expect(body1.saleAt).toBe('2026-07-15T16:00:00.000Z');
+    expect(body1).not.toHaveProperty('saleAt');
+    expect(body1.reason).toBe('Buyer name fix');
     expect(body1).not.toHaveProperty('expectedRevision');
     await vi.waitFor(() =>
       expect(desk.querySelector<HTMLButtonElement>('button.kw-btn--primary[type="submit"]')!.disabled).toBe(false),
     );
 
-    // New sale with unchanged initialLocalValue reuses captured initialSaleAtIso across retries so WriteIntent stays stable.
+    // Create omits saleAt even if the datetime input is edited; retries reuse the same WriteIntent key.
     const initialSaleAt = desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!.value;
+    setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '2026-07-15T11:00');
     setInput(
       desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
       '1',
     );
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-15T17:30:00.000Z'));
     fetchSpy.mockRejectedValueOnce(new Error('offline 1'));
     desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
       expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Network error while saving sale'),
     );
     const retryBody1 = JSON.parse(String(fetchSpy.mock.calls[2][1]!.body));
-    nowSpy.mockReturnValue(Date.parse('2026-07-15T18:45:00.000Z'));
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
     desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(4));
     const retryBody2 = JSON.parse(String(fetchSpy.mock.calls[3][1]!.body));
-    expect(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!.value).toBe(initialSaleAt);
-    expect(retryBody2.saleAt).toBe(retryBody1.saleAt);
+    expect(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!.value).toBe('2026-07-15T11:00');
+    expect(retryBody1).not.toHaveProperty('saleAt');
+    expect(retryBody2).not.toHaveProperty('saleAt');
+    expect(retryBody1).not.toHaveProperty('reason');
     expect(retryBody2.idempotencyKey).toBe(retryBody1.idempotencyKey);
-    expect(retryBody2.saleAt).not.toBe('2026-07-15T18:45:00.000Z');
+    expect(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!.value).not.toBe(initialSaleAt);
     await vi.waitFor(() =>
       expect(desk.querySelector<HTMLButtonElement>('button.kw-btn--primary[type="submit"]')!.disabled).toBe(false),
     );
-    nowSpy.mockRestore();
 
     desk.dispatchEvent(new CustomEvent('kw:ss-edit-sale', { detail }));
+    expect(desk.querySelector<HTMLElement>('[data-correction-reason-group]')!.hidden).toBe(false);
     desk.querySelector<HTMLButtonElement>('[data-cancel-edit-sale]')!.click();
     expect(desk.querySelector('[data-edit-banner]')!.hasAttribute('hidden')).toBe(true);
+    expect(desk.querySelector<HTMLElement>('[data-correction-reason-group]')!.hidden).toBe(true);
     expect(paymentSelect.querySelector('option[data-temp-payment-option="true"]')).toBeNull();
 
     desk.remove();
@@ -554,9 +595,21 @@ describe('islands/pos-island', () => {
     expect(retiredScript.querySelector('[role="alert"]')!.textContent).toContain('Unable to load finalization');
 
     const locked = mountFinalization(finalizationConfig({ status: 'SCHEDULED' }));
-    expect(locked.textContent).toContain('Event cannot be finalized while status is SCHEDULED.');
-    locked.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    const draftBtn = locked.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
+    expect(locked.textContent).toContain('Finalization opens once the Show & Sell ends.');
+    expect(locked.querySelector('form')).toBeNull();
+    expect(locked.querySelectorAll('.kw-fin-tile')).toHaveLength(5);
+
+    const activeEff = mountFinalization(finalizationConfig({ status: 'ENDED', effectiveStatus: 'ACTIVE' }));
+    expect(activeEff.textContent).toContain('Finalization opens once the Show & Sell ends.');
+    expect(activeEff.querySelector('form')).toBeNull();
+
+    const scheduledEventFin = mountFinalization(finalizationConfig({ status: 'ENDED', eventStatus: 'SCHEDULED' }));
+    expect(scheduledEventFin.textContent).toContain('Finalization opens once the Show & Sell ends.');
+
+    const cancelled = mountFinalization(finalizationConfig({ status: 'CANCELLED' }));
+    expect(cancelled.textContent).toContain('Event cannot be finalized while status is CANCELLED.');
+    cancelled.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    const draftBtn = cancelled.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
     expect(draftBtn.disabled).toBe(true);
     draftBtn.disabled = false;
     draftBtn.click();
@@ -574,9 +627,15 @@ describe('islands/pos-island', () => {
     const finalizeBtn = fin.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 
     expect(fin.querySelector('[data-unassigned-cents]')!.textContent).toBe('Unassigned cents: 1');
-    expect(finalizeBtn.disabled).toBe(true);
-    expect(finalizeBtn.getAttribute('aria-describedby')).toBe('kw-finalize-rounding-hint');
+    expect(finalizeBtn.disabled).toBe(false);
+    expect(fin.querySelector('[data-fin-tile="Whole-Event Pool"]')!.textContent).toContain('$100.00');
+    expect(fin.querySelector('[data-fin-tile="Split Method"]')!.textContent).toContain('EQUAL');
+    expect(fin.querySelector('[data-fin-tile="Calculated Expected Cash"]')!.textContent).toContain('$25.00');
+    expect(fin.querySelector('[data-fin-tile="Open We Owe"]')!.textContent).toContain('$0.00');
+    expect(fin.querySelector('[data-fin-tile="Confirmed Minutes"]')!.textContent).toContain('180');
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('variance reason');
+    fillCaramelVarianceReason(fin);
 
     const blakeInput = fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!;
     const returnInput = fin.querySelector<HTMLInputElement>('input[data-return-product-id="p-choc"]')!;
@@ -631,6 +690,7 @@ describe('islands/pos-island', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Manual adjustment reason');
     setInput(fin.querySelector<HTMLInputElement>('input[name="manualCashAdjustmentReason"]')!, 'Starting till');
+    fillCaramelVarianceReason(fin, 'Crushed carton');
 
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Discrepancy explanation');
@@ -642,6 +702,7 @@ describe('islands/pos-island', () => {
     document.body.appendChild(panel);
     const fin = mountFinalization(finalizationConfig(), panel);
     const form = fin.querySelector('form')!;
+    fillCaramelVarianceReason(fin);
     const draftBtn = fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
 
     setInput(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
@@ -721,6 +782,7 @@ describe('islands/pos-island', () => {
     );
 
     const fin2 = mountFinalization(finalizationConfig(), panel);
+    fillCaramelVarianceReason(fin2);
     setInput(fin2.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('refresh boom'));
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
@@ -826,7 +888,13 @@ describe('islands/pos-island', () => {
     expect(confirmBox.getAttribute('aria-label')).toBe('Confirm void sale');
     expect(reasonInput.id).toBe('kw-sd-void-reason');
     expect(reasonInput.maxLength).toBe(500);
-    expect(reasonInput.value).toBe('Voided from Sales Desk');
+    expect(reasonInput.value).toBe('');
+    expect(reasonInput.required).toBe(true);
+    voidBtn.click();
+    expect(reasonInput.value).toBe('');
+    confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Enter a reason');
+    expect(fetchSpy).not.toHaveBeenCalled();
 
     // Guard when no pendingVoid is active.
     confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -932,6 +1000,8 @@ describe('islands/pos-island', () => {
     const panelUpdatedEvt = vi.fn();
     deskInPanel.addEventListener('kw:ss-sales-updated', panelUpdatedEvt);
     voidBtn.click();
+    fillVoidReason(desk, 'Panel void');
+    fillVoidReason(deskInPanel, 'Panel void');
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     deskInPanel
       .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
@@ -978,6 +1048,7 @@ describe('islands/pos-island', () => {
 
     const fin = mountFinalization(finalizationConfig());
     setInput(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    fillCaramelVarianceReason(fin);
     const finDeferred = captureDeferredFetch();
     fin.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(finDeferred.getSignal()!.aborted).toBe(false);
@@ -1057,6 +1128,7 @@ describe('islands/pos-island', () => {
       status: 200,
       text: () => new Promise<string>((r) => (resolveVoidText = r)),
     } as unknown as Response);
+    fillVoidReason(desk, 'Stale void');
     desk
       .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -1071,6 +1143,7 @@ describe('islands/pos-island', () => {
     btns1.voidBtn.click();
     let rejectVoid!: (e: Error) => void;
     fetchSpy.mockImplementationOnce(() => new Promise<Response>((_res, rej) => (rejectVoid = rej)));
+    fillVoidReason(deskVoidRej, 'Abort void');
     deskVoidRej
       .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -1207,6 +1280,7 @@ describe('islands/pos-island', () => {
       const f = mountFinalization(finalizationConfig(), panel);
       setInput(f.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
       setInput(f.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+      fillCaramelVarianceReason(f);
       return f;
     };
 
@@ -1324,6 +1398,7 @@ describe('islands/pos-island', () => {
     panel.innerHTML = '';
     const fin = mountFinalization(finalizationConfig(), panel);
     setInput(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    fillCaramelVarianceReason(fin);
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ warnings: [] }), { status: 200 }));
     vi.mocked(htmx.ajax).mockImplementationOnce(async () => {
       panel.innerHTML = '<div data-new-fin-view></div>';
@@ -1436,6 +1511,7 @@ describe('islands/pos-island', () => {
     const voidCancelBtn = desk.querySelector<HTMLButtonElement>('[data-cancel-void-sale]')!;
     expect(cancelEditBtn.disabled).toBe(false);
     expect(voidCancelBtn.disabled).toBe(false);
+    fillCorrectionReason(desk, 'Lock test');
     let resolveSale!: (res: Response) => void;
     fetchSpy.mockImplementationOnce(
       () =>
@@ -1453,11 +1529,15 @@ describe('islands/pos-island', () => {
 
     // KwFinalizationForm: both buttons disabled during draft save and finalize; re-syncs finalizeBtn after input change mid-draft-save
     const fin = mountFinalization(finalizationConfig());
+    fillCaramelVarianceReason(fin);
     const saveDraftBtn = fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
     const finalizeBtn = fin.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     const blakeInput = fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!;
     expect(saveDraftBtn.disabled).toBe(false);
+    expect(finalizeBtn.disabled).toBe(false);
+    setInput(blakeInput, '2');
     expect(finalizeBtn.disabled).toBe(true);
+    setInput(blakeInput, '0');
 
     let resolveDraft!: (res: Response) => void;
     fetchSpy.mockImplementationOnce(
@@ -1524,6 +1604,7 @@ describe('islands/pos-island', () => {
       'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%23v5/void',
     });
     voidBtn.click();
+    fillVoidReason(desk, 'Version bump void');
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 5 }), { status: 200 }));
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('swap failed'));
     desk
@@ -1567,6 +1648,7 @@ describe('islands/pos-island', () => {
         'data-expected-version': attrValue,
       });
       btn.click();
+      fillVoidReason(desk, 'Version guard void');
       fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
       confirmForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       await vi.waitFor(() => expect(fetchSpy.mock.calls.length).toBe(before + 1));
@@ -1619,6 +1701,7 @@ describe('islands/pos-island', () => {
     const finA = mountFinalization(finalizationConfig(), panel);
     setInput(finA.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
     setInput(finA.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+    fillCaramelVarianceReason(finA);
     htmxMock.mockImplementationOnce(async () => {
       shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#OTHER');
       throw new Error('swap rejected stale');
@@ -1634,6 +1717,7 @@ describe('islands/pos-island', () => {
     const finB = mountFinalization(finalizationConfig(), panel);
     setInput(finB.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
     setInput(finB.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+    fillCaramelVarianceReason(finB);
     const panelUpdated = vi.fn();
     panel.addEventListener('kw:ss-finalization-updated', panelUpdated);
     htmxMock.mockImplementationOnce(async () => {
@@ -1719,6 +1803,7 @@ describe('islands/pos-island', () => {
       'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
     });
     vBtn.click();
+    fillVoidReason(deskVoidReload, 'Reload void');
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'Void conflict' }), { status: 409 }));
     deskVoidReload
       .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
@@ -1750,6 +1835,7 @@ describe('islands/pos-island', () => {
       'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
     });
     vBtn.click();
+    fillVoidReason(desk, 'Stale fetch void');
     let resolveVoidFetch!: (res: Response) => void;
     fetchSpy.mockImplementationOnce(() => new Promise<Response>((res) => (resolveVoidFetch = res)));
     desk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -1779,6 +1865,7 @@ describe('islands/pos-island', () => {
     const fin = mountFinalization(finalizationConfig(), panel);
     setInput(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
     setInput(fin.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+    fillCaramelVarianceReason(fin);
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
     htmxMock.mockRejectedValueOnce(new Error('swap network failure'));
     fin.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -1841,5 +1928,282 @@ describe('islands/pos-island', () => {
     await vi.waitFor(() => expect(reopenBtn.disabled).toBe(false));
     seqSpy.mockRestore();
     shell.remove();
+  });
+});
+
+describe('islands/pos-island phase 9 wave 1 parity', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.innerHTML = '';
+    registerPosIslands();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  it('enforces immediate allocation cap even with We Owe enabled while leaving We Owe uncapped', async () => {
+    const desk = mountSalesDesk(
+      salesConfig({
+        products: [
+          { productId: 'p-a', productName: 'A Kernel', priceCents: 1000, remainingAllocation: 1, remainingQty: 5 },
+          { productId: 'p-b', productName: 'B Kernel', priceCents: 1000, remainingQty: 3 },
+          { productId: 'p-c', productName: 'C Kernel', priceCents: 1000 },
+          { productId: 'p-d', productName: 'D Kernel', priceCents: 1000, remainingAllocation: -2 },
+        ],
+      }),
+    );
+    const imm = (id: string) =>
+      desk.querySelector<HTMLInputElement>(`input[data-product-id="${id}"][data-qty-kind="immediate"]`)!;
+    const wo = (id: string) =>
+      desk.querySelector<HTMLInputElement>(`input[data-product-id="${id}"][data-qty-kind="we-owe"]`)!;
+    expect(imm('p-a').max).toBe('1');
+    expect(imm('p-b').max).toBe('3');
+    expect(imm('p-c').max).toBe('');
+    expect(imm('p-d').max).toBe('0');
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const submit = () => desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    setInput(imm('p-a'), '2');
+    submit();
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('A Kernel immediate quantity (2) exceeds remaining allocation (1)');
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('unallocated units as We Owe');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    setInput(imm('p-a'), '1');
+    setInput(imm('p-d'), '1');
+    submit();
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('D Kernel');
+    setInput(imm('p-d'), '0');
+
+    setInput(wo('p-a'), '4');
+    setInput(desk.querySelector<HTMLInputElement>('input[name="buyerName"]')!, 'Pat');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+    submit();
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]!.body));
+    expect(body.items).toContainEqual({ productId: 'p-a', immediateQty: 1, weOweQty: 4 });
+    expect(body).not.toHaveProperty('saleAt');
+  });
+
+  it('renders 5 finalization summary tiles with overrides and Open We Owe variants', () => {
+    const cents = mountFinalization(finalizationConfig({ openWeOweCents: 1250, confirmedMinutes: 95 }));
+    expect(cents.querySelectorAll('.kw-fin-tiles .kw-fin-tile')).toHaveLength(5);
+    expect(cents.querySelector('[data-fin-tile="Open We Owe"]')!.textContent).toContain('$12.50');
+    expect(cents.querySelector('[data-fin-tile="Confirmed Minutes"]')!.textContent).toContain('95');
+
+    const count = mountFinalization(finalizationConfig({ openWeOweCount: 4, status: 'SCHEDULED' }));
+    expect(count.querySelector('[data-fin-tile="Open We Owe"]')!.textContent).toContain('4');
+    expect(count.querySelector('[data-fin-tile="Confirmed Minutes"]')!.textContent).toContain('180');
+    expect(count.querySelectorAll('button[type="submit"]')).toHaveLength(0);
+    expect(count.querySelector('.kw-callout--info')!.textContent).toContain('Finalization opens once the Show & Sell ends.');
+  });
+
+  it('computes live return variance, toggles variance reason visibility, and sends returnLines varianceReason', async () => {
+    const fin = mountFinalization(
+      finalizationConfig({
+        wholePoolCents: 9000,
+        returnProducts: [
+          { productId: 'p-1', productName: 'Classic Corn', allocatedQty: 10, soldImmediateQty: 4, expectedReturnQty: 6, actualReturnQty: 6 },
+        ],
+      }),
+    );
+    expect(fin.querySelector('th')!.textContent).toBe('Product');
+    const headers = Array.from(fin.querySelectorAll('thead th'));
+    const roundingTh = headers.find((h) => h.textContent === 'Rounding Cents')!;
+    expect(roundingTh.hasAttribute('hidden')).toBe(true);
+    expect(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="avery"]')!.closest('td')!.hidden).toBe(true);
+
+    const actualInput = fin.querySelector<HTMLInputElement>('input[data-return-product-id="p-1"]')!;
+    const varianceCell = fin.querySelector<HTMLElement>('[data-variance-for="p-1"]')!;
+    const reasonGroup = fin.querySelector<HTMLElement>('[data-variance-reason-group="p-1"]')!;
+    const reasonInput = fin.querySelector<HTMLInputElement>('input[data-variance-reason-for="p-1"]')!;
+    expect(varianceCell.textContent).toBe('0');
+    expect(reasonGroup.hidden).toBe(true);
+    expect(reasonInput.required).toBe(false);
+    expect(reasonInput.getAttribute('data-variance-reason-for')).toBe('p-1');
+
+    setInput(actualInput, '5');
+    expect(varianceCell.textContent).toBe('-1');
+    expect(reasonGroup.hidden).toBe(false);
+    expect(reasonInput.required).toBe(true);
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const form = fin.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('variance reason');
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Classic Corn');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    setInput(reasonInput, '  Short one bag  ');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect((fin as unknown as { submitting: boolean }).submitting).toBe(false));
+    const negPayload = JSON.parse(String(fetchSpy.mock.calls[0][1]!.body));
+    expect(negPayload.returnLines).toEqual([
+      { productId: 'p-1', expectedReturnQty: 6, actualReturnQty: 5, varianceQty: -1, varianceReason: 'Short one bag' },
+    ]);
+
+    setInput(actualInput, '8');
+    expect(varianceCell.textContent).toBe('2');
+    expect(reasonGroup.hidden).toBe(false);
+
+    setInput(actualInput, '6');
+    expect(varianceCell.textContent).toBe('0');
+    expect(reasonGroup.hidden).toBe(true);
+    expect(reasonInput.required).toBe(false);
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    const zeroPayload = JSON.parse(String(fetchSpy.mock.calls[1][1]!.body));
+    expect(zeroPayload.returnLines[0]).not.toHaveProperty('varianceReason');
+  });
+
+  it('hides nothing when unassignedCents override is positive and validates sum <= unassignedCents on draft and finalize', async () => {
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const fin = mountFinalization(finalizationConfig({ unassignedCents: 7 }));
+    const roundingTh = Array.from(fin.querySelectorAll('thead th')).find((h) => h.textContent === 'Rounding Cents')!;
+    expect(roundingTh.hasAttribute('hidden')).toBe(false);
+    expect(fin.querySelector('[data-unassigned-cents]')!.textContent).toBe('Unassigned cents: 7');
+
+    const blake = fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!;
+    setInput(blake, '8');
+    fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Rounding assignments cannot exceed unassigned cents.');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fin.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Rounding assignments cannot exceed unassigned cents.');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    setInput(blake, '7');
+    expect(fin.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
+    setInput(blake, 'abc');
+    fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Enter whole numbers (0 or greater) for all rounding quantities.');
+  });
+
+  it('restores roundingDraftByProfileId on reopen status', () => {
+    const fin = mountFinalization(
+      finalizationConfig({ status: 'REOPENED', isReopen: true, roundingDraftByProfileId: { avery: 1 } }),
+    );
+    expect(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="avery"]')!.value).toBe('1');
+    expect(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!.value).toBe('0');
+  });
+
+  it('renders full Approved Snapshot card and modal Reopen dialog with native and fallback open/close', async () => {
+    const fin = mountFinalization(
+      finalizationConfig({
+        status: 'FINALIZED',
+        unitTimezone: 'America/Denver',
+        approvedFinalizationVersion: 3,
+        openWeOweCents: 500,
+        approvedSnapshot: {
+          wholePoolCents: 54321,
+          approvedBy: 'Dana Lead',
+          approvedByAccountId: 'acct-9',
+          approvedAt: '2026-07-15T18:30:00.000Z',
+          cash: {
+            calculatedExpectedCashCents: 25000,
+            manualAdjustmentCents: -500,
+            adjustmentReason: 'Starting till',
+            adjustedExpectedCashCents: 24500,
+            actualCashCents: 24000,
+            discrepancyCents: -500,
+            discrepancyExplanation: 'Short change',
+          },
+          returnLines: [
+            { productId: 'p-1', productName: 'Choc', expectedReturnQty: 4, actualReturnQty: 3, varianceQty: -1, varianceReason: 'Short' },
+            { productId: 'p-2' },
+            {},
+          ],
+          credits: [
+            { profileId: 'avery', displayName: 'Avery', actualMinutes: 60, baseAmountCents: 30000, roundingCents: 1, amountCents: 30001 },
+            { profileId: 'blake', baseAmountCents: 12000 },
+            {},
+          ],
+          warnings: [{ message: 'Later event reduced' }, { code: 'SOME_CODE' }, {}],
+        },
+      }),
+    );
+    const card = fin.querySelector<HTMLElement>('.kw-snapshot-card')!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain('Approved snapshot version 3.');
+    expect(card.textContent).toContain('Approved by Dana Lead at 2026-07-15 12:30:00 MDT');
+    expect(card.textContent).toContain('Whole-Event Pool: $543.21');
+    expect(card.textContent).toContain('Starting till');
+    expect(card.textContent).toContain('Short change');
+    expect(card.textContent).toContain('Short');
+    expect(card.textContent).toContain('Avery');
+    expect(fin.querySelectorAll('.kw-snapshot-warnings .kw-callout')).toHaveLength(3);
+    expect(card.querySelectorAll('thead')).toHaveLength(3);
+    const creditHeaders = Array.from(fin.querySelector('[aria-label="Approved snapshot credit table"]')!.querySelectorAll('th')).map((h) => h.textContent);
+    expect(creditHeaders).toEqual(['Scout', 'Minutes', 'Base', 'Rounding', 'Total']);
+    expect(fin.querySelector(':scope > form')).toBeNull();
+    expect(fin.querySelectorAll('form')).toHaveLength(1);
+
+    const dialog = fin.querySelector<HTMLDialogElement>('dialog.kw-dialog')!;
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.open).toBe(false);
+    const opener = fin.querySelector<HTMLButtonElement>('[data-open-reopen-dialog]')!;
+    expect(opener.textContent).toBe('Reopen Event');
+    opener.click();
+    expect(dialog.hasAttribute('open')).toBe(true);
+    fin.querySelector<HTMLButtonElement>('[data-close-reopen-dialog]')!.click();
+    expect(dialog.hasAttribute('open')).toBe(false);
+
+    const showModalMock = vi.fn(function (this: HTMLDialogElement) { this.setAttribute('open', ''); });
+    const closeMock = vi.fn(function (this: HTMLDialogElement) { this.removeAttribute('open'); });
+    Object.defineProperty(dialog, 'showModal', { value: showModalMock, configurable: true });
+    Object.defineProperty(dialog, 'close', { value: closeMock, configurable: true });
+    opener.click();
+    expect(showModalMock).toHaveBeenCalledTimes(1);
+    fin.querySelector<HTMLButtonElement>('[data-close-reopen-dialog]')!.click();
+    expect(closeMock).toHaveBeenCalledTimes(1);
+
+    opener.click();
+    const form = fin.querySelector<HTMLFormElement>('form[data-reopen-form]')!;
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Enter a reason');
+    setInput(fin.querySelector<HTMLTextAreaElement>('#kw-reopen-reason')!, 'Audit reopen');
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(fetchSpy.mock.calls[0][1]!.body)).reason).toBe('Audit reopen');
+  });
+
+  it('renders Approved Snapshot fallbacks for missing fields, invalid timestamps, and REOPENED with snapshot', () => {
+    const noFields = mountFinalization(
+      finalizationConfig({
+        status: 'REOPENED',
+        unitTimezone: undefined,
+        approvedFinalizationVersion: undefined,
+        approvedSnapshot: { approvedAt: '2026-07-15T18:30:00.000Z' },
+      }),
+    );
+    expect(noFields.querySelector('.kw-snapshot-card')!.textContent).toContain('Unknown approver');
+    expect(noFields.querySelector('.kw-snapshot-card')!.textContent).toContain('at 2026-07-15T18:30:00.000Z');
+
+    const badTz = mountFinalization(
+      finalizationConfig({
+        status: 'FINALIZED',
+        unitTimezone: 'Bad/Zone',
+        approvedSnapshot: { approvedByAccountId: 'acct-7', approvedAt: '2026-07-15T18:30:00.000Z' },
+      }),
+    );
+    expect(badTz.querySelector('.kw-snapshot-card')!.textContent).toContain('Approved by acct-7 at 2026-07-15T18:30:00.000Z');
+
+    const badIso = mountFinalization(
+      finalizationConfig({
+        status: 'FINALIZED',
+        unitTimezone: 'America/Denver',
+        approvedSnapshot: { approvedAt: 'not-a-date' },
+      }),
+    );
+    expect(badIso.querySelector('.kw-snapshot-card')!.textContent).toContain('at not-a-date');
   });
 });
