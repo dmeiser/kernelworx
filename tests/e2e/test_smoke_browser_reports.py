@@ -532,6 +532,7 @@ def _seed_report_scenario(
             "discrepancyExplanation": "Phase 6 E2E cash count",
             "roundingAssignments": {pid1: unassigned},
         },
+        expected=(200,),
     )
     assert int(fin1["finalization"]["versionNumber"]) == 1, fin1
 
@@ -556,6 +557,7 @@ def _seed_report_scenario(
             "discrepancyExplanation": "Phase 6 E2E cash count",
             "roundingAssignments": {pid2: unassigned},
         },
+        expected=(200,),
     )
     assert int(fin2["finalization"]["versionNumber"]) == 2, fin2
 
@@ -690,7 +692,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
 
         # v1 (SUPERSEDED) snapshot: historical rounding credits and cash metrics.
         with owner_page.expect_response(
-            lambda r: "finalizationVersion=1" in r.url and f"/show-and-sells/{sc.event_id}" in r.url,
+            lambda r: "finalizationVersion=1" in r.url and f"/show-and-sells/{seg(sc.event_id)}" in r.url,
             timeout=20_000,
         ):
             select.select_option(value="1")
@@ -705,7 +707,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
 
         # v2 (APPROVED) snapshot: adjusted rounding credits differ by exact 1 cent.
         with owner_page.expect_response(
-            lambda r: "finalizationVersion=2" in r.url and f"/show-and-sells/{sc.event_id}" in r.url,
+            lambda r: "finalizationVersion=2" in r.url and f"/show-and-sells/{seg(sc.event_id)}" in r.url,
             timeout=20_000,
         ):
             select.select_option(value="2")
@@ -760,7 +762,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
 
         # Switch back to v2 for deterministic AAA verification.
         with owner_page.expect_response(
-            lambda r: "finalizationVersion=2" in r.url and f"/show-and-sells/{sc.event_id}" in r.url,
+            lambda r: "finalizationVersion=2" in r.url and f"/show-and-sells/{seg(sc.event_id)}" in r.url,
             timeout=20_000,
         ):
             select.select_option(value="2")

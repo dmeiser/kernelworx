@@ -6647,6 +6647,37 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   margin-top: 16px;
 }
 
+kw-report-viewer[data-unit-campaign-id] .kw-btn--text {
+  color: #003865;
+}
+
+kw-report-viewer[data-unit-campaign-id] .kw-btn--text:hover {
+  color: #00265e;
+  background-color: transparent;
+  text-decoration: underline;
+}
+
+kw-report-viewer[data-unit-campaign-id] .kw-btn--text:active {
+  color: #00265e;
+}
+
+kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined {
+  color: #003865;
+  border-color: #003865;
+}
+
+kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined:hover {
+  color: #00265e;
+  border-color: #00265e;
+  background-color: #ebf8ff;
+}
+
+kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined:active {
+  color: #00265e;
+  border-color: #00265e;
+  background-color: #e8f1fb;
+}
+
 @media print {
   body:has(.kw-report-viewer--printable) .kw-appbar,
   body:has(.kw-report-viewer--printable) .kw-drawer,
