@@ -297,9 +297,8 @@ def _admin_route_matrix(
             "v1",
             "POST",
             f"{v1_ss}/we-owe/{wid_seg}/fulfill",
-            {"expectedVersion": we_owe_version, "quantity": 1, "source": "EXTERNAL_COUNCIL"},
+            {"expectedVersion": we_owe_version, "quantity": 1, "source": "COUNCIL_DIRECT"},
         ),
-        ("v1", "POST", f"{v1_ss}/we-owe/{wid_seg}/cancel", {"expectedVersion": we_owe_version, "quantity": 1}),
         ("v1", "GET", f"{v1_ss}/{eid_seg}", None),
         ("v1", "PATCH", f"{v1_ss}/{eid_seg}", {"expectedVersion": event_version, "locationName": "Probe Patch"}),
         ("v1", "POST", f"{v1_ss}/{eid_seg}/cancel", {"expectedVersion": event_version, "reason": "Probe cancel"}),
@@ -312,6 +311,28 @@ def _admin_route_matrix(
                 "slots": [
                     {"slotId": slot_id, "label": "Shift 1", "startAt": start_at, "endAt": sale_at, "capacity": 5}
                 ],
+            },
+        ),
+        (
+            "v1",
+            "POST",
+            f"{v1_ss}/{eid_seg}/slots/bulk",
+            {"expectedVersion": event_version, "durationMinutes": 60, "capacity": 2},
+        ),
+        (
+            "v1",
+            "POST",
+            f"{v1_ss}/{eid_seg}/slots",
+            {"expectedVersion": event_version, "startAt": start_at, "endAt": sale_at, "capacity": 2},
+        ),
+        ("v1", "DELETE", f"{v1_ss}/{eid_seg}/slots/{sid_seg}", {"expectedVersion": event_version}),
+        (
+            "v1",
+            "POST",
+            f"{v1_ss}/{eid_seg}/work",
+            {
+                "expectedVersion": event_version,
+                "entries": [{"profileId": sc.inv.profile_id, "slotId": slot_id, "actualMinutes": 30}],
             },
         ),
         (
@@ -343,6 +364,7 @@ def _admin_route_matrix(
             f"{v1_ss}/{eid_seg}/sales/{sale_seg}",
             {
                 "expectedVersion": event_version,
+                "reason": "Probe correction",
                 "saleAt": sale_at,
                 "paymentMethod": "Cash",
                 "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 0}],
@@ -376,14 +398,22 @@ def _admin_route_matrix(
             "ui",
             "POST",
             f"{ui_ss}/we-owe/{wid_seg}/fulfill",
-            {"expectedVersion": str(we_owe_version), "quantity": "1", "source": "EXTERNAL_COUNCIL"},
+            {"expectedVersion": str(we_owe_version), "quantity": "1", "source": "COUNCIL_DIRECT"},
         ),
-        ("ui", "POST", f"{ui_ss}/we-owe/{wid_seg}/cancel", {"expectedVersion": str(we_owe_version), "quantity": "1"}),
         ("ui", "GET", f"{ui_ss}/{eid_seg}/shell", None),
         ("ui", "GET", f"{ui_ss}/{eid_seg}/slots", None),
         ("ui", "POST", f"{ui_ss}/{eid_seg}/settings", {"expectedVersion": str(event_version), "locationName": "Probe"}),
         ("ui", "POST", f"{ui_ss}/{eid_seg}/cancel", {"expectedVersion": str(event_version), "reason": "Probe cancel"}),
         ("ui", "POST", f"{ui_ss}/{eid_seg}/slots", {"expectedVersion": str(event_version), "slotsJson": "[]"}),
+        (
+            "ui",
+            "POST",
+            f"{ui_ss}/{eid_seg}/slots/bulk",
+            {"expectedVersion": str(event_version), "durationMinutes": "60", "capacity": "2"},
+        ),
+        ("ui", "POST", f"{ui_ss}/{eid_seg}/slots/{sid_seg}/delete", {"expectedVersion": str(event_version)}),
+        ("ui", "GET", f"{ui_ss}/{eid_seg}/work", None),
+        ("ui", "POST", f"{ui_ss}/{eid_seg}/work", {"expectedVersion": str(event_version)}),
         ("ui", "POST", f"{ui_ss}/{eid_seg}/slots/{sid_seg}/signups", {"profileId": sc.inv.profile_id}),
         ("ui", "POST", f"{ui_ss}/{eid_seg}/slots/{sid_seg}/signups/{pid_seg}/cancel", {}),
         (
@@ -433,11 +463,14 @@ def _participant_route_matrix(sc: ShowSellScenario, event_id: str, slot_id: str)
     "POST /api/v1/show-and-sells/we-owe/{weOweId}/reserve",
     "POST /api/v1/show-and-sells/we-owe/{weOweId}/release",
     "POST /api/v1/show-and-sells/we-owe/{weOweId}/fulfill",
-    "POST /api/v1/show-and-sells/we-owe/{weOweId}/cancel",
     "GET /api/v1/show-and-sells/{showAndSellId}",
     "PATCH /api/v1/show-and-sells/{showAndSellId}",
     "POST /api/v1/show-and-sells/{showAndSellId}/cancel",
     "PUT /api/v1/show-and-sells/{showAndSellId}/slots",
+    "POST /api/v1/show-and-sells/{showAndSellId}/slots/bulk",
+    "POST /api/v1/show-and-sells/{showAndSellId}/slots",
+    "DELETE /api/v1/show-and-sells/{showAndSellId}/slots/{slotId}",
+    "POST /api/v1/show-and-sells/{showAndSellId}/work",
     "POST /api/v1/show-and-sells/{showAndSellId}/slots/{slotId}/signups",
     "DELETE /api/v1/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}",
     "PUT /api/v1/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}/work",
@@ -454,7 +487,6 @@ def _participant_route_matrix(sc: ShowSellScenario, event_id: str, slot_id: str)
     "POST /api/ui/show-and-sells/we-owe/{weOweId}/reserve",
     "POST /api/ui/show-and-sells/we-owe/{weOweId}/release",
     "POST /api/ui/show-and-sells/we-owe/{weOweId}/fulfill",
-    "POST /api/ui/show-and-sells/we-owe/{weOweId}/cancel",
     "GET /api/ui/show-and-sells/campaigns/{campaignId}/opportunities",
     "POST /api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/signup",
     "POST /api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/cancel",
@@ -463,6 +495,10 @@ def _participant_route_matrix(sc: ShowSellScenario, event_id: str, slot_id: str)
     "POST /api/ui/show-and-sells/{showAndSellId}/settings",
     "POST /api/ui/show-and-sells/{showAndSellId}/cancel",
     "POST /api/ui/show-and-sells/{showAndSellId}/slots",
+    "POST /api/ui/show-and-sells/{showAndSellId}/slots/bulk",
+    "POST /api/ui/show-and-sells/{showAndSellId}/slots/{slotId}/delete",
+    "GET /api/ui/show-and-sells/{showAndSellId}/work",
+    "POST /api/ui/show-and-sells/{showAndSellId}/work",
     "POST /api/ui/show-and-sells/{showAndSellId}/slots/{slotId}/signups",
     "POST /api/ui/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}/cancel",
     "POST /api/ui/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}/work",
@@ -507,12 +543,23 @@ def test_show_and_sell_auth_csrf_tenancy_read_collab_and_redaction(
     )
     assert signup_b.status == 201, signup_b.raw
 
+    alloc_resp = ctx.request(
+        "PUT",
+        f"/api/v1/show-and-sells/{_seg(active_eid)}/allocations",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": ctx._event_version(sc.inv.uc_id, active_eid),
+            "allocations": [{"productId": sc.inv.product_id, "allocatedQty": 3}],
+        },
+    )
+    assert alloc_resp.status == 200, alloc_resp.raw
+
     sale_resp = ctx.request(
         "POST",
         f"/api/v1/show-and-sells/{_seg(active_eid)}/sales",
         token=sc.inv.owner.id_token,
         body={
-            "expectedVersion": int(signup_b.body["eventVersion"]),
+            "expectedVersion": ctx._event_version(sc.inv.uc_id, active_eid),
             "saleAt": sale_at,
             "paymentMethod": "Cash",
             "buyerName": "Secret Booth Buyer",
@@ -545,7 +592,7 @@ def test_show_and_sell_auth_csrf_tenancy_read_collab_and_redaction(
         sale_at=sale_at,
     )
     participant_routes = _participant_route_matrix(sc, active_eid, active_slot_id)
-    assert len(admin_routes) + len(participant_routes) == 45
+    assert len(admin_routes) + len(participant_routes) == 51
 
     for tier, method, path, payload in (*admin_routes, *participant_routes):
         anon = _send_tiered(ctx, tier, method, path, payload=payload)
@@ -1066,13 +1113,13 @@ def test_capacity_one_and_cross_unit_overlap_signup_races(ctx: ShowAndSellLiveCo
 def test_ss_api_05_idempotent_sale_and_finalize_replay(ctx: ShowAndSellLiveContext) -> None:
     sc = ctx.setup_show_sell_scenario()
     ctx.receive_stock(sc.inv.owner, sc.inv.uc_id, sc.inv.product_id, 5)
-    sale_at = _iso_offset(-1)
+    sale_at = _iso_offset(-3)
     ev = ctx.create_event(
         sc.inv.owner,
         sc.inv.uc_id,
         location_name="Idem Booth",
-        start_at=_iso_offset(-3),
-        end_at=_iso_offset(1),
+        start_at=_iso_offset(-4),
+        end_at=_iso_offset(-2),
         product_ids=[sc.inv.product_id],
         split_method="EQUAL",
     )
@@ -1269,7 +1316,8 @@ def test_reopen_02_deferred_stock_and_auto_reduction(ctx: ShowAndSellLiveContext
         Key={"pk": sc.inv.uc_id, "sk": f"ALLOC#{sc.inv.product_id}#{a_id}"},
         ConsistentRead=True,
     )["Item"]
-    assert int(aft_alloc["allocatedQty"]) == 2
+    assert int(aft_alloc["allocatedQty"]) == 3
+    assert int(aft_alloc["releasedQty"]) == 1
     assert int(aft_alloc["remainingQty"]) == 2
 
     bal_before_reopen = ctx.ledger_table().get_item(
@@ -1383,15 +1431,24 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
     eid = str(ev["showAndSellId"])
     eid_seg = _seg(eid)
 
-    # Reject event cancel after startAt (409).
-    late_cancel = ctx.request(
-        "POST",
-        f"/api/v1/show-and-sells/{eid_seg}/cancel",
-        token=sc.inv.owner.id_token,
-        body={"expectedVersion": 1, "reason": "Too late"},
+    # Phase 9: unlocked ACTIVE events can be cancelled after startAt with a blank/optional reason.
+    active_cancel_ev = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Unlocked Cancel Booth",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
     )
-    assert late_cancel.status == 409, late_cancel.raw
-    assert late_cancel.body["error"]["details"]["subcode"] == "EVENT_ALREADY_STARTED", late_cancel.raw
+    cancel_blank = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(str(active_cancel_ev['showAndSellId']))}/cancel",
+        token=sc.inv.owner.id_token,
+        body={"expectedVersion": 1, "reason": "   "},
+    )
+    assert cancel_blank.status == 200, cancel_blank.raw
+    assert cancel_blank.body["event"]["status"] == "CANCELLED", cancel_blank.raw
+    assert not cancel_blank.body["event"].get("cancellationReason"), cancel_blank.raw
 
     # Reject client-supplied price fields (400).
     for bad_sale_body in (
@@ -1455,12 +1512,21 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
     assert released.status == 200, released.raw
     assert released.body["obligation"]["reservedQty"] == 2
 
-    # Fulfill 2 from KERNEL_STOCK, fulfill 1 from EXTERNAL_COUNCIL, cancel remaining 1 -> CLOSED.
+    # Cancel with active sales / open We Owe is refused with 409.
+    blocked_cancel = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{eid_seg}/cancel",
+        token=sc.inv.owner.id_token,
+        body={"expectedVersion": ctx._event_version(sc.inv.uc_id, eid)},
+    )
+    assert blocked_cancel.status == 409, blocked_cancel.raw
+
+    # Fulfill 2 from RESERVED_KERNEL and 1 from COUNCIL_DIRECT, then close remainder via sale correction.
     ful_kernel = ctx.request(
         "POST",
         f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
         token=sc.inv.owner.id_token,
-        body={"expectedVersion": 3, "quantity": 2, "source": "KERNEL_STOCK"},
+        body={"expectedVersion": 3, "quantity": 2, "source": "RESERVED_KERNEL"},
     )
     assert ful_kernel.status == 200, ful_kernel.raw
     assert ful_kernel.body["obligation"]["fulfilledQty"] == 2
@@ -1470,20 +1536,47 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
         "POST",
         f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
         token=sc.inv.owner.id_token,
-        body={"expectedVersion": 4, "quantity": 1, "source": "EXTERNAL_COUNCIL"},
+        body={"expectedVersion": 4, "quantity": 1, "source": "COUNCIL_DIRECT"},
     )
     assert ful_ext.status == 200, ful_ext.raw
     assert ful_ext.body["obligation"]["fulfilledQty"] == 3
 
-    cancelled_ow = ctx.request(
+    # Retired standalone We Owe cancel endpoints return 404 on both v1 and UI tiers.
+    retired_v1_cancel = ctx.request(
         "POST",
         f"/api/v1/show-and-sells/we-owe/{wid_seg}/cancel",
         token=sc.inv.owner.id_token,
-        body={"expectedVersion": 5, "quantity": 1, "reason": "Buyer reduced order"},
+        body={"expectedVersion": 5, "quantity": 1},
     )
-    assert cancelled_ow.status == 200, cancelled_ow.raw
-    assert cancelled_ow.body["obligation"]["status"] == "CLOSED"
-    assert cancelled_ow.body["obligation"]["cancelledQty"] == 1
+    assert retired_v1_cancel.status == 404, retired_v1_cancel.raw
+    retired_ui_cancel = _form_request(
+        ctx,
+        "POST",
+        f"/api/ui/show-and-sells/we-owe/{wid_seg}/cancel",
+        token=sc.inv.owner.id_token,
+        form={"expectedVersion": "5", "quantity": "1"},
+    )
+    assert retired_ui_cancel.status == 404, retired_ui_cancel.raw
+
+    sale_obj = sale.body["sale"]
+    line_id = str(sale_obj["lineItems"][0]["lineItemId"])
+    corrected = ctx.request(
+        "PUT",
+        f"/api/v1/show-and-sells/{eid_seg}/sales/{_seg(str(sale_obj['saleId']))}",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": ctx._event_version(sc.inv.uc_id, eid),
+            "reason": "Buyer reduced order",
+            "saleAt": sale_at,
+            "paymentMethod": "Cash",
+            "buyerName": XSS_PAYLOAD,
+            "items": [{"lineItemId": line_id, "productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 3}],
+        },
+    )
+    assert corrected.status == 200, corrected.raw
+    ow_closed_row = ctx.ledger_table().get_item(Key={"pk": sc.inv.uc_id, "sk": wid}, ConsistentRead=True)["Item"]
+    assert ow_closed_row["status"] == "CLOSED" and int(ow_closed_row["remainingQty"]) == 0, ow_closed_row
+    assert int(ow_closed_row["fulfilledQty"]) == 3, ow_closed_row
 
     # Future SCHEDULED event can be cancelled before startAt and renders XSS safely in UI.
     future_ev = ctx.create_event(
@@ -1612,7 +1705,7 @@ def test_we_owe_phase8_unassigned_reserve_and_external_source_rules(ctx: ShowAnd
         "POST",
         f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
         token=owner_token,
-        body={"expectedVersion": 2, "quantity": 1, "source": "COUNCIL_DIRECT"},
+        body={"expectedVersion": 2, "quantity": 1, "source": "COUNCIL_WAREHOUSE"},
     )
     assert bad_source.status == 400, bad_source.raw
     assert bad_source.body["errorCode"] == "INVALID_INPUT"
@@ -1628,7 +1721,7 @@ def test_we_owe_phase8_unassigned_reserve_and_external_source_rules(ctx: ShowAnd
         "POST",
         f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
         token=owner_token,
-        body={"expectedVersion": 2, "quantity": 5, "source": "KERNEL_STOCK"},
+        body={"expectedVersion": 2, "quantity": 5, "source": "RESERVED_KERNEL"},
     )
     assert unreserved_kernel.status == 409, unreserved_kernel.raw
     assert unreserved_kernel.body["error"]["details"]["subcode"] == "INSUFFICIENT_RESERVED_WE_OWE", (
@@ -1639,13 +1732,13 @@ def test_we_owe_phase8_unassigned_reserve_and_external_source_rules(ctx: ShowAnd
         "POST",
         f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
         token=owner_token,
-        body={"expectedVersion": 2, "quantity": 2, "source": "EXTERNAL_COUNCIL"},
+        body={"expectedVersion": 2, "quantity": 2, "source": "COUNCIL_DIRECT"},
     )
     assert ext_fulfill.status == 200, ext_fulfill.raw
     assert ext_fulfill.body["obligation"]["fulfilledQty"] == 2
     assert ext_fulfill.body["obligation"]["remainingQty"] == 4
     assert ext_fulfill.body["obligation"]["reservedQty"] == 4
-    assert ext_fulfill.body["obligation"]["fulfillments"][-1]["source"] == "EXTERNAL_COUNCIL"
+    assert ext_fulfill.body["obligation"]["fulfillments"][-1]["source"] == "COUNCIL_DIRECT"
     assert ext_fulfill.body["balance"] is None
     assert ext_fulfill.body["movement"]["movementType"] == "WE_OWE_EXTERNAL_FULFILLMENT"
     assert ext_fulfill.body["movement"]["quantityDelta"] == 0
@@ -1662,10 +1755,11 @@ def test_we_owe_phase8_unassigned_reserve_and_external_source_rules(ctx: ShowAnd
         "POST",
         f"/api/v1/show-and-sells/we-owe/{wid_seg}/fulfill",
         token=owner_token,
-        body={"expectedVersion": 3, "quantity": 2, "source": "KERNEL_STOCK"},
+        body={"expectedVersion": 3, "quantity": 2, "source": "RESERVED_KERNEL"},
     )
     assert kernel_fulfill.status == 200, kernel_fulfill.raw
     assert kernel_fulfill.body["obligation"]["fulfilledQty"] == 4
+    assert kernel_fulfill.body["obligation"]["fulfillments"][-1]["source"] == "RESERVED_KERNEL"
     assert kernel_fulfill.body["balance"]["kernelPhysicalQty"] == 8
     assert kernel_fulfill.body["balance"]["soldInPossessionQty"] == 2
     assert kernel_fulfill.body["movement"]["movementType"] == "WE_OWE_FULFILLMENT"
@@ -1834,7 +1928,7 @@ def test_wave1_sec3_func1_and_perf1_auto_reduce_finalize_and_compact_snapshot(ct
         sc.inv.uc_id,
         location_name="Afternoon AutoReduce",
         start_at=_iso_offset(-2),
-        end_at=_iso_offset(2),
+        end_at=_iso_offset(-0.5),
         product_ids=[sc.inv.product_id],
         split_method="EQUAL",
     )
@@ -1940,12 +2034,13 @@ def test_wave1_sec3_func1_and_perf1_auto_reduce_finalize_and_compact_snapshot(ct
         w.get("campaignId") == sc.inv.campaign_id for w in fin_m_row["workSnapshots"]
     ), fin_m_row["workSnapshots"]
 
-    # FUNC-1: Afternoon auto-reduced allocatedQty 3 -> 2; sell 2, finalize with actualReturn=0 -> exact 0 variance.
+    # FUNC-1: Afternoon auto-reduced remainingQty 3 -> 2 (allocatedQty preserved); sell 2, return 1 -> 0 variance.
     aft_alloc = ctx.ledger_table().get_item(
         Key={"pk": sc.inv.uc_id, "sk": f"ALLOC#{sc.inv.product_id}#{a_id}"},
         ConsistentRead=True,
     )["Item"]
-    assert int(aft_alloc["allocatedQty"]) == 2
+    assert int(aft_alloc["allocatedQty"]) == 3
+    assert int(aft_alloc["releasedQty"]) == 1
     assert int(aft_alloc["remainingQty"]) == 2
 
     assert (
@@ -1985,7 +2080,7 @@ def test_wave1_sec3_func1_and_perf1_auto_reduce_finalize_and_compact_snapshot(ct
         token=sc.inv.owner.id_token,
         body={
             "expectedVersion": 4,
-            "returnsByProductId": {sc.inv.product_id: 0},
+            "returnsByProductId": {sc.inv.product_id: 1},
             "actualCashCents": 4000,
         },
     )
@@ -2136,8 +2231,8 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
         sc.inv.owner,
         sc.inv.uc_id,
         location_name="Reopen No-WeOwe Cap",
-        start_at=_iso_offset(-2),
-        end_at=_iso_offset(2),
+        start_at=_iso_offset(-3),
+        end_at=_iso_offset(-1),
         product_ids=[sc.inv.product_id],
         we_owe_enabled=False,
     )
@@ -2176,7 +2271,7 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
             token=sc.inv.owner.id_token,
             body={
                 "expectedVersion": 3,
-                "saleAt": _iso_offset(-1),
+                "saleAt": _iso_offset(-2),
                 "paymentMethod": "Cash",
                 "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 0}],
             },
@@ -2211,7 +2306,7 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
         token=sc.inv.owner.id_token,
         body={
             "expectedVersion": 6,
-            "saleAt": _iso_offset(-1),
+            "saleAt": _iso_offset(-2),
             "paymentMethod": "Cash",
             "items": [{"productId": sc.inv.product_id, "immediateQty": 2, "weOweQty": 0}],
         },
@@ -2219,7 +2314,7 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
     assert rejected_over.status == 409, rejected_over.raw
     assert rejected_over.body["errorCode"] == "CONFLICT", rejected_over.raw
 
-    # P5-R3 FUNC-2: All 4 We Owe actions fail 409 EVENT_REOPENED while the parent event is REOPENED.
+    # P5-R3 FUNC-2: Remaining We Owe actions fail 409 EVENT_REOPENED while the parent event is REOPENED.
     ev_ow_guard = ctx.create_event(
         sc.inv.owner,
         sc.inv.uc_id,
@@ -2284,8 +2379,7 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
     for action, extra in (
         ("reserve", {}),
         ("release", {}),
-        ("fulfill", {"source": "EXTERNAL_COUNCIL"}),
-        ("cancel", {"reason": "Attempt while reopened"}),
+        ("fulfill", {"source": "COUNCIL_DIRECT"}),
     ):
         blocked = ctx.request(
             "POST",
@@ -2338,7 +2432,7 @@ def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: Sh
         "paymentMethod": "Cash",
         "buyerName": "Prin1 Buyer",
         "idempotencyKey": shared_sale_key,
-        "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
+        "items": [{"productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 2}],
     }
     sale1 = ctx.request("POST", f"/api/v1/show-and-sells/{e1_seg}/sales", token=sc.inv.owner.id_token, body=sale_body)
     assert sale1.status == 201, sale1.raw
@@ -2435,10 +2529,11 @@ def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: Sh
         body={
             "expectedVersion": 3,
             "expectedRevision": 99,
+            "reason": "Stale edit",
             "saleAt": sale_at,
             "paymentMethod": "Cash",
             "buyerName": "Prin1 Buyer",
-            "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 2}],
         },
     )
     assert stale_edit.status == 409, stale_edit.raw
@@ -2469,3 +2564,503 @@ def test_ui_show_and_sells_hub_anonymous_401_and_authenticated_200(ctx: ShowAndS
         _assert_html_ok(ok)
         _assert_no_store(ok)
         assert f'data-include-past="{past_flag}"' in ok.raw, ok.raw[:500]
+
+
+def _scout_commit_row(ledger: Any, profile_id: str, event_id: str, slot_id: str | None = None) -> dict[str, Any] | None:
+    rows = _query_all(
+        ledger,
+        KeyConditionExpression=Key("pk").eq(f"SCOUT_COMMIT#{profile_id}"),
+        ConsistentRead=True,
+    )
+    for row in rows:
+        if (
+            str(row.get("sk", "")).startswith("COMMIT#")
+            and row.get("showAndSellId") == event_id
+            and (slot_id is None or row.get("slotId") == slot_id)
+        ):
+            return dict(row)
+    return None
+
+
+def test_phase9_zero_slot_slots_bulk_reschedule_and_work(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    owner_token = sc.inv.owner.id_token
+    uc_id = sc.inv.uc_id
+
+    # Single-day create with 0 slots and 0 initial products.
+    ev0 = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Phase 9 Zero Slot",
+        start_at=_iso_offset(24),
+        end_at=_iso_offset(28),
+        product_ids=[],
+        slots=[],
+    )
+    eid0 = str(ev0["showAndSellId"])
+    e0_seg = _seg(eid0)
+    assert ev0["slots"] == [] and ev0["productIds"] == [], ev0
+
+    # Atomic bulk slot generation defaults to the event window and bumps version once.
+    ver0 = ctx._event_version(uc_id, eid0)
+    bulk_key = f"bulk-{uuid.uuid4().hex}"
+    bulk_body = {"expectedVersion": ver0, "durationMinutes": 60, "capacity": 2, "idempotencyKey": bulk_key}
+    bulk1 = ctx.request("POST", f"/api/v1/show-and-sells/{e0_seg}/slots/bulk", token=owner_token, body=bulk_body)
+    assert bulk1.status == 200, bulk1.raw
+    assert bulk1.body["generatedCount"] == 4 and len(bulk1.body["event"]["slots"]) == 4, bulk1.raw
+    assert int(bulk1.body["eventVersion"]) == ver0 + 1
+    bulk_replay = ctx.request("POST", f"/api/v1/show-and-sells/{e0_seg}/slots/bulk", token=owner_token, body=bulk_body)
+    assert bulk_replay.status == 200 and int(bulk_replay.body["eventVersion"]) == ver0 + 1, bulk_replay.raw
+    assert ctx._event_version(uc_id, eid0) == ver0 + 1
+
+    # Non-admin parent cannot mutate bulk slots.
+    bulk_forbidden = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{e0_seg}/slots/bulk",
+        token=sc.inv.scout_parent.id_token,
+        body={"durationMinutes": 60},
+    )
+    assert bulk_forbidden.status == 404, bulk_forbidden.raw
+
+    # Unlocked single-slot delete down to 0, then time-only upsert with optional omitted label.
+    last_slot = bulk1.body["event"]["slots"][-1]
+    last_sid = str(last_slot["slotId"])
+    del_resp = ctx.request(
+        "DELETE",
+        f"/api/v1/show-and-sells/{e0_seg}/slots/{_seg(last_sid)}?expectedVersion={ctx._event_version(uc_id, eid0)}",
+        token=owner_token,
+    )
+    assert del_resp.status == 200, del_resp.raw
+    assert len(del_resp.body["event"]["slots"]) == 3
+    upsert_resp = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{e0_seg}/slots",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, eid0),
+            "startAt": str(last_slot["startAt"]),
+            "endAt": str(last_slot["endAt"]),
+            "capacity": 3,
+        },
+    )
+    assert upsert_resp.status == 200, upsert_resp.raw
+    new_slot = next(s for s in upsert_resp.body["event"]["slots"] if s["startAt"] == last_slot["startAt"])
+    assert new_slot.get("label") is None and int(new_slot["capacity"]) == 3, new_slot
+
+    # Atomic cross-day reschedule shifts event and slot windows; partial pair fails 400.
+    old_slot_start = str(upsert_resp.body["event"]["slots"][0]["startAt"])
+    new_start_dt = datetime.fromisoformat(str(ev0["startAt"]).replace("Z", "+00:00")) + timedelta(hours=24)
+    new_end_dt = datetime.fromisoformat(str(ev0["endAt"]).replace("Z", "+00:00")) + timedelta(hours=24)
+    new_start_iso = new_start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    new_end_iso = new_end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    partial_patch = ctx.request(
+        "PATCH",
+        f"/api/v1/show-and-sells/{e0_seg}",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, eid0), "startAt": new_start_iso},
+    )
+    assert partial_patch.status == 400, partial_patch.raw
+    reschedule_resp = ctx.request(
+        "PATCH",
+        f"/api/v1/show-and-sells/{e0_seg}",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, eid0),
+            "startAt": new_start_iso,
+            "endAt": new_end_iso,
+        },
+    )
+    assert reschedule_resp.status == 200, reschedule_resp.raw
+    assert reschedule_resp.body["event"]["startAt"] == new_start_iso
+    assert reschedule_resp.body["event"]["endAt"] == new_end_iso
+    assert str(reschedule_resp.body["event"]["slots"][0]["startAt"]) != old_slot_start
+
+    # Batch work confirmation on ACTIVE event stamps confirmation metadata and bumps event version once.
+    ev_work = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Phase 9 Work Event",
+        start_at=_iso_offset(-1),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+    )
+    ew_id = str(ev_work["showAndSellId"])
+    ew_seg = _seg(ew_id)
+    slot_w = str(ev_work["slots"][0]["slotId"])
+    for pid in (sc.inv.profile_id, sc.scout_b_profile_id):
+        su = ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{ew_seg}/slots/{_seg(slot_w)}/signups",
+            token=owner_token,
+            body={"profileId": pid},
+        )
+        assert su.status == 201, su.raw
+    ver_w = ctx._event_version(uc_id, ew_id)
+    work_resp = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{ew_seg}/work",
+        token=owner_token,
+        body={
+            "expectedVersion": ver_w,
+            "entries": [
+                {"profileId": sc.inv.profile_id, "slotId": slot_w, "actualMinutes": 50},
+                {"profileId": sc.scout_b_profile_id, "slotId": slot_w, "actualMinutes": 40},
+            ],
+            "idempotencyKey": f"work-{uuid.uuid4().hex}",
+        },
+    )
+    assert work_resp.status == 200, work_resp.raw
+    assert work_resp.body["confirmedCount"] == 2 and int(work_resp.body["eventVersion"]) == ver_w + 1, work_resp.raw
+    confirmed_by_pid = {str(r["profileId"]): r for r in work_resp.body["signups"]}
+    assert int(confirmed_by_pid[sc.inv.profile_id]["actualMinutes"]) == 50
+    assert int(confirmed_by_pid[sc.scout_b_profile_id]["actualMinutes"]) == 40
+    assert all(r.get("confirmedAt") for r in confirmed_by_pid.values())
+
+    work_forbidden = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{ew_seg}/work",
+        token=sc.inv.scout_parent.id_token,
+        body={"entries": [{"profileId": sc.inv.profile_id, "slotId": slot_w, "actualMinutes": 10}]},
+    )
+    assert work_forbidden.status == 404, work_forbidden.raw
+
+
+def test_phase9_unlocked_cancel_commits_immediate_caps_and_finalize_gates(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    owner_token = sc.inv.owner.id_token
+    uc_id = sc.inv.uc_id
+    ledger = ctx.ledger_table()
+    ctx.receive_stock(sc.inv.owner, uc_id, sc.inv.product_id, 10)
+
+    # SCHEDULED and ACTIVE events refuse finalization with 409 EVENT_STATUS_DISALLOWS_FINALIZE.
+    ev_sched = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Scheduled No Finalize",
+        start_at=_iso_offset(24),
+        end_at=_iso_offset(26),
+        product_ids=[sc.inv.product_id],
+    )
+    sched_fin = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(str(ev_sched['showAndSellId']))}/finalize",
+        token=owner_token,
+        body={"expectedVersion": 1, "actualCashCents": 0},
+    )
+    assert sched_fin.status == 409, sched_fin.raw
+    assert sched_fin.body["error"]["details"]["subcode"] == "EVENT_STATUS_DISALLOWS_FINALIZE", sched_fin.raw
+
+    # Unlocked cancel with omitted reason after startAt + physical COMMIT# deletion on signup/event cancel.
+    ev_c = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Phase 9 Cancel Cascade",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+    )
+    ec_id = str(ev_c["showAndSellId"])
+    ec_seg, slot_c = _seg(ec_id), str(ev_c["slots"][0]["slotId"])
+    for pid in (sc.inv.profile_id, sc.scout_b_profile_id):
+        su = ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{ec_seg}/slots/{_seg(slot_c)}/signups",
+            token=owner_token,
+            body={"profileId": pid},
+        )
+        assert su.status == 201, su.raw
+    assert _scout_commit_row(ledger, sc.inv.profile_id, ec_id) is not None
+    assert _scout_commit_row(ledger, sc.scout_b_profile_id, ec_id) is not None
+
+    active_fin = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{ec_seg}/finalize",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, ec_id), "actualCashCents": 0},
+    )
+    assert active_fin.status == 409, active_fin.raw
+
+    cancel_signup_b = ctx.request(
+        "DELETE",
+        f"/api/v1/show-and-sells/{ec_seg}/slots/{_seg(slot_c)}/signups/{_seg(sc.scout_b_profile_id)}",
+        token=owner_token,
+    )
+    assert cancel_signup_b.status == 200, cancel_signup_b.raw
+    assert cancel_signup_b.body["signup"]["status"] == "CANCELLED"
+    assert int(cancel_signup_b.body["signup"]["actualMinutes"]) == 0
+    assert _scout_commit_row(ledger, sc.scout_b_profile_id, ec_id) is None
+    assert _scout_commit_row(ledger, sc.inv.profile_id, ec_id) is not None
+
+    cancel_ev = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{ec_seg}/cancel",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, ec_id)},
+    )
+    assert cancel_ev.status == 200, cancel_ev.raw
+    assert cancel_ev.body["event"]["status"] == "CANCELLED"
+    assert not cancel_ev.body["event"].get("cancellationReason")
+    assert _scout_commit_row(ledger, sc.inv.profile_id, ec_id) is None
+    su_a_row = ledger.get_item(
+        Key={"pk": uc_id, "sk": f"SIGNUP#{ec_id}#{slot_c}#{sc.inv.profile_id}"}, ConsistentRead=True
+    )["Item"]
+    assert su_a_row["status"] == "CANCELLED" and int(su_a_row["actualMinutes"]) == 0
+
+    repeat_cancel = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{ec_seg}/cancel",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, ec_id), "reason": "Again"},
+    )
+    assert repeat_cancel.status == 409, repeat_cancel.raw
+
+    # Immediate cap applies even with weOweEnabled=True; edit and void require non-blank reason.
+    ev_cap = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Phase 9 Immediate Cap",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+        we_owe_enabled=True,
+    )
+    cap_event_id = str(ev_cap["showAndSellId"])
+    cap_event_seg = _seg(cap_event_id)
+    alloc = ctx.request(
+        "PUT",
+        f"/api/v1/show-and-sells/{cap_event_seg}/allocations",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, cap_event_id),
+            "allocations": [{"productId": sc.inv.product_id, "allocatedQty": 2}],
+        },
+    )
+    assert alloc.status == 200, alloc.raw
+
+    over_imm = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{cap_event_seg}/sales",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, cap_event_id),
+            "saleAt": _iso_offset(-1),
+            "paymentMethod": "Cash",
+            "buyerName": "Cap Buyer",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 3, "weOweQty": 1}],
+        },
+    )
+    assert over_imm.status == 409, over_imm.raw
+    assert over_imm.body["error"]["details"]["subcode"] == "EXCEEDS_REMAINING_ALLOCATION", over_imm.raw
+
+    sale_ok = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{cap_event_seg}/sales",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, cap_event_id),
+            "saleAt": _iso_offset(-1),
+            "paymentMethod": "Cash",
+            "buyerName": "Cap Buyer",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
+        },
+    )
+    assert sale_ok.status == 201, sale_ok.raw
+    sale_id = str(sale_ok.body["sale"]["saleId"])
+    line_id = str(sale_ok.body["sale"]["lineItems"][0]["lineItemId"])
+    s_seg = _seg(sale_id)
+
+    edit_base = {
+        "expectedVersion": ctx._event_version(uc_id, cap_event_id),
+        "saleAt": _iso_offset(-1),
+        "paymentMethod": "Cash",
+        "buyerName": "Cap Buyer Edited",
+        "items": [{"lineItemId": line_id, "productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
+    }
+    missing_reason = ctx.request(
+        "PUT", f"/api/v1/show-and-sells/{cap_event_seg}/sales/{s_seg}", token=owner_token, body=edit_base
+    )
+    assert missing_reason.status == 400, missing_reason.raw
+    blank_reason = ctx.request(
+        "PUT",
+        f"/api/v1/show-and-sells/{cap_event_seg}/sales/{s_seg}",
+        token=owner_token,
+        body={**edit_base, "reason": "  "},
+    )
+    assert blank_reason.status == 400, blank_reason.raw
+    edited = ctx.request(
+        "PUT",
+        f"/api/v1/show-and-sells/{cap_event_seg}/sales/{s_seg}",
+        token=owner_token,
+        body={**edit_base, "reason": "Correct buyer name"},
+    )
+    assert edited.status == 200 and int(edited.body["sale"]["revision"]) == 2, edited.raw
+    assert edited.body["sale"]["priorRevisions"][-1]["reason"] == "Correct buyer name"
+
+    void_blank = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{cap_event_seg}/sales/{s_seg}/void",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, cap_event_id), "reason": " "},
+    )
+    assert void_blank.status == 400, void_blank.raw
+
+    # Event with active sales and open We Owe refuses both reschedule and cancel with 409.
+    reschedule_sales = ctx.request(
+        "PATCH",
+        f"/api/v1/show-and-sells/{cap_event_seg}",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, cap_event_id),
+            "startAt": _iso_offset(-3),
+            "endAt": _iso_offset(3),
+        },
+    )
+    assert reschedule_sales.status == 409, reschedule_sales.raw
+    cancel_sales = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{cap_event_seg}/cancel",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, cap_event_id)},
+    )
+    assert cancel_sales.status == 409, cancel_sales.raw
+
+    void_ok = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{cap_event_seg}/sales/{s_seg}/void",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, cap_event_id), "reason": "Customer cancelled"},
+    )
+    assert void_ok.status == 200 and void_ok.body["sale"]["voidReason"] == "Customer cancelled", void_ok.raw
+
+
+def test_phase9_later_event_auto_reduce_and_variance_reasons(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    owner_token = sc.inv.owner.id_token
+    uc_id = sc.inv.uc_id
+    pid = sc.inv.product_id
+    ledger = ctx.ledger_table()
+    ctx.receive_stock(sc.inv.owner, uc_id, pid, 4)
+
+    ev_prev = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Earlier Sibling",
+        start_at=_iso_offset(-10),
+        end_at=_iso_offset(-8),
+        product_ids=[pid],
+    )
+    ev_fin = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Finalize Source",
+        start_at=_iso_offset(-6),
+        end_at=_iso_offset(-4),
+        product_ids=[pid],
+    )
+    ev_next = ctx.create_event(
+        sc.inv.owner,
+        uc_id,
+        location_name="Later Sibling",
+        start_at=_iso_offset(2),
+        end_at=_iso_offset(4),
+        product_ids=[pid],
+    )
+    f_seg = _seg(str(ev_fin["showAndSellId"]))
+    # Allocate each with its own current version explicitly.
+    for eid in (str(ev_prev["showAndSellId"]), str(ev_fin["showAndSellId"]), str(ev_next["showAndSellId"])):
+        alloc = ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{_seg(eid)}/allocations",
+            token=owner_token,
+            body={
+                "expectedVersion": ctx._event_version(uc_id, eid),
+                "allocations": [{"productId": pid, "allocatedQty": 3}],
+            },
+        )
+        assert alloc.status == 200, alloc.raw
+
+    fin_eid = str(ev_fin["showAndSellId"])
+    slot_fin = str(ev_fin["slots"][0]["slotId"])
+    su = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/slots/{_seg(slot_fin)}/signups",
+        token=owner_token,
+        body={"profileId": sc.inv.profile_id},
+    )
+    assert su.status == 201, su.raw
+    work = ctx.request(
+        "PUT",
+        f"/api/v1/show-and-sells/{f_seg}/slots/{_seg(slot_fin)}/signups/{_seg(sc.inv.profile_id)}/work",
+        token=owner_token,
+        body={"actualMinutes": 60, "expectedVersion": 1},
+    )
+    assert work.status == 200, work.raw
+    sale = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/sales",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, fin_eid),
+            "saleAt": _iso_offset(-5),
+            "paymentMethod": "Cash",
+            "items": [{"productId": pid, "immediateQty": 2, "weOweQty": 0}],
+        },
+    )
+    assert sale.status == 201, sale.raw
+
+    # Expected return is 1 (allocated 3 - sold 2); returning 0 requires varianceReason.
+    no_reason_fin = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/finalize",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, fin_eid),
+            "returnLines": [{"productId": pid, "actualReturnQty": 0}],
+            "actualCashCents": 4000,
+        },
+    )
+    assert no_reason_fin.status == 400, no_reason_fin.raw
+    assert no_reason_fin.body["errorCode"] == "INVALID_INPUT", no_reason_fin.raw
+
+    fin = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/finalize",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, fin_eid),
+            "returnLines": [{"productId": pid, "actualReturnQty": 0, "varianceReason": "Crushed cartons"}],
+            "actualCashCents": 4000,
+        },
+    )
+    assert fin.status == 200, fin.raw
+    ret_line = next(r for r in fin.body["finalization"]["returnLines"] if r["productId"] == pid)
+    assert int(ret_line["varianceQty"]) == -1 and ret_line["varianceReason"] == "Crushed cartons", ret_line
+
+    movs = _query_all(ledger, KeyConditionExpression=Key("pk").eq(uc_id) & Key("sk").begins_with("MOV#"))
+    variance_movs = [m for m in movs if m.get("movementType") == "EVENT_RETURN_VARIANCE"]
+    assert variance_movs and variance_movs[0]["reason"] == "Crushed cartons", variance_movs
+
+    # Only later-starting events auto-reduce: ev_next reduces to sellable 1 (4 - 2 sold - 1 variance loss).
+    next_alloc = ledger.get_item(
+        Key={"pk": uc_id, "sk": f"ALLOC#{pid}#{ev_next['showAndSellId']}"}, ConsistentRead=True
+    )["Item"]
+    assert int(next_alloc["allocatedQty"]) == 3 and int(next_alloc["remainingQty"]) == 1, next_alloc
+    assert int(next_alloc["releasedQty"]) == 2, next_alloc
+    prev_alloc = ledger.get_item(
+        Key={"pk": uc_id, "sk": f"ALLOC#{pid}#{ev_prev['showAndSellId']}"}, ConsistentRead=True
+    )["Item"]
+    assert int(prev_alloc["remainingQty"]) == 3 and int(prev_alloc.get("releasedQty", 0)) == 0, prev_alloc
+
+    # FINALIZED event cannot be rescheduled.
+    reschedule_final = ctx.request(
+        "PATCH",
+        f"/api/v1/show-and-sells/{f_seg}",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, fin_eid),
+            "startAt": _iso_offset(-6),
+            "endAt": _iso_offset(-3),
+        },
+    )
+    assert reschedule_final.status == 409, reschedule_final.raw
+    assert reschedule_final.body["errorCode"] == "CONFLICT", reschedule_final.raw

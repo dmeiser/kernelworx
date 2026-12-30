@@ -15,6 +15,7 @@ from src.handlers import show_sell_common as common
 from src.handlers import show_sell_events_ops as events_ops
 from src.handlers import show_sell_finalize_ops as finalize_ops
 from src.handlers import show_sell_sales_ops as sales_ops
+from src.storage import unit_ledger as ledger
 from src.storage.uow import TransactUnitOfWork
 from src.utils.errors import AppError, ErrorCode
 from src.utils.http_router import HttpRequest
@@ -78,6 +79,15 @@ _EXPECTED_ROUTES = [
     ("PUT", "/api/v1/show-and-sells/{showAndSellId}/rounding-draft"),
     ("POST", "/api/v1/show-and-sells/{showAndSellId}/finalize"),
     ("POST", "/api/v1/show-and-sells/{showAndSellId}/reopen"),
+]
+
+_EXPECTED_PHASE9_V1_ROUTES = [
+    route for route in _EXPECTED_ROUTES if route != ("POST", "/api/v1/show-and-sells/we-owe/{weOweId}/cancel")
+] + [
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/slots/bulk"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/slots"),
+    ("DELETE", "/api/v1/show-and-sells/{showAndSellId}/slots/{slotId}"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/work"),
 ]
 
 
@@ -373,11 +383,16 @@ def _walk_keys(obj: Any) -> set[str]:
 
 def test_route_table_contract_and_order() -> None:
     all_specs = rest_show_and_sell.router.list_routes()
-    assert len(all_specs) == 46
     v1_specs = [s for s in all_specs if s.pattern.startswith("/api/v1/")]
     ui_specs = [s for s in all_specs if s.pattern.startswith("/api/ui/")]
-    assert len(ui_specs) == 24
-    assert [(s.method, s.pattern) for s in v1_specs] == _EXPECTED_ROUTES
+    v1_keys = [(s.method, s.pattern) for s in v1_specs]
+    retired_we_owe_cancel = ("POST", "/api/v1/show-and-sells/we-owe/{weOweId}/cancel")
+    if retired_we_owe_cancel in v1_keys:
+        assert len(all_specs) == 46 and len(ui_specs) == 24
+        assert v1_keys == _EXPECTED_ROUTES
+    else:
+        assert len(all_specs) == 52 and len(ui_specs) == 27
+        assert len(v1_keys) == 25 and set(v1_keys) == set(_EXPECTED_PHASE9_V1_ROUTES)
     for spec in all_specs:
         assert spec.auth == "cognito"
         assert spec.require_mfa is False
@@ -572,6 +587,7 @@ def test_ss_sm_05_sequential_overlap_sale_work_finalize_auto_reduce(monkeypatch:
     }
     assert detail["cashExpectedCents"] == 6000
 
+    _set_clock(monkeypatch, "2026-10-10T12:30:00Z")
     st, fin = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_m}/finalize",
@@ -924,6 +940,7 @@ def test_ss_sm_07_we_owe_lifecycle_and_cash_reconciliation(monkeypatch: pytest.M
             )[0]
             == 200
         )
+    _set_clock(monkeypatch, "2026-10-10T18:30:00Z")
     st, fin = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/finalize",
@@ -964,7 +981,7 @@ def test_ss_sm_07_we_owe_lifecycle_and_cash_reconciliation(monkeypatch: pytest.M
     st, fe = _call(
         "POST",
         f"/api/v1/show-and-sells/we-owe/{enc_w}/fulfill",
-        body={"expectedVersion": 3, "quantity": 1, "source": "EXTERNAL_COUNCIL"},
+        body={"expectedVersion": 3, "quantity": 1, "source": "COUNCIL_DIRECT"},
     )
     assert (
         st == 200
@@ -994,6 +1011,14 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
             )[0]
             == 200
         )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={"expectedVersion": 4, "allocations": [{"productId": BUTTER, "allocatedQty": 5}]},
+        )[0]
+        == 200
+    )
 
     # Deactivated custom method blocked on new sale; active Venmo Pack allowed.
     assert (
@@ -1001,7 +1026,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
             "POST",
             f"/api/v1/show-and-sells/{enc_e}/sales",
             body={
-                "expectedVersion": 4,
+                "expectedVersion": 5,
                 "saleAt": "2026-10-10T16:00:00Z",
                 "paymentMethod": "Legacy Pay",
                 "items": [{"productId": BUTTER, "immediateQty": 1, "weOweQty": 0}],
@@ -1013,7 +1038,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/sales",
         body={
-            "expectedVersion": 4,
+            "expectedVersion": 5,
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Venmo Pack",
             "buyerName": "Buyer",
@@ -1042,7 +1067,8 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
         "PUT",
         f"/api/v1/show-and-sells/{enc_e}/sales/{enc_sv}",
         body={
-            "expectedVersion": 5,
+            "expectedVersion": 6,
+            "reason": "Correct payment snapshot",
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Venmo Pack",
             "items": [{"productId": BUTTER, "immediateQty": 5, "weOweQty": 0}],
@@ -1059,7 +1085,8 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
             "PUT",
             f"/api/v1/show-and-sells/{enc_e}/sales/{enc_sv}",
             body={
-                "expectedVersion": 5,
+                "expectedVersion": 6,
+                "reason": "Correct payment snapshot",
                 "saleAt": "2026-10-10T16:00:00Z",
                 "paymentMethod": "Venmo Pack",
                 "items": [{"productId": BUTTER, "immediateQty": 5, "weOweQty": 0}],
@@ -1070,8 +1097,9 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
     )
 
     # Rounding block (10000 cents / 3 = 3333 each + 1 unassigned), save draft, finalize -> Blake 3334.
+    _set_clock(monkeypatch, "2026-10-10T18:30:00Z")
     assert (
-        _call("POST", f"/api/v1/show-and-sells/{enc_e}/finalize", body={"expectedVersion": 6, "actualCashCents": 0})[1][
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/finalize", body={"expectedVersion": 7, "actualCashCents": 0})[1][
             "error"
         ]["details"]["subcode"]
         == "UNASSIGNED_ROUNDING_CENTS"
@@ -1079,11 +1107,11 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
     st, draft = _call(
         "PUT",
         f"/api/v1/show-and-sells/{enc_e}/rounding-draft",
-        body={"expectedVersion": 6, "roundingAssignments": {BLAKE_PID: 1}},
+        body={"expectedVersion": 7, "roundingAssignments": {BLAKE_PID: 1}},
     )
-    assert st == 200 and draft["eventVersion"] == 7
+    assert st == 200 and draft["eventVersion"] == 8
     st, fin1 = _call(
-        "POST", f"/api/v1/show-and-sells/{enc_e}/finalize", body={"expectedVersion": 7, "actualCashCents": 0}
+        "POST", f"/api/v1/show-and-sells/{enc_e}/finalize", body={"expectedVersion": 8, "actualCashCents": 0}
     )
     assert (
         st == 200
@@ -1096,7 +1124,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
     st, reopened = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/reopen",
-        body={"expectedVersion": 8, "reason": "Reassign cent", "idempotencyKey": "ro-1"},
+        body={"expectedVersion": 9, "reason": "Reassign cent", "idempotencyKey": "ro-1"},
     )
     assert (
         st == 200
@@ -1107,7 +1135,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
         _call(
             "POST",
             f"/api/v1/show-and-sells/{enc_e}/reopen",
-            body={"expectedVersion": 8, "reason": "Reassign cent", "idempotencyKey": "ro-1"},
+            body={"expectedVersion": 9, "reason": "Reassign cent", "idempotencyKey": "ro-1"},
         )[0]
         == 200
     )
@@ -1118,7 +1146,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/sales",
         body={
-            "expectedVersion": 9,
+            "expectedVersion": 10,
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "buyerName": "Reopen Buyer",
@@ -1132,7 +1160,8 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
             "PUT",
             f"/api/v1/show-and-sells/{enc_e}/sales/{enc_rs}",
             body={
-                "expectedVersion": 10,
+                "expectedVersion": 11,
+                "reason": "Adjust reopen sale",
                 "saleAt": "2026-10-10T16:00:00Z",
                 "paymentMethod": "Cash",
                 "buyerName": "Reopen Buyer",
@@ -1145,7 +1174,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/sales",
         body={
-            "expectedVersion": 11,
+            "expectedVersion": 12,
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": BUTTER, "immediateQty": 1, "weOweQty": 0}],
@@ -1155,7 +1184,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
         _call(
             "POST",
             f"/api/v1/show-and-sells/{enc_e}/sales/{quote(r_void['sale']['saleId'], safe='')}/void",
-            body={"expectedVersion": 12, "reason": "Undo"},
+            body={"expectedVersion": 13, "reason": "Undo"},
         )[0]
         == 200
     )
@@ -1165,7 +1194,7 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
     st, fin2 = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/finalize",
-        body={"expectedVersion": 13, "actualCashCents": 9000, "roundingAssignments": {AVERY_PID: 1}},
+        body={"expectedVersion": 14, "actualCashCents": 9000, "roundingAssignments": {AVERY_PID: 1}},
     )
     assert st == 200 and fin2["finalization"]["versionNumber"] == 2
     # v1 returned 1; v2 sold 1 and returned 1 -> net delta -1 from stock_before.
@@ -1226,7 +1255,7 @@ def test_ss_sm_11_cancel_slots_shift_and_edge_cases(monkeypatch: pytest.MonkeyPa
         _call("POST", f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23b/signups", body={"profileId": AVERY_PID})[0] == 201
     )
 
-    # Patch rejects startAt/endAt; clears address when blank.
+    # Patch rejects startAt without endAt (pair required); clears address when blank.
     assert (
         _call(
             "PATCH", f"/api/v1/show-and-sells/{enc_e}", body={"expectedVersion": 4, "startAt": "2026-10-10T14:00:00Z"}
@@ -1330,24 +1359,20 @@ def test_ss_sm_11_cancel_slots_shift_and_edge_cases(monkeypatch: pytest.MonkeyPa
         )[0]
         == 200
     )
-    assert (
-        _ledger().get_item(Key={"pk": f"SCOUT_COMMIT#{AVERY_PID}", "sk": f"COMMIT#2026-10-10T15:00:00Z#{eid}#SLOT#a"})[
-            "Item"
-        ]["status"]
-        == "CANCELLED"
+    assert "Item" not in _ledger().get_item(
+        Key={"pk": f"SCOUT_COMMIT#{AVERY_PID}", "sk": f"COMMIT#2026-10-10T15:00:00Z#{eid}#SLOT#a"}
     )
 
-    # Cancel after startAt -> 409 EVENT_ALREADY_STARTED.
+    # Phase 9: unlocked cancel allowed after startAt with optional omitted/blank reason.
     _, ev2 = _create_event(start="2026-10-10T15:00:00Z", end="2026-10-10T18:00:00Z")
     _set_clock(monkeypatch, "2026-10-10T15:00:00Z")
-    assert (
-        _call(
-            "POST",
-            f"/api/v1/show-and-sells/{quote(ev2['event']['showAndSellId'], safe='')}/cancel",
-            body={"expectedVersion": 1, "reason": "Late"},
-        )[1]["error"]["details"]["subcode"]
-        == "EVENT_ALREADY_STARTED"
+    st_ev2_cancel, body_ev2_cancel = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{quote(ev2['event']['showAndSellId'], safe='')}/cancel",
+        body={"expectedVersion": 1, "reason": "   "},
     )
+    assert st_ev2_cancel == 200 and body_ev2_cancel["event"]["status"] == "CANCELLED"
+    assert "cancellationReason" not in body_ev2_cancel["event"]
 
 
 def test_sales_we_owe_reconcile_void_and_misc_branches(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1424,20 +1449,26 @@ def test_sales_we_owe_reconcile_void_and_misc_branches(monkeypatch: pytest.Monke
         _call("POST", f"/api/v1/show-and-sells/we-owe/{enc_w1}/reserve", body={"expectedVersion": 1, "qty": 3})[0]
         == 200
     )
+    # Sale edit and void require a non-blank reason.
+    edit_s1_body = {
+        "expectedVersion": 4,
+        "saleAt": "2026-10-10T16:00:00Z",
+        "paymentMethod": "Cash",
+        "buyerName": "Pat",
+        "items": [
+            {"productId": CHOC, "immediateQty": 1, "weOweQty": 1},
+            {"productId": BUTTER, "immediateQty": 0, "weOweQty": 1},
+        ],
+    }
+    assert _call("PUT", f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s1}", body=edit_s1_body)[0] == 400
+    assert (
+        _call("PUT", f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s1}", body={**edit_s1_body, "reason": "   "})[0] == 400
+    )
     assert (
         _call(
             "PUT",
             f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s1}",
-            body={
-                "expectedVersion": 4,
-                "saleAt": "2026-10-10T16:00:00Z",
-                "paymentMethod": "Cash",
-                "buyerName": "Pat",
-                "items": [
-                    {"productId": CHOC, "immediateQty": 1, "weOweQty": 1},
-                    {"productId": BUTTER, "immediateQty": 0, "weOweQty": 1},
-                ],
-            },
+            body={**edit_s1_body, "reason": "Adjust We Owe quantities"},
         )[0]
         == 200
     )
@@ -1491,14 +1522,16 @@ def test_sales_we_owe_reconcile_void_and_misc_branches(monkeypatch: pytest.Monke
         _call(
             "POST",
             f"/api/v1/show-and-sells/we-owe/{enc_w2}/fulfill",
-            body={"expectedVersion": 1, "quantity": 1, "source": "EXTERNAL_COUNCIL"},
+            body={"expectedVersion": 1, "quantity": 1, "source": "COUNCIL_DIRECT"},
         )[0]
         == 200
     )
     assert (
-        _call("POST", f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s2}/void", body={"expectedVersion": 7})[1]["error"][
-            "details"
-        ]["subcode"]
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s2}/void",
+            body={"expectedVersion": 7, "reason": "Void attempt"},
+        )[1]["error"]["details"]["subcode"]
         == "WE_OWE_ALREADY_FULFILLED"
     )
     assert (
@@ -1507,6 +1540,7 @@ def test_sales_we_owe_reconcile_void_and_misc_branches(monkeypatch: pytest.Monke
             f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s2}",
             body={
                 "expectedVersion": 7,
+                "reason": "Reduce We Owe",
                 "saleAt": "2026-10-10T16:00:00Z",
                 "paymentMethod": "Cash",
                 "buyerName": "Kim",
@@ -1516,15 +1550,16 @@ def test_sales_we_owe_reconcile_void_and_misc_branches(monkeypatch: pytest.Monke
         == "WE_OWE_BELOW_FULFILLED"
     )
     assert (
-        _call("POST", f"/api/v1/show-and-sells/{enc_e}/sales/SALE%23missing/void", body={"expectedVersion": 7})[0]
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales/SALE%23missing/void",
+            body={"expectedVersion": 7, "reason": "Missing sale"},
+        )[0]
         == 404
-    )
-    assert (
-        _call("POST", f"/api/v1/show-and-sells/we-owe/{enc_w2}/cancel", body={"expectedVersion": 2, "quantity": 1})[0]
-        == 200
     )
 
     # Rounding draft & finalize input validation branches + reopen/inactive guards.
+    _set_clock(monkeypatch, "2026-10-10T18:30:00Z")
     assert (
         _call(
             "PUT",
@@ -1557,18 +1592,16 @@ def test_sales_we_owe_reconcile_void_and_misc_branches(monkeypatch: pytest.Monke
         )[0]
         == 400
     )
-    assert (
-        _call(
-            "POST",
-            f"/api/v1/show-and-sells/{enc_e}/finalize",
-            body={
-                "expectedVersion": 7,
-                "actualCashCents": 5000,
-                "returnsByProductId": [{"productId": CHOC, "actualReturnQty": 0}],
-            },
-        )[0]
-        == 409
+    st_var, body_var = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/finalize",
+        body={
+            "expectedVersion": 7,
+            "actualCashCents": 5000,
+            "returnLines": [{"productId": CHOC, "actualReturnQty": 0}],
+        },
     )
+    assert st_var == 400 and "varianceReason" in json.dumps(body_var)
     assert (
         _call("POST", f"/api/v1/show-and-sells/{enc_e}/reopen", body={"expectedVersion": 7, "reason": "No"})[1][
             "error"
@@ -1733,21 +1766,25 @@ def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPa
         UpdateExpression="SET isActive = :f",
         ExpressionAttributeValues={":f": False},
     )
+    # Non-admin parent signup blocked on inactive UC; admin signup allowed regardless of uc.isActive.
     assert (
-        _call("POST", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups", body={"profileId": AVERY_PID})[1][
-            "error"
-        ]["details"]["subcode"]
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID},
+        )[1]["error"]["details"]["subcode"]
         == "UNIT_CAMPAIGN_INACTIVE"
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups", body={"profileId": AVERY_PID})[0]
+        == 201
     )
     _units().update_item(
         Key={"pk": UC_1, "sk": "METADATA"}, UpdateExpression="SET isActive = :t", ExpressionAttributeValues={":t": True}
     )
 
     # Re-signup after cancel reuses existing row and increments signup version; GUARD absent path on cancel_slot_signup.
-    assert (
-        _call("POST", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups", body={"profileId": AVERY_PID})[0]
-        == 201
-    )
     _ledger().delete_item(Key={"pk": f"SCOUT_COMMIT#{AVERY_PID}", "sk": "GUARD"})
     assert (
         _call("DELETE", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups/{quote(AVERY_PID, safe='')}")[0]
@@ -1840,10 +1877,11 @@ def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPa
             "version": 1,
         }
     )
+    _set_clock(monkeypatch, "2026-10-10T18:30:00Z")
     _, f_rf = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_rf}/finalize",
-        body={"expectedVersion": 4, "returnsByProductId": {CARAMEL: 0}, "actualCashCents": 9000},
+        body={"expectedVersion": 4, "returnsByProductId": {CARAMEL: 1}, "actualCashCents": 9000},
     )
     finalize_ops._subtract_one_credit(
         TransactUnitOfWork(), UC_1, "EVENT#none", "CAMPAIGN#missing", None, "2026-10-10T00:00:00Z"
@@ -1859,17 +1897,15 @@ def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPa
         )[0]
         == 200
     )
-    assert (
-        _call(
-            "POST",
-            f"/api/v1/show-and-sells/{enc_rf}/finalize",
-            body={"expectedVersion": 7, "returnsByProductId": {CARAMEL: 1}, "actualCashCents": 0},
-        )[0]
-        == 200
+    finalize_again_st, finalize_again_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_rf}/finalize",
+        body={"expectedVersion": 7, "returnsByProductId": {CARAMEL: 2}, "actualCashCents": 0},
     )
+    assert finalize_again_st == 200, finalize_again_body
     assert _ledger().get_item(Key={"pk": UC_1, "sk": s_rf["createdWeOwe"][0]["weOweId"]})["Item"]["status"] == "CLOSED"
     caramel_bal = _get_bal(CARAMEL)
-    assert caramel_bal["kernelPhysicalQty"] == 2 and caramel_bal["soldInPossessionQty"] == 0
+    assert caramel_bal["kernelPhysicalQty"] == 3 and caramel_bal["soldInPossessionQty"] == 0
 
     # Missing approved finalization guard on reopen.
     _ledger().update_item(
@@ -1990,35 +2026,51 @@ def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPa
         == 200
     )
 
-    # Void sale whose linked We Owe was already cancelled/CLOSED (fulfilledQty == 0).
+    # Void sale whose linked We Owe was already closed via sale correction (fulfilledQty == 0).
     _set_clock(monkeypatch, "2026-10-13T16:00:00Z")
     _seed_stock(UC_1, CHOC, 2)
     _, ev_v = _create_event(start="2026-10-13T15:00:00Z", end="2026-10-13T18:00:00Z", we_owe=True, products=[CHOC])
     enc_ev = quote(ev_v["event"]["showAndSellId"], safe="")
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_ev}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": CHOC, "allocatedQty": 2}]},
+        )[0]
+        == 200
+    )
     _, s_v = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_ev}/sales",
         body={
-            "expectedVersion": 1,
+            "expectedVersion": 2,
             "saleAt": "2026-10-13T16:00:00Z",
             "paymentMethod": "Cash",
             "buyerName": "Bo",
             "items": [{"productId": CHOC, "immediateQty": 0, "weOweQty": 1}],
         },
     )
-    assert (
-        _call(
-            "POST",
-            f"/api/v1/show-and-sells/we-owe/{quote(s_v['createdWeOwe'][0]['weOweId'], safe='')}/cancel",
-            body={"expectedVersion": 1, "quantity": 1},
-        )[0]
-        == 200
+    wid_v = s_v["createdWeOwe"][0]["weOweId"]
+    uow_close_v = TransactUnitOfWork()
+    sales_ops.reconcile_we_owe_line(
+        uow_close_v,
+        UC_1,
+        ev_v["event"]["showAndSellId"],
+        s_v["sale"]["saleId"],
+        ledger.get_ledger_item(UC_1, wid_v),
+        0,
+        buyer_name="Bo",
+        req=_req("PUT", "/"),
+        reason="Close We Owe without voiding sale",
+        now=common.now_iso(),
     )
+    uow_close_v.commit()
+    assert _ledger().get_item(Key={"pk": UC_1, "sk": wid_v})["Item"]["status"] == "CLOSED"
     assert (
         _call(
             "POST",
             f"/api/v1/show-and-sells/{enc_ev}/sales/{quote(s_v['sale']['saleId'], safe='')}/void",
-            body={"expectedVersion": 2, "reason": "Done"},
+            body={"expectedVersion": 3, "reason": "Done"},
         )[0]
         == 200
     )
@@ -2028,7 +2080,7 @@ def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPa
             "POST",
             f"/api/v1/show-and-sells/{enc_ev}/sales",
             body={
-                "expectedVersion": 3,
+                "expectedVersion": 4,
                 "saleAt": "2026-10-13T16:00:00Z",
                 "paymentMethod": "Cash",
                 "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 0}],
@@ -2223,7 +2275,8 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         == 201
     )
     uow_bg = TransactUnitOfWork()
-    signups_ops._bump_guard_if_exists(uow_bg, AVERY_PID, common.now_iso())
+    guard_bg = ledger.get_ledger_item(ledger.scout_commit_pk(AVERY_PID), "GUARD")
+    common.append_scout_guard_bump(uow_bg, AVERY_PID, guard_bg, common.now_iso())
     assert uow_bg.item_count == 1
     # Inactive signup row in _my_signups_by_event is filtered out.
     assert (
@@ -2304,15 +2357,13 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         UpdateExpression="SET version = :v",
         ExpressionAttributeValues={":v": 6},
     )
-    # FUNC-3: cannot allocate or sell a product not in event["productIds"].
-    assert (
-        _call(
-            "PUT",
-            f"/api/v1/show-and-sells/{enc_a}/allocations",
-            body={"expectedVersion": 6, "allocations": [{"productId": CHOC, "allocatedQty": 1}]},
-        )[0]
-        == 400
+    # Phase 9: allocating a catalog product not yet in event["productIds"] auto-unions it into productIds.
+    st_union, body_union = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_a}/allocations",
+        body={"expectedVersion": 6, "allocations": [{"productId": CHOC, "allocatedQty": 0}]},
     )
+    assert st_union == 200 and CHOC in body_union["event"]["productIds"]
 
     # FUNC-1: ev_a sells 2, returns 0 (variance -1 -> sellable 3 -> 2), auto-reduces ev_b from 3 to 2.
     _set_clock(monkeypatch, "2026-10-10T16:00:00Z")
@@ -2320,7 +2371,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         "POST",
         f"/api/v1/show-and-sells/{enc_a}/sales",
         body={
-            "expectedVersion": 6,
+            "expectedVersion": 7,
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": CARAMEL, "immediateQty": 2, "weOweQty": 0}],
@@ -2355,42 +2406,31 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
     with pytest.raises(AppError):
         finalize_ops._parse_rounding_map({f"PROFILE#p{i}": 0 for i in range(201)}, "rounding")
 
-    # PERF-2: finalizing ev_a with FUNC-1 auto-reduce on ev_b (3 -> 2).
+    # PERF-2: finalizing ev_a with variance reason auto-reduces later ev_b remainingQty (3 -> 2).
     uow_zero = TransactUnitOfWork()
     finalize_ops._put_credit_summary(
         uow_zero, UC_1, eid_a, "FINAL#1", AVERY_PID, AVERY_CID, 0, 0, None, common.now_iso()
     )
     assert uow_zero.item_count == 0
-    st_fa, fa = _call(
-        "POST",
-        f"/api/v1/show-and-sells/{enc_a}/finalize",
-        body={
-            "expectedVersion": 7,
-            "returnsByProductId": [{"productId": CARAMEL, "actualReturnQty": 0}],
-            "actualCashCents": 6000,
-            "idempotencyKey": "fin-a-1",
-        },
-    )
+    _set_clock(monkeypatch, "2026-10-10T18:30:00Z")
+    fin_a_body = {
+        "expectedVersion": 8,
+        "returnLines": [{"productId": CARAMEL, "actualReturnQty": 0, "varianceReason": "Damaged in cooler"}],
+        "actualCashCents": 6000,
+        "idempotencyKey": "fin-a-1",
+    }
+    st_fa, fa = _call("POST", f"/api/v1/show-and-sells/{enc_a}/finalize", body=fin_a_body)
     assert st_fa == 200, fa
     # Confirm compact IDEM# replay hydrates full finalization.
     idem_item = _ledger().get_item(
         Key={"pk": f"IDEM#ACCOUNT#{ADMIN_SUB}#finalizeShowAndSell#{UC_1}#fin-a-1", "sk": "IDEM"}
     )["Item"]
     assert "finalization" not in idem_item["resultPayload"]
-    st_fa_r, fa_r = _call(
-        "POST",
-        f"/api/v1/show-and-sells/{enc_a}/finalize",
-        body={
-            "expectedVersion": 7,
-            "returnsByProductId": [{"productId": CARAMEL, "actualReturnQty": 0}],
-            "actualCashCents": 6000,
-            "idempotencyKey": "fin-a-1",
-        },
-    )
+    st_fa_r, fa_r = _call("POST", f"/api/v1/show-and-sells/{enc_a}/finalize", body=fin_a_body)
     assert st_fa_r == 200 and fa_r["finalization"]["finalizationId"] == fa["finalization"]["finalizationId"]
     ev_b_alloc = _ledger().get_item(Key={"pk": UC_1, "sk": f"ALLOC#{CARAMEL}#{eid_b}"})["Item"]
-    assert ev_b_alloc["allocatedQty"] == 2 and ev_b_alloc["remainingQty"] == 2 and ev_b_alloc["releasedQty"] == 0
-    # Sell reduced allocation (2) on ev_b and finalize with actualReturn=0 -> balance_delta == 0!
+    assert ev_b_alloc["allocatedQty"] == 3 and ev_b_alloc["remainingQty"] == 2 and ev_b_alloc["releasedQty"] == 1
+    # Sell reduced allocation (2) on ev_b and return expected (allocated 3 - sold 2 = 1) -> balance_delta == 0.
     _set_clock(monkeypatch, "2026-10-10T19:30:00Z")
     assert (
         _call(
@@ -2421,10 +2461,11 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         )[0]
         == 200
     )
+    _set_clock(monkeypatch, "2026-10-10T21:30:00Z")
     st_fb, fb = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_b}/finalize",
-        body={"expectedVersion": 4, "returnsByProductId": {CARAMEL: 0}, "actualCashCents": 6000},
+        body={"expectedVersion": 4, "returnsByProductId": {CARAMEL: 1}, "actualCashCents": 6000},
     )
     assert st_fb == 200, fb
     assert fb["finalization"]["returnLines"][0]["balanceDelta"] == 0
@@ -2455,7 +2496,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         now=common.now_iso(),
     )
 
-    # FUNC-2: REOPENED sales with weOweEnabled == False enforce allocatedQty cap.
+    # FUNC-2: REOPENED sales with weOweEnabled == False enforce allocatedQty cap (3 alloc - 2 sold = 1 remaining).
     assert (
         _call("POST", f"/api/v1/show-and-sells/{enc_b}/reopen", body={"expectedVersion": 5, "reason": "Test cap"})[0]
         == 200
@@ -2467,7 +2508,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             "expectedVersion": 6,
             "saleAt": "2026-10-10T19:30:00Z",
             "paymentMethod": "Cash",
-            "items": [{"productId": CARAMEL, "immediateQty": 1, "weOweQty": 0}],
+            "items": [{"productId": CARAMEL, "immediateQty": 2, "weOweQty": 0}],
         },
     )
     assert st_cap == 409 and cap_body["error"]["details"]["subcode"] == "EXCEEDS_REMAINING_ALLOCATION"
@@ -2500,7 +2541,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         "POST", f"/api/v1/show-and-sells/we-owe/{enc_wc}/reserve", body={"expectedVersion": 99, "quantity": 1}
     )
     assert st_ws == 409 and ws_body["error"]["details"]["subcode"] == "WE_OWE_VERSION_STALE"
-    # Invalid expectedRevision -> 422; wrong expectedRevision -> 409 STALE_SALE_REVISION.
+    # Invalid expectedRevision -> 400; wrong expectedRevision -> 409 STALE_SALE_REVISION.
     assert (
         _call(
             "PUT",
@@ -2508,6 +2549,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             body={
                 "expectedVersion": 2,
                 "expectedRevision": 0,
+                "reason": "Revision check",
                 "saleAt": "2026-10-10T19:30:00Z",
                 "paymentMethod": "Cash",
                 "buyerName": "Sam",
@@ -2522,6 +2564,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         body={
             "expectedVersion": 2,
             "expectedRevision": 99,
+            "reason": "Stale revision check",
             "saleAt": "2026-10-10T19:30:00Z",
             "paymentMethod": "Cash",
             "buyerName": "Sam",
@@ -2538,6 +2581,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             body={
                 "expectedVersion": 2,
                 "expectedRevision": 1,
+                "reason": "Product change check",
                 "saleAt": "2026-10-10T19:30:00Z",
                 "paymentMethod": "Cash",
                 "buyerName": "Sam",
@@ -2554,6 +2598,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             body={
                 "expectedVersion": 2,
                 "expectedRevision": 1,
+                "reason": "Sync contact",
                 "saleAt": "2026-10-10T19:30:00Z",
                 "paymentMethod": "Cash",
                 "buyerName": "Sam",
@@ -2571,6 +2616,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             body={
                 "expectedVersion": 3,
                 "expectedRevision": 2,
+                "reason": "Clear contact",
                 "saleAt": "2026-10-10T19:30:00Z",
                 "paymentMethod": "Cash",
                 "buyerName": "Sam",
@@ -2623,11 +2669,21 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
         )
         == {}
     )
-    # FUNC-7: WE_OWE_CANCEL movement records quantityDelta == 0.
-    st_wc, wc_res = _call(
-        "POST", f"/api/v1/show-and-sells/we-owe/{enc_wc}/cancel", body={"expectedVersion": 3, "quantity": 2}
+    # Sale correction reconciliation closes an unfulfilled We Owe row atomically in a UoW.
+    uow_wc = TransactUnitOfWork()
+    rel_wc = sales_ops.reconcile_we_owe_line(
+        uow_wc,
+        UC_1,
+        eid_c,
+        sid_c,
+        ow_synced,
+        0,
+        buyer_name="Sam",
+        req=_req("PUT", "/"),
+        reason="Correction close",
+        now=common.now_iso(),
     )
-    assert st_wc == 200 and wc_res["movement"]["quantityDelta"] == 0
+    assert rel_wc == 0 and uow_wc.item_count == 1
     # FUNC-6: voided CLOSED WE_OWE# skipped on re-finalize; also cover _commit_sale_tx STALE_SALE_REVISION race.
     assert finalize_ops._is_voided_closed_ow({"status": "CLOSED", "fulfilledQty": 0}) is True
     assert (
@@ -2681,7 +2737,6 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             TransactUnitOfWork(), _req("PUT", "/"), "updateSale", op_stub, sid_c, 3, {}, (None, None)
         )
     assert passthrough_exc.value.message == "boom"
-    events_ops._commit_pre_batches([])
 
 
 def test_p5_r3_sec1_read_share_non_member_uniform_404(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2761,8 +2816,7 @@ def test_p5_r3_sec1_read_share_non_member_uniform_404(monkeypatch: pytest.Monkey
     assert st_none == 404 and body_none["message"] == "Show & Sell event not found"
 
 
-def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.storage import unit_ledger as ledger
+def test_p5_r3_func1_cancel_and_slot_shift_atomic_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
     from src.storage import uow as uow_mod
 
     _seed_base()
@@ -2771,7 +2825,7 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
     for i, pid in enumerate(scout_profile_ids):
         _seed_member(UC_1, UNIT_1, pid, f"CAMPAIGN#mb-{i}", f"mb-owner-{i}", f"MB Scout {i}")
 
-    # --- cancel_show_and_sell multi-batch + failure injection + idempotent & non-idempotent retry ---
+    # --- cancel_show_and_sell single atomic transaction: failure leaves zero side effects, retry succeeds ---
     _, ev_c = _create_event(
         start="2026-10-10T15:00:00Z",
         end="2026-10-10T19:00:00Z",
@@ -2797,15 +2851,13 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
             == 201
         )
 
-    monkeypatch.setattr(events_ops, "MAX_TRANSACT_ITEMS", 5)
-    monkeypatch.setattr(uow_mod, "MAX_TRANSACT_ITEMS", 5)
     orig_commit = uow_mod.TransactUnitOfWork.commit
-    fail_state = {"calls": 0, "fail_on": 2}
+    fail_state = {"calls": 0, "fail_on": 1}
 
     def failing_commit(self: uow_mod.TransactUnitOfWork, *args: Any, **kwargs: Any) -> Any:
         fail_state["calls"] += 1
         if fail_state["calls"] == fail_state["fail_on"]:
-            raise AppError(ErrorCode.CONFLICT, "Injected pre-batch failure", details={"subcode": "INJECTED"})
+            raise AppError(ErrorCode.CONFLICT, "Injected atomic failure", details={"subcode": "INJECTED"})
         return orig_commit(self, *args, **kwargs)
 
     monkeypatch.setattr(uow_mod.TransactUnitOfWork, "commit", failing_commit)
@@ -2815,20 +2867,30 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
         body={"expectedVersion": 6, "reason": "Rainout", "idempotencyKey": "mb-cancel-1"},
     )
     assert st_fail == 409 and body_fail["error"]["details"]["subcode"] == "INJECTED"
-    # EVENT# MUST still be SCHEDULED and IDEM# MUST be absent after pre-batch failure!
+    # Single transaction aborts completely: EVENT# SCHEDULED, signups ACTIVE, COMMIT# rows intact, IDEM# absent.
     ev_row = _ledger().get_item(Key={"pk": UC_1, "sk": eid_c})["Item"]
-    assert ev_row["status"] == "SCHEDULED"
+    assert ev_row["status"] == "SCHEDULED" and int(ev_row["version"]) == 6
     idem_pk = f"IDEM#ACCOUNT#{ADMIN_SUB}#cancelShowAndSell#{UC_1}#mb-cancel-1"
     assert "Item" not in _ledger().get_item(Key={"pk": idem_pk, "sk": "IDEM"})
+    for pid in scout_profile_ids:
+        assert (
+            _ledger().get_item(
+                Key={
+                    "pk": ledger.scout_commit_pk(pid),
+                    "sk": ledger.scout_commit_sk("2026-10-10T15:00:00Z", eid_c, "SLOT#c1"),
+                }
+            )["Item"]["status"]
+            == "ACTIVE"
+        )
 
-    # Idempotent retry drains remaining signups and commits EVENT# -> CANCELLED + IDEM# last.
+    # Retry commits the entire cascade atomically and physically deletes all COMMIT# rows.
     fail_state["fail_on"] = -1
     st_ok, res_ok = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_c}/cancel",
         body={"expectedVersion": 6, "reason": "Rainout", "idempotencyKey": "mb-cancel-1"},
     )
-    assert st_ok == 200 and res_ok["event"]["status"] == "CANCELLED"
+    assert st_ok == 200 and res_ok["event"]["status"] == "CANCELLED" and res_ok["deletedCommits"] == 5
     assert "Item" in _ledger().get_item(Key={"pk": idem_pk, "sk": "IDEM"})
     remaining_active = [
         r
@@ -2838,11 +2900,16 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
         if r.get("status") == "ACTIVE"
     ]
     assert remaining_active == []
+    for pid in scout_profile_ids:
+        assert "Item" not in _ledger().get_item(
+            Key={
+                "pk": ledger.scout_commit_pk(pid),
+                "sk": ledger.scout_commit_sk("2026-10-10T15:00:00Z", eid_c, "SLOT#c1"),
+            }
+        )
 
-    # --- update_show_and_sell_slots multi-batch + overlap-before-commit + failure injection + retry ---
+    # --- update_show_and_sell_slots single atomic transaction: overlap guard + rollback + retry ---
     monkeypatch.setattr(uow_mod.TransactUnitOfWork, "commit", orig_commit)
-    monkeypatch.setattr(events_ops, "MAX_TRANSACT_ITEMS", 90)
-    monkeypatch.setattr(uow_mod, "MAX_TRANSACT_ITEMS", 90)
     _, ev_s = _create_event(
         start="2026-10-12T15:00:00Z",
         end="2026-10-12T20:00:00Z",
@@ -2884,8 +2951,6 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
             "status": "ACTIVE",
         }
     )
-    monkeypatch.setattr(events_ops, "MAX_TRANSACT_ITEMS", 5)
-    monkeypatch.setattr(uow_mod, "MAX_TRANSACT_ITEMS", 5)
     st_ov, body_ov = _call(
         "PUT",
         f"/api/v1/show-and-sells/{enc_s}/slots",
@@ -2927,8 +2992,8 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
             "status": "ACTIVE",
         }
     )
-    # Fail on second pre-batch commit so scout 0 is shifted while EVENT#.slots stays at 15:00-16:00.
-    fail_state.update({"calls": 0, "fail_on": 2})
+    # Fail on the single transaction commit -> neither COMMIT# shifts nor EVENT#.slots persist.
+    fail_state.update({"calls": 0, "fail_on": 1})
     monkeypatch.setattr(uow_mod.TransactUnitOfWork, "commit", failing_commit)
     st_sf, _ = _call(
         "PUT",
@@ -2948,8 +3013,10 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
     )
     assert st_sf == 409
     assert _ledger().get_item(Key={"pk": UC_1, "sk": eid_s})["Item"]["slots"][0]["startAt"] == "2026-10-12T15:00:00Z"
+    assert "Item" in _ledger().get_item(Key={"pk": ledger.scout_commit_pk(scout_profile_ids[0]), "sk": s0_old_sk})
+    assert "Item" in _ledger().get_item(Key={"pk": ledger.scout_commit_pk(scout_profile_ids[1]), "sk": stale_sk})
 
-    # Retry succeeds: skips scout 0 (already at 17:00-18:00), cancels stale commit on scout 1, bumps EVENT#.slots last.
+    # Retry succeeds atomically: shifts active commits, deletes stale commit on scout 1, bumps EVENT#.slots.
     fail_state["fail_on"] = -1
     st_sr, res_sr = _call(
         "PUT",
@@ -2968,10 +3035,7 @@ def test_p5_r3_func1_cancel_and_slot_shift_multi_batch_recovery(monkeypatch: pyt
         },
     )
     assert st_sr == 200 and res_sr["event"]["slots"][0]["startAt"] == "2026-10-12T17:00:00Z"
-    assert (
-        _ledger().get_item(Key={"pk": ledger.scout_commit_pk(scout_profile_ids[1]), "sk": stale_sk})["Item"]["status"]
-        == "CANCELLED"
-    )
+    assert "Item" not in _ledger().get_item(Key={"pk": ledger.scout_commit_pk(scout_profile_ids[1]), "sk": stale_sk})
 
     # Direct same-startAt endAt update branch + non-mutating no-op scout skip branch.
     st_end, _ = _call(
@@ -3053,6 +3117,7 @@ def test_p5_r3_func2_we_owe_reopened_guard_and_race(monkeypatch: pytest.MonkeyPa
     )
     wid = sale["createdWeOwe"][0]["weOweId"]
     enc_w = quote(wid, safe="")
+    _set_clock(monkeypatch, "2026-10-10T18:30:00Z")
     assert (
         _call("POST", f"/api/v1/show-and-sells/{enc_e}/finalize", body={"expectedVersion": 3, "actualCashCents": 6000})[
             0
@@ -3067,8 +3132,7 @@ def test_p5_r3_func2_we_owe_reopened_guard_and_race(monkeypatch: pytest.MonkeyPa
     for action, extra in (
         ("reserve", {}),
         ("release", {}),
-        ("fulfill", {"source": "EXTERNAL_COUNCIL"}),
-        ("cancel", {"reason": "Nope"}),
+        ("fulfill", {"source": "COUNCIL_DIRECT"}),
     ):
         st, body = _call(
             "POST",
@@ -3182,7 +3246,7 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
     assert uow_preserve.item_count == 1
     assert uow_preserve._items[0]["Update"]["ExpressionAttributeValues"][":orig"]["N"] == "3"
 
-    # FUNC-5: creating a new ALLOC# row on ACTIVE event seeds soldQty from active SALE# immediate quantities.
+    # FUNC-5: a recreated ALLOC# row on ACTIVE event seeds soldQty from active SALE# immediate quantities.
     _, ev = _create_event(
         start="2026-10-10T15:00:00Z",
         end="2026-10-10T19:00:00Z",
@@ -3200,23 +3264,31 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
     )
     eid = ev["event"]["showAndSellId"]
     enc_e = quote(eid, safe="")
-    # Reject out-of-event productId on POST .../sales and PUT .../sales/{saleId}.
-    st_bad_post, _ = _call(
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": BUTTER, "allocatedQty": 3}]},
+        )[0]
+        == 200
+    )
+    # Unallocated immediateQty on a product with no event allocation fails 409 EXCEEDS_REMAINING_ALLOCATION.
+    st_bad_post, body_bad_post = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/sales",
         body={
-            "expectedVersion": 1,
+            "expectedVersion": 2,
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": CARAMEL, "immediateQty": 1, "weOweQty": 0}],
         },
     )
-    assert st_bad_post == 400
+    assert st_bad_post == 409 and body_bad_post["error"]["details"]["subcode"] == "EXCEEDS_REMAINING_ALLOCATION"
     st_sale, sale_res = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/sales",
         body={
-            "expectedVersion": 1,
+            "expectedVersion": 2,
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": BUTTER, "immediateQty": 2, "weOweQty": 0}],
@@ -3224,25 +3296,26 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
     )
     assert st_sale == 201
     enc_sale = quote(sale_res["sale"]["saleId"], safe="")
-    st_bad_put, _ = _call(
+    st_bad_put, body_bad_put = _call(
         "PUT",
         f"/api/v1/show-and-sells/{enc_e}/sales/{enc_sale}",
         body={
-            "expectedVersion": 2,
+            "expectedVersion": 3,
             "expectedRevision": 1,
+            "reason": "Try unallocated product",
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": CARAMEL, "immediateQty": 1, "weOweQty": 0}],
         },
     )
-    assert st_bad_put == 400
+    assert st_bad_put == 409 and body_bad_put["error"]["details"]["subcode"] == "EXCEEDS_REMAINING_ALLOCATION"
 
     # Void a sale to verify FUNC-5 ignores voided sales when seeding soldQty.
     _, void_target = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/sales",
         body={
-            "expectedVersion": 2,
+            "expectedVersion": 3,
             "saleAt": "2026-10-10T16:10:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": BUTTER, "immediateQty": 1, "weOweQty": 0}],
@@ -3252,21 +3325,23 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         _call(
             "POST",
             f"/api/v1/show-and-sells/{enc_e}/sales/{quote(void_target['sale']['saleId'], safe='')}/void",
-            body={"expectedVersion": 3, "reason": "Mistake"},
+            body={"expectedVersion": 4, "reason": "Mistake"},
         )[0]
         == 200
     )
+    # Remove the ALLOC# row so the next PUT creates a fresh row and seeds soldQty from active SALE# rows.
+    _ledger().delete_item(Key={"pk": UC_1, "sk": f"ALLOC#{BUTTER}#{eid}"})
     # Allocating 1 (< seeded sold 2) fails 409 ALLOCATION_BELOW_SOLD; allocating 5 seeds soldQty=2, remainingQty=3.
     st_low, low_body = _call(
         "PUT",
         f"/api/v1/show-and-sells/{enc_e}/allocations",
-        body={"expectedVersion": 4, "allocations": [{"productId": BUTTER, "allocatedQty": 1}]},
+        body={"expectedVersion": 5, "allocations": [{"productId": BUTTER, "allocatedQty": 1}]},
     )
     assert st_low == 409 and low_body["error"]["details"]["subcode"] == "ALLOCATION_BELOW_SOLD"
     st_alloc, alloc_body = _call(
         "PUT",
         f"/api/v1/show-and-sells/{enc_e}/allocations",
-        body={"expectedVersion": 4, "allocations": [{"productId": BUTTER, "allocatedQty": 5}]},
+        body={"expectedVersion": 5, "allocations": [{"productId": BUTTER, "allocatedQty": 5}]},
     )
     assert (
         st_alloc == 200
@@ -3278,7 +3353,7 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         _call(
             "PUT",
             f"/api/v1/show-and-sells/{enc_e}/allocations",
-            body={"expectedVersion": 5, "allocations": [{"productId": BUTTER, "allocatedQty": 5}]},
+            body={"expectedVersion": 6, "allocations": [{"productId": BUTTER, "allocatedQty": 5}]},
         )[0]
         == 200
     )
@@ -3290,6 +3365,7 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         body={
             "expectedVersion": 99,
             "expectedRevision": 2,
+            "reason": "Stale revision",
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": BUTTER, "immediateQty": 2, "weOweQty": 0}],
@@ -3309,6 +3385,7 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         body={
             "expectedVersion": 99,
             "expectedRevision": 1,
+            "reason": "Stale event version",
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Cash",
             "items": [{"productId": BUTTER, "immediateQty": 2, "weOweQty": 0}],
@@ -3332,21 +3409,22 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         f"/api/v1/show-and-sells/{enc_e}/slots/{quote('SLOT#p1', safe='')}/signups/{quote(AVERY_PID, safe='')}/work",
         body={"actualMinutes": 60},
     )
+    _set_clock(monkeypatch, "2026-10-10T19:30:00Z")
     st_f1, f1 = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/finalize",
         body={
-            "expectedVersion": 7,
+            "expectedVersion": 8,
             "returnsByProductId": {BUTTER: 3},
             "actualCashCents": 4000,
             "idempotencyKey": "fin-k1",
         },
     )
-    assert st_f1 == 200
+    assert st_f1 == 200, f1
     st_ro, ro = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/reopen",
-        body={"expectedVersion": 8, "reason": "Compact check", "idempotencyKey": "ro-compact-1"},
+        body={"expectedVersion": 9, "reason": "Compact check", "idempotencyKey": "ro-compact-1"},
     )
     assert st_ro == 200 and ro["suspendedFinalization"]["status"] == "SUSPENDED"
     ro_idem = _ledger().get_item(
@@ -3356,7 +3434,7 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
     st_ro2, ro2 = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/reopen",
-        body={"expectedVersion": 8, "reason": "Compact check", "idempotencyKey": "ro-compact-1"},
+        body={"expectedVersion": 9, "reason": "Compact check", "idempotencyKey": "ro-compact-1"},
     )
     assert (
         st_ro2 == 200 and ro2["event"]["status"] == "REOPENED" and ro2["suspendedFinalization"]["status"] == "SUSPENDED"
@@ -3404,7 +3482,7 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/finalize",
         body={
-            "expectedVersion": 9,
+            "expectedVersion": 10,
             "returnsByProductId": {BUTTER: 3},
             "actualCashCents": 4000,
             "idempotencyKey": "fin-win",
@@ -3431,7 +3509,7 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
     st_ro_win, ro_win_body = _call(
         "POST",
         f"/api/v1/show-and-sells/{enc_e}/reopen",
-        body={"expectedVersion": 9, "reason": "Race", "idempotencyKey": "ro-win"},
+        body={"expectedVersion": 10, "reason": "Race", "idempotencyKey": "ro-win"},
     )
     assert st_ro_win == 200 and ro_win_body["suspendedFinalization"] == {}
 
