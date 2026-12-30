@@ -6,6 +6,7 @@ import * as bridge from '../shell/htmxBridge';
 import * as router from '../shell/router';
 import {
   KwAccountPurgeStepper,
+  KwJoinQr,
   KwQrPayment,
   KwQrUploader,
   KwShareQr,
@@ -21,6 +22,10 @@ vi.mock('qrcode', () => ({
 }));
 
 const VALID_PRESIGNED_URL = 'https://bucket.s3.us-east-1.amazonaws.com';
+
+type QrDataUrlAsyncMock = ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<string>>>;
+const qrToDataUrlSpy = (): QrDataUrlAsyncMock =>
+  vi.spyOn(QRCode, 'toDataURL') as unknown as QrDataUrlAsyncMock;
 
 function stubBlobUrlMethods(createObjectURL: (...args: any[]) => any, revokeObjectURL: (...args: any[]) => any): void {
   const OrigURL = globalThis.URL;
@@ -72,6 +77,110 @@ describe('islands/media-admin-island', () => {
     expect(customElements.get('kw-qr-payment')).toBe(KwQrPayment);
     expect(customElements.get('kw-share-qr')).toBe(KwShareQr);
     expect(customElements.get('kw-account-purge-stepper')).toBe(KwAccountPurgeStepper);
+    expect(customElements.get('kw-join-qr')).toBe(KwJoinQr);
+  });
+
+  it('renders a 220x220 join invite QR image for a root-relative path with no inline style', async () => {
+    qrToDataUrlSpy().mockResolvedValueOnce('data:image/png;base64,JOIN_QR');
+    const qr = document.createElement('kw-join-qr') as KwJoinQr;
+    qr.setAttribute('data-join-path', '/join/ABCD1234');
+    qr.setAttribute('data-alt', 'Join invite QR code for Fall 2026 (2026)');
+    document.body.appendChild(qr);
+
+    await vi.waitFor(() => expect(qr.querySelector('img')).not.toBeNull());
+    expect(QRCode.toDataURL).toHaveBeenCalledWith(`${window.location.origin}/join/ABCD1234`, {
+      width: 220,
+      margin: 2,
+    });
+    const img = qr.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,JOIN_QR');
+    expect(img.getAttribute('class')).toBe('kw-qr-img kw-join-qr__img');
+    expect(img.getAttribute('width')).toBe('220');
+    expect(img.getAttribute('height')).toBe('220');
+    expect(img.getAttribute('alt')).toBe('Join invite QR code for Fall 2026 (2026)');
+    expect(img.hasAttribute('style')).toBe(false);
+  });
+
+  it('uses default alt text for missing or empty data-alt on join QR', async () => {
+    qrToDataUrlSpy().mockResolvedValue('data:image/png;base64,JOIN_DEFAULT');
+    for (const altAttr of [null, '']) {
+      const qr = document.createElement('kw-join-qr') as KwJoinQr;
+      qr.setAttribute('data-join-path', '/join/CODE99');
+      if (altAttr !== null) qr.setAttribute('data-alt', altAttr);
+      document.body.appendChild(qr);
+      await vi.waitFor(() => expect(qr.querySelector('img')).not.toBeNull());
+      expect(qr.querySelector('img')!.getAttribute('alt')).toBe('Join invite QR code');
+      qr.remove();
+    }
+  });
+
+  it('rejects external or non-root-relative join paths without generating a QR', () => {
+    qrToDataUrlSpy().mockClear();
+    const paths: Array<string | null> = [null, '', 'https://evil.example/join/1', '//evil.example/join/1', 'join/1', '\\evil'];
+    for (const p of paths) {
+      const qr = document.createElement('kw-join-qr') as KwJoinQr;
+      if (p !== null) qr.setAttribute('data-join-path', p);
+      document.body.appendChild(qr);
+      expect(qr.querySelector('img')).toBeNull();
+      expect(qr.querySelector('[data-testid="join-qr-error"]')).not.toBeNull();
+      qr.remove();
+    }
+    expect(QRCode.toDataURL).not.toHaveBeenCalled();
+  });
+
+  it('renders an error fallback when join QR generation fails and ignores stale resolutions', async () => {
+    qrToDataUrlSpy().mockRejectedValueOnce(new Error('qr generation failed'));
+    const failQr = document.createElement('kw-join-qr');
+    failQr.setAttribute('data-join-path', '/join/FAIL1');
+    document.body.appendChild(failQr);
+    await vi.waitFor(() => expect(failQr.querySelector('[data-testid="join-qr-error"]')).not.toBeNull());
+
+    // Stale success resolution (after reconnect) must not overwrite the newer QR image.
+    let resolveFirst!: (value: string) => void;
+    qrToDataUrlSpy()
+      .mockImplementationOnce(() => new Promise<string>((r) => (resolveFirst = r)))
+      .mockResolvedValueOnce('data:image/png;base64,FRESH_QR');
+    const reconnectQr = document.createElement('kw-join-qr') as KwJoinQr;
+    reconnectQr.setAttribute('data-join-path', '/join/FRESH1');
+    document.body.appendChild(reconnectQr);
+    reconnectQr.connectedCallback();
+    await vi.waitFor(() =>
+      expect(reconnectQr.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,FRESH_QR'),
+    );
+    resolveFirst('data:image/png;base64,STALE_QR');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reconnectQr.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,FRESH_QR');
+
+    // Stale rejection after a newer render must not clobber the newer fallback node.
+    let rejectFirst!: (err: Error) => void;
+    qrToDataUrlSpy()
+      .mockImplementationOnce(() => new Promise<string>((_r, rej) => (rejectFirst = rej)))
+      .mockRejectedValueOnce(new Error('fresh failure'));
+    const staleFailQr = document.createElement('kw-join-qr') as KwJoinQr;
+    staleFailQr.setAttribute('data-join-path', '/join/STALE2');
+    document.body.appendChild(staleFailQr);
+    staleFailQr.connectedCallback();
+    await vi.waitFor(() => expect(staleFailQr.querySelector('[data-testid="join-qr-error"]')).not.toBeNull());
+    const currentError = staleFailQr.querySelector('[data-testid="join-qr-error"]');
+    rejectFirst(new Error('stale failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(staleFailQr.querySelector('[data-testid="join-qr-error"]')).toBe(currentError);
+
+    // Disconnected element ignores an in-flight QR resolution.
+    let resolveDisconnected!: (value: string) => void;
+    qrToDataUrlSpy().mockImplementationOnce(
+      () => new Promise<string>((r) => (resolveDisconnected = r)),
+    );
+    const removedQr = document.createElement('kw-join-qr') as KwJoinQr;
+    removedQr.setAttribute('data-join-path', '/join/REMOVED');
+    document.body.appendChild(removedQr);
+    removedQr.remove();
+    resolveDisconnected('data:image/png;base64,LATE_QR');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removedQr.querySelector('img')).toBeNull();
   });
 
   it('uploads QR code via presigned URL and dispatches refresh event', async () => {
@@ -350,7 +459,7 @@ describe('islands/media-admin-island', () => {
     uploadBtn.click();
     await vi.waitFor(() => expect(uploader.textContent).toContain('Request failed (500)'));
 
-    vi.spyOn(QRCode, 'toDataURL').mockRejectedValueOnce(new Error('qr fail'));
+    qrToDataUrlSpy().mockRejectedValueOnce(new Error('qr fail'));
     const share = document.createElement('kw-share-qr');
     share.setAttribute('data-share-url', 'https://kernelworx.app/o/c/t');
     document.body.appendChild(share);
@@ -1163,5 +1272,38 @@ describe('islands/media-admin-island', () => {
     loopbackQr.setAttribute('data-method-name', 'Venmo');
     document.body.appendChild(loopbackQr);
     expect(loopbackQr.querySelector('img')?.getAttribute('src')).toBe('http://localhost:4566/bucket/qr.png');
+  });
+
+  it('covers edge guards in dropzone keys, share fullscreen slot, purge buttons, and self profile list', async () => {
+    // 1. Non-Enter/Space key on QR uploader dropzone does not open picker.
+    const uploader = document.createElement('kw-qr-uploader') as KwQrUploader;
+    document.body.appendChild(uploader);
+    const dropzone = uploader.querySelector('.kw-qr-dropzone') as HTMLElement;
+    const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    const clickSpy = vi.spyOn(input, 'click');
+    dropzone.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    // 2. Share QR generateQr tolerates a missing fullscreenImg reference.
+    qrToDataUrlSpy().mockResolvedValueOnce('data:image/png;base64,SOLO_SHARE');
+    const share = document.createElement('kw-share-qr') as KwShareQr;
+    share.setAttribute('data-share-url', 'https://kernelworx.app/o/c1/t1');
+    document.body.appendChild(share);
+    const internals = share as unknown as { fullscreenImg: HTMLImageElement | null; generateQr: () => Promise<void> };
+    internals.fullscreenImg = null;
+    await internals.generateQr();
+
+    // 3. Purge syncConfirmInputBusy without matching delete button and loadSelfProfiles without list.
+    const stepper = document.createElement('kw-account-purge-stepper') as KwAccountPurgeStepper;
+    document.body.appendChild(stepper);
+    const stepperInternals = stepper as unknown as {
+      syncConfirmInputBusy: (dialog: HTMLDialogElement, busy: boolean) => void;
+      loadSelfProfiles: (dialog: HTMLDialogElement) => Promise<void>;
+    };
+    const bareDialog = document.createElement('dialog');
+    bareDialog.innerHTML = '<input type="text" value="DELETE">';
+    stepperInternals.syncConfirmInputBusy(bareDialog, false);
+    expect(bareDialog.querySelector('input')?.disabled).toBe(false);
+    await stepperInternals.loadSelfProfiles(bareDialog);
   });
 });

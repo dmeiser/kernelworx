@@ -2,12 +2,11 @@
 import htmx from 'htmx.org';
 import { getSafeRedirect, isSafeRedirect } from '../lib/redirect';
 import { formatCents } from '../lib/reportExport';
-import { resolveSameOriginPathname } from '../lib/urlSafety';
+import { isRootRelativePath, resolveSameOriginPathname } from '../lib/urlSafety';
 import { clearEl, createCallout, createIcon, el } from './dom';
 import {
   authenticatedFetch,
   awaitPendingTargetRetry,
-  getAuthEpoch,
   isRetryRequest,
   isStaleAuthXhr,
   MAIN_CONTENT_ID,
@@ -49,9 +48,6 @@ interface HtmxBeforeSwapDetail {
   pathInfo?: { requestPath?: unknown; finalRequestPath?: unknown };
 }
 
-const PROFILE_INVITE_REDEEM_PATH = '/api/ui/profiles/invites/redeem';
-const UNIT_INVITE_REDEEM_PATH = '/api/ui/units/invites/redeem';
-
 let pendingNoEmailIssue: ((skipConfirmation?: boolean) => void) | null = null;
 let redirectTimer: number | null = null;
 let redirectPath = '';
@@ -69,7 +65,6 @@ let readOnlyQueueGeneration = 0;
 let pendingReadOnlyValue: boolean | null = null;
 let lastCommittedReadOnlyValue: boolean | null = null;
 let inviteRedeemInFlight = false;
-let inviteFallbackPending = false;
 let inviteRedeemGen = 0;
 let activeInviteForm: HTMLFormElement | null = null;
 
@@ -513,7 +508,7 @@ function handleAfterRequest(evt: Event): void {
   handlePublicOrderAfterRequest(evt);
   handleAdminCatalogDeleteAfterRequest(evt);
   handleAdminShareRevokeAfterRequest(evt);
-  handleAcceptInviteLeg1Settled(evt);
+  handleAcceptInviteSettled(evt);
 }
 
 function handleAdminUsersRefresh(): void {
@@ -736,9 +731,11 @@ function clearPendingRedirect(): void {
   }
 }
 
+const REDIRECT_HOST_SELECTOR = '[data-redirect-to], [data-auto-redirect]';
+
 function findRedirectHost(root: Element | null | undefined): Element | null {
   if (!root) return null;
-  return root.matches('[data-redirect-to]') ? root : root.querySelector('[data-redirect-to]');
+  return root.matches(REDIRECT_HOST_SELECTOR) ? root : root.querySelector(REDIRECT_HOST_SELECTOR);
 }
 
 function startRedirectTimer(dest: string, delay: number): void {
@@ -750,19 +747,91 @@ function startRedirectTimer(dest: string, delay: number): void {
   }, delay);
 }
 
+function redirectDelayFor(host: Element, isAutoRedirect: boolean): number {
+  if (isAutoRedirect) return 2000;
+  return parseIntAttr(host.getAttribute('data-redirect-after-ms')) ?? 0;
+}
+
 function scheduleRedirectIfPresent(root: Element | null | undefined): void {
   const host = findRedirectHost(root);
-  const rawDest = host ? host.getAttribute('data-redirect-to') : null;
-  const dest = getSafeRedirect(rawDest, '');
-  if (!host || !dest) return;
-  const delay = parseIntAttr(host.getAttribute('data-redirect-after-ms')) ?? 0;
-  startRedirectTimer(dest, delay);
+  if (!host) return;
+  const autoDest = host.getAttribute('data-auto-redirect');
+  const dest = getSafeRedirect(autoDest ?? host.getAttribute('data-redirect-to'), '');
+  if (!dest || !resolveSameOriginPathname(dest)) return;
+  startRedirectTimer(dest, redirectDelayFor(host, autoDest !== null));
 }
 
 function handleCopyClick(btn: Element): void {
   const value = btn.getAttribute('data-copy-value');
   if (!value || !navigator.clipboard?.writeText) return;
   void navigator.clipboard.writeText(value).catch(() => {});
+}
+
+function safeRootRelativeAttr(node: Element, attr: string): string | null {
+  const raw = node.getAttribute(attr);
+  if (!raw || !isRootRelativePath(raw)) return null;
+  return resolveSameOriginPathname(raw);
+}
+
+function handleCopyPathClick(btn: Element): void {
+  const safePath = safeRootRelativeAttr(btn, 'data-copy-path');
+  const clipboard = navigator.clipboard;
+  if (safePath === null || !clipboard?.writeText) return;
+  void clipboard.writeText(`${window.location.origin}${safePath}`).catch(() => {});
+}
+
+function hydrateOriginPaths(root: ParentNode): void {
+  for (const node of root.querySelectorAll('[data-origin-path]')) {
+    const safePath = safeRootRelativeAttr(node, 'data-origin-path');
+    if (safePath !== null) node.textContent = `${window.location.origin}${safePath}`;
+  }
+}
+
+function detectBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Denver';
+  } catch {
+    return 'America/Denver';
+  }
+}
+
+function applyAutoTimezoneIn(root: ParentNode): void {
+  const input = root.querySelector<HTMLInputElement>('input[name="timezone"][data-auto-timezone]');
+  if (input && input.dataset.tzTouched !== '1') {
+    input.value = detectBrowserTimezone();
+  }
+}
+
+function markTimezoneTouched(target: Element): void {
+  if (target instanceof HTMLInputElement && target.matches('input[name="timezone"][data-auto-timezone]')) {
+    target.dataset.tzTouched = '1';
+  }
+}
+
+function runDialogOpenEnhancements(root: ParentNode): void {
+  applyAutoTimezoneIn(root);
+  hydrateOriginPaths(root);
+}
+
+function handleDialogOpenTrigger(btn: Element): void {
+  const dialogId = btn.getAttribute('data-dialog-open');
+  const dialog = dialogId ? document.getElementById(dialogId) : null;
+  runDialogOpenEnhancements(dialog ?? document);
+}
+
+function readDialogIdFromEvent(evt: Event): string {
+  const detail = (evt as CustomEvent<{ dialogId?: unknown } | undefined>).detail;
+  if (!detail || typeof detail.dialogId !== 'string') return '';
+  return detail.dialogId;
+}
+
+function handleDialogOpenedEvent(evt: Event): void {
+  if (evt.target instanceof Element) {
+    runDialogOpenEnhancements(evt.target.closest('dialog') ?? evt.target);
+    return;
+  }
+  const dialogId = readDialogIdFromEvent(evt);
+  runDialogOpenEnhancements((dialogId && document.getElementById(dialogId)) || document);
 }
 
 async function postShowReadOnlyPreference(nextValue: boolean): Promise<boolean> {
@@ -881,6 +950,8 @@ const CLICK_HANDLERS: readonly [string, (el: Element) => void][] = [
   ['[data-admin-transfer-open]', handleAdminTransferOpen],
   ['[data-admin-transfer-confirm]', () => void handleAdminTransferConfirm()],
   ['[data-copy-value]', handleCopyClick],
+  ['[data-copy-path]', handleCopyPathClick],
+  ['[data-dialog-open]', handleDialogOpenTrigger],
 ];
 
 function handleFormClick(evt: MouseEvent): void {
@@ -912,71 +983,13 @@ function syncPublicFormIfQty(target: Element): void {
   if (publicForm && target.matches('input[name^="qty_"]')) recalcPublicOrderTotal(publicForm);
 }
 
-function syncJoinCampaignGroup(group: HTMLOptGroupElement, selectedProfileId: string): void {
-  const matches = group.dataset.profileId === selectedProfileId;
-  group.hidden = !matches;
-  group.disabled = !matches;
-}
-
-function syncJoinCampaignOption(option: HTMLOptionElement, selectedProfileId: string, lockedId: string): void {
-  if (lockedId) {
-    const isLockedMatch = option.value === lockedId;
-    option.hidden = !isLockedMatch;
-    option.disabled = !isLockedMatch;
-    return;
-  }
-  const ownerProfileId = option.dataset.profileId;
-  if (!ownerProfileId) {
-    option.hidden = false;
-    option.disabled = false;
-    return;
-  }
-  const matches = ownerProfileId === selectedProfileId;
-  option.hidden = !matches;
-  option.disabled = !matches;
-}
-
-function applyJoinCampaignSelection(select: HTMLSelectElement, lockedId: string): void {
-  if (lockedId) {
-    select.value = lockedId;
-    return;
-  }
-  const activeOption = select.selectedOptions[0];
-  if (activeOption && activeOption.disabled) {
-    select.value = '';
-  }
-}
-
-const LOCKED_MEMBERSHIP_STATUSES = new Set(['ACTIVE', 'REMOVED']);
-
-function lockedMembershipCampaignId(option: HTMLOptionElement | undefined): string {
-  if (!option) return '';
-  if (!LOCKED_MEMBERSHIP_STATUSES.has(option.dataset.membershipStatus ?? '')) return '';
-  return option.dataset.membershipCampaignId ?? '';
-}
-
-function syncJoinCampaignControls(campaignSelect: HTMLSelectElement, profileId: string, lockedId: string): void {
-  for (const group of Array.from(campaignSelect.querySelectorAll('optgroup'))) {
-    syncJoinCampaignGroup(group, profileId);
-  }
-  for (const option of Array.from(campaignSelect.querySelectorAll('option'))) {
-    syncJoinCampaignOption(option, profileId, lockedId);
-  }
-  applyJoinCampaignSelection(campaignSelect, lockedId);
-}
-
-function syncJoinCampaignSelect(root: ParentNode = document): void {
-  const profileSelect = root.querySelector<HTMLSelectElement>('[data-join-profile-select]');
-  const campaignSelect = root.querySelector<HTMLSelectElement>('[data-join-campaign-select]');
-  if (!profileSelect || !campaignSelect) return;
-  const lockedId = lockedMembershipCampaignId(profileSelect.selectedOptions[0]);
-  syncJoinCampaignControls(campaignSelect, profileSelect.value, lockedId);
+function rotateJoinIdempotencyKey(target: Element): void {
+  if (!target.matches('select[name="profileId"], input[name="joinCode"]')) return;
+  const form = target.closest('form[data-join-submit-form]');
+  if (form instanceof HTMLFormElement) rotateFormIdempotencyKey(form);
 }
 
 function handleChangeEvent(target: Element): void {
-  if (target.matches('[data-join-profile-select]')) {
-    syncJoinCampaignSelect(target.closest('form') ?? document);
-  }
   if (target instanceof HTMLInputElement) handleTypedChange(target);
 }
 
@@ -1012,6 +1025,8 @@ function handleFormInputOrChange(evt: Event): void {
   syncOrderEditorIfLineItemField(target);
   syncPublicFormIfQty(target);
   rotateFormIdempotencyKeyOnce(target);
+  rotateJoinIdempotencyKey(target);
+  markTimezoneTouched(target);
   if (evt.type === 'change') handleChangeEvent(target);
 }
 
@@ -1062,7 +1077,6 @@ function clearAcceptInviteResult(): void {
 function resetInviteRedeemState(): void {
   inviteRedeemGen += 1;
   inviteRedeemInFlight = false;
-  inviteFallbackPending = false;
   activeInviteForm = null;
   setAcceptInviteSubmitDisabled(false);
 }
@@ -1079,7 +1093,6 @@ function isInviteRedeemActive(): boolean {
 function unlockInviteRedeemIfCurrent(gen: number): void {
   if (gen !== inviteRedeemGen) return;
   inviteRedeemInFlight = false;
-  inviteFallbackPending = false;
   activeInviteForm = null;
   setAcceptInviteSubmitDisabled(false);
 }
@@ -1087,14 +1100,9 @@ function unlockInviteRedeemIfCurrent(gen: number): void {
 function beginInviteRedeem(form: HTMLFormElement): void {
   inviteRedeemGen += 1;
   inviteRedeemInFlight = true;
-  inviteFallbackPending = false;
   activeInviteForm = form;
   setAcceptInviteSubmitDisabled(true);
   clearAcceptInviteResult();
-}
-
-function extractEventTargetElement(evt: Event): Element | null {
-  return evt.target instanceof Element ? evt.target : null;
 }
 
 function extractSwapSource(detail: HtmxBeforeSwapDetail | undefined): Element | null {
@@ -1107,36 +1115,17 @@ function resolveAcceptInviteFormFromElement(source: Element | null): HTMLFormEle
   return matched instanceof HTMLFormElement ? matched : null;
 }
 
-function resolveAcceptInviteForm(detail: HtmxBeforeSwapDetail): HTMLFormElement | null {
-  return resolveAcceptInviteFormFromElement(extractSwapSource(detail));
-}
-
-function readSwapPathInfo(pathInfo: HtmxBeforeSwapDetail['pathInfo']): unknown {
-  return pathInfo?.finalRequestPath ?? pathInfo?.requestPath;
-}
-
-function extractBeforeSwapRawPath(detail: HtmxBeforeSwapDetail): unknown {
-  return detail.requestConfig?.path ?? readSwapPathInfo(detail.pathInfo);
-}
-
-function extractBeforeRequestPath(detail: HtmxBeforeSwapDetail | undefined, form: HTMLFormElement): unknown {
-  return (detail ? extractBeforeSwapRawPath(detail) : undefined) ?? form.getAttribute('hx-post');
-}
-
 function isPendingAuthRetryResponse(detail: HtmxBeforeSwapDetail | undefined): boolean {
   return detail?.xhr?.status === 401 && !isRetryRequest(detail);
 }
 
-function resolveProfileInviteForm(evt: Event, detail: HtmxBeforeSwapDetail | undefined): HTMLFormElement | null {
-  const source = extractSwapSource(detail) ?? extractEventTargetElement(evt);
-  const form = resolveAcceptInviteFormFromElement(source);
-  if (!form) return null;
-  return resolveSameOriginPathname(extractBeforeRequestPath(detail, form)) === PROFILE_INVITE_REDEEM_PATH ? form : null;
+function resolveInviteForm(detail: HtmxBeforeSwapDetail | undefined): HTMLFormElement | null {
+  return resolveAcceptInviteFormFromElement(extractSwapSource(detail));
 }
 
 function handleAcceptInviteBeforeRequest(evt: Event): void {
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
-  const form = resolveProfileInviteForm(evt, detail);
+  const form = resolveInviteForm(detail);
   if (!form || isRetryRequest(detail)) return;
   if (isInviteRedeemActive()) {
     evt.preventDefault();
@@ -1155,118 +1144,21 @@ function unlockAfterTargetRetry(target: Element | null, gen: number): void {
   });
 }
 
-function isActiveLeg1Settlement(evt: Event, detail: HtmxBeforeSwapDetail | undefined): boolean {
+function isActiveInviteSettlement(detail: HtmxBeforeSwapDetail | undefined): boolean {
   if (isStaleAuthXhr(detail?.xhr)) return false;
-  const form = resolveProfileInviteForm(evt, detail);
-  return Boolean(form && form === activeInviteForm);
+  return resolveInviteForm(detail) === activeInviteForm;
 }
 
-function handleAcceptInviteLeg1Settled(evt: Event): void {
-  if (!isInviteRedeemActive() || inviteFallbackPending) return;
+function handleAcceptInviteSettled(evt: Event): void {
+  if (!isInviteRedeemActive()) return;
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
-  if (!isActiveLeg1Settlement(evt, detail)) return;
+  if (!isActiveInviteSettlement(detail)) return;
   const gen = inviteRedeemGen;
   if (isPendingAuthRetryResponse(detail)) {
     unlockAfterTargetRetry(document.getElementById('kw-accept-invite-result'), gen);
     return;
   }
   unlockInviteRedeemIfCurrent(gen);
-}
-
-function isProfileInviteNotFound(detail: HtmxBeforeSwapDetail): boolean {
-  const xhr = detail.xhr;
-  if (!xhr || xhr.status !== 422) return false;
-  if (xhr.getResponseHeader?.('X-KW-Invite-Not-Found') !== 'true') return false;
-  return resolveSameOriginPathname(extractBeforeSwapRawPath(detail)) === PROFILE_INVITE_REDEEM_PATH;
-}
-
-function readInviteParam(params: FormData | Record<string, unknown> | undefined): unknown {
-  if (!params) return undefined;
-  return params instanceof FormData ? params.get('inviteCode') : params.inviteCode;
-}
-
-function readSubmittedInviteCode(detail: HtmxBeforeSwapDetail, form: HTMLFormElement): string {
-  const raw = readInviteParam(detail.requestConfig?.parameters);
-  if (typeof raw === 'string') return raw;
-  const value = new FormData(form).get('inviteCode');
-  return typeof value === 'string' ? value : '';
-}
-
-function resolveConnectedInviteFallback(detail: HtmxBeforeSwapDetail): [HTMLFormElement, HTMLElement] | null {
-  const form = resolveAcceptInviteForm(detail);
-  const resultTarget = document.getElementById('kw-accept-invite-result');
-  if (!form?.isConnected || !resultTarget) return null;
-  return [form, resultTarget];
-}
-
-function handleResponseErrorCapture(evt: Event): void {
-  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
-  if (!detail || isStaleAuthXhr(detail.xhr) || !isProfileInviteNotFound(detail)) return;
-  if (!resolveConnectedInviteFallback(detail)) return;
-  // Suppress htmxBridge's 422 error toast while beforeSwap runs the unit-invite fallback.
-  evt.stopPropagation();
-}
-
-function canRunUnitInviteFallback(form: HTMLFormElement, startEpoch: number, gen: number): boolean {
-  return gen === inviteRedeemGen && startEpoch === getAuthEpoch() && form.isConnected;
-}
-
-async function executeUnitInviteFallback(
-  form: HTMLFormElement,
-  resultTarget: HTMLElement,
-  inviteCode: string,
-  gen: number,
-): Promise<void> {
-  try {
-    await htmx.ajax('post', UNIT_INVITE_REDEEM_PATH, {
-      target: resultTarget,
-      source: form,
-      swap: 'innerHTML',
-      values: { inviteCode },
-    });
-    await awaitPendingTargetRetry(resultTarget);
-  } catch {
-    // Error toast/banner is handled by htmxBridge response/transport listeners.
-  } finally {
-    unlockInviteRedeemIfCurrent(gen);
-  }
-}
-
-function runUnitInviteFallback(
-  form: HTMLFormElement,
-  resultTarget: HTMLElement,
-  inviteCode: string,
-  startEpoch: number,
-  gen: number,
-): void {
-  if (!canRunUnitInviteFallback(form, startEpoch, gen)) {
-    unlockInviteRedeemIfCurrent(gen);
-    return;
-  }
-  void executeUnitInviteFallback(form, resultTarget, inviteCode, gen);
-}
-
-function scheduleUnitInviteFallback(form: HTMLFormElement, resultTarget: HTMLElement, inviteCode: string): void {
-  const startEpoch = getAuthEpoch();
-  const gen = ++inviteRedeemGen;
-  inviteRedeemInFlight = true;
-  inviteFallbackPending = true;
-  activeInviteForm = form;
-  setAcceptInviteSubmitDisabled(true);
-  queueMicrotask(() => {
-    runUnitInviteFallback(form, resultTarget, inviteCode, startEpoch, gen);
-  });
-}
-
-function handleBeforeSwap(evt: Event): void {
-  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
-  if (!detail || isStaleAuthXhr(detail.xhr) || !isProfileInviteNotFound(detail)) return;
-  const fallback = resolveConnectedInviteFallback(detail);
-  if (!fallback) return;
-  const [form, resultTarget] = fallback;
-  detail.shouldSwap = false;
-  detail.isError = false;
-  scheduleUnitInviteFallback(form, resultTarget, readSubmittedInviteCode(detail, form));
 }
 
 function isEventInsideElement(evt: Event, container: Element): boolean {
@@ -1316,8 +1208,8 @@ function handleUnitDetailRefresh(evt: Event): void {
 function handleAfterSwap(evt: Event): void {
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
-  syncJoinCampaignSelect(document);
   syncAllSlotEditors(document);
+  hydrateOriginPaths(document);
   const detail = (evt as CustomEvent<HtmxAfterSwapDetail>).detail;
   scheduleRedirectIfPresent(detail?.target ?? document.body);
 }
@@ -1347,14 +1239,14 @@ export function installFormInteractions(): () => void {
   document.addEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
   document.addEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
   document.addEventListener('kw:auth-cleared', handleAuthCleared);
+  document.addEventListener('kw:dialog-opened', handleDialogOpenedEvent);
+  window.addEventListener('popstate', clearPendingRedirect);
   document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
   document.body.addEventListener('htmx:beforeRequest', handleAcceptInviteBeforeRequest);
-  document.body.addEventListener('htmx:responseError', handleResponseErrorCapture, true);
-  document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
   document.body.addEventListener('htmx:afterRequest', handleAfterRequest);
-  document.body.addEventListener('htmx:sendError', handleAcceptInviteLeg1Settled);
-  document.body.addEventListener('htmx:sendAbort', handleAcceptInviteLeg1Settled);
-  document.body.addEventListener('htmx:timeout', handleAcceptInviteLeg1Settled);
+  document.body.addEventListener('htmx:sendError', handleAcceptInviteSettled);
+  document.body.addEventListener('htmx:sendAbort', handleAcceptInviteSettled);
+  document.body.addEventListener('htmx:timeout', handleAcceptInviteSettled);
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
@@ -1369,14 +1261,14 @@ export function installFormInteractions(): () => void {
     document.removeEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
     document.removeEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
     document.removeEventListener('kw:auth-cleared', handleAuthCleared);
+    document.removeEventListener('kw:dialog-opened', handleDialogOpenedEvent);
+    window.removeEventListener('popstate', clearPendingRedirect);
     document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
     document.body.removeEventListener('htmx:beforeRequest', handleAcceptInviteBeforeRequest);
-    document.body.removeEventListener('htmx:responseError', handleResponseErrorCapture, true);
-    document.body.removeEventListener('htmx:beforeSwap', handleBeforeSwap);
     document.body.removeEventListener('htmx:afterRequest', handleAfterRequest);
-    document.body.removeEventListener('htmx:sendError', handleAcceptInviteLeg1Settled);
-    document.body.removeEventListener('htmx:sendAbort', handleAcceptInviteLeg1Settled);
-    document.body.removeEventListener('htmx:timeout', handleAcceptInviteLeg1Settled);
+    document.body.removeEventListener('htmx:sendError', handleAcceptInviteSettled);
+    document.body.removeEventListener('htmx:sendAbort', handleAcceptInviteSettled);
+    document.body.removeEventListener('htmx:timeout', handleAcceptInviteSettled);
     document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);
   };
 }

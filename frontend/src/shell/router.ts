@@ -20,12 +20,14 @@ import { renderAuthPage, renderLandingPage, renderPrivacyPage, renderStoryPage }
 const APP_ROOT_ID = 'app';
 const CAMPAIGN_PANEL_ID = 'kw-campaign-tab-panel';
 const PROFILE_CAMPAIGNS_PANEL_ID = 'kw-profile-campaigns-panel';
+const UNIT_DETAIL_PANEL_ID = 'kw-unit-tab-panel';
 const UNIT_CAMPAIGN_PANEL_ID = 'kw-uc-tab-panel';
 const SHOW_AND_SELL_PANEL_ID = 'kw-ss-tab-panel';
 const SILENT_INDICATOR_ATTR = 'hx-indicator';
 const PANEL_SELECTORS_BY_ID: Record<string, string> = {
   'kw-campaign-tab-panel': '[data-kw-campaign-panel]',
   'kw-profile-campaigns-panel': '[data-kw-profile-campaigns-panel]',
+  'kw-unit-tab-panel': '[data-kw-unit-panel]',
   'kw-uc-tab-panel': '[data-kw-unit-campaign-panel]',
   'kw-ss-tab-panel': '[data-kw-show-sell-panel]',
   'kw-user-data-tab-panel': '[data-kw-admin-user-panel]',
@@ -199,19 +201,29 @@ const EXACT_AUTHED_ROUTES: Record<string, string> = {
   '/payment-methods': '/api/ui/payments',
   '/settings': '/api/ui/account/security',
   '/account/settings': '/api/ui/account/settings',
-  '/accept-invite': '/api/ui/account/accept-invite',
+  '/accept-invite': '/api/ui/account/accept-invite?mode=profile',
   '/units': '/api/ui/units',
   '/join': '/api/ui/units/join',
+  '/show-sells': '/api/ui/show-and-sells/hub',
+  '/show-sells/past': '/api/ui/show-and-sells/hub?past=1',
+  '/campaign-reports': '/api/ui/datasets/campaign-reports',
   '/admin': '/api/ui/admin/shell',
 };
+
+const UNIT_DETAIL_TABS = new Set(['settings', 'access', 'payments', 'campaigns']);
+const ACCEPT_INVITE_MODES = new Set(['profile', 'unit', 'unit-campaign']);
 
 const CAMPAIGN_TAB_SUFFIXES = new Set(['orders', 'summary', 'reports', 'settings']);
 const BOOTSTRAP_TAB_SUFFIXES = new Set(['reports', 'settings']);
 
+function encodeBareId(raw: string): string {
+  return encodeURIComponent(stripIdPrefix(raw));
+}
+
 function matchBareCampaignRoute(pathname: string): ResolvedRoute | null {
   const bareMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/?$/.exec(pathname);
   if (!bareMatch) return null;
-  const campId = safeEncodeSegment(bareMatch[1]);
+  const campId = encodeBareId(bareMatch[1]);
   return {
     kind: 'authed',
     shellPath: `/api/ui/campaigns/${campId}/shell?tab=orders`,
@@ -220,7 +232,7 @@ function matchBareCampaignRoute(pathname: string): ResolvedRoute | null {
 }
 
 function buildCampaignTabRoute(campIdRaw: string, tab: string): ResolvedRoute {
-  const campId = safeEncodeSegment(campIdRaw);
+  const campId = encodeBareId(campIdRaw);
   return {
     kind: 'authed',
     shellPath: `/api/ui/campaigns/${campId}/shell?tab=${tab}`,
@@ -232,8 +244,8 @@ function buildCampaignTabRoute(campIdRaw: string, tab: string): ResolvedRoute {
 function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
   const editMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/orders\/([^/]+)\/edit\/?$/.exec(pathname);
   if (editMatch) {
-    const campId = safeEncodeSegment(editMatch[1]);
-    const orderId = safeEncodeSegment(editMatch[2]);
+    const campId = encodeBareId(editMatch[1]);
+    const orderId = encodeBareId(editMatch[2]);
     return {
       kind: 'authed',
       shellPath: `/api/ui/campaigns/${campId}/shell?tab=orders`,
@@ -242,7 +254,7 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
   }
   const newMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/orders\/new\/?$/.exec(pathname);
   if (newMatch) {
-    const campId = safeEncodeSegment(newMatch[1]);
+    const campId = encodeBareId(newMatch[1]);
     return {
       kind: 'authed',
       shellPath: `/api/ui/campaigns/${campId}/shell?tab=orders`,
@@ -262,7 +274,170 @@ function normalizePrefix(prefix: string, raw: string): string {
   return `${prefix}#${decoded}`;
 }
 
+const ENTITY_ID_PREFIXES = [
+  'UNIT#',
+  'UC#',
+  'EVENT#',
+  'CAMPAIGN#',
+  'PROFILE#',
+  'CATALOG#',
+  'ACCOUNT#',
+  'ORDER#',
+  'WE_OWE#',
+  'PM#',
+];
+
+export function stripIdPrefix(raw: string): string {
+  const decoded = safeDecodeSegment(raw);
+  const prefix = ENTITY_ID_PREFIXES.find((candidate) => decoded.startsWith(candidate));
+  const unprefixed = prefix ? decoded.slice(prefix.length) : decoded;
+  return unprefixed.slice(unprefixed.lastIndexOf('#') + 1);
+}
+
+function trimTrailingSlashes(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+}
+
+function stripUrlExtras(pathname: string): string {
+  const cut = pathname.search(/[?#]/);
+  return cut === -1 ? pathname : pathname.slice(0, cut);
+}
+
+function extractEmbeddedSearch(pathname: string): string {
+  const qIndex = pathname.indexOf('?');
+  if (qIndex === -1) return '';
+  const hIndex = pathname.indexOf('#', qIndex);
+  return hIndex === -1 ? pathname.slice(qIndex) : pathname.slice(qIndex, hIndex);
+}
+
+const DYNAMIC_ID_INDEX_RULES: ReadonlyArray<readonly [RegExp, readonly number[]]> = [
+  [/^\/units\/[^/]+\/campaigns\/[^/]+\/show-sells\//, [2, 4, 6]],
+  [/^\/units\/[^/]+\/campaigns\//, [2, 4]],
+  [/^\/units\//, [2]],
+  [/^\/scouts\/[^/]+\/campaigns\/[^/]+\/orders\/[^/]+\/edit/, [2, 4, 6]],
+  [/^\/scouts\/[^/]+\/campaigns\//, [2, 4]],
+  [/^\/scouts\//, [2]],
+  [/^\/catalogs\//, [2]],
+  [/^\/admin\/user-data\//, [3]],
+  [/^\/campaign-reports\/unit\//, [3, 4]],
+  [/^\/campaigns\//, [2]],
+];
+
+function normalizeDynamicIds(pathname: string): string {
+  const rule = DYNAMIC_ID_INDEX_RULES.find(([pattern]) => pattern.test(pathname));
+  if (!rule) return pathname;
+  const segments = pathname.split('/');
+  for (const idx of rule[1]) {
+    if (segments[idx]) segments[idx] = encodeBareId(segments[idx]);
+  }
+  return segments.join('/');
+}
+
+const UC_LEGACY_TAB_MAP = new Map<string, string>([
+  ['overview', 'overview'],
+  ['inventory', 'inventory'],
+  ['fulfillment', 'fulfillment'],
+  ['show-sells', 'show-sells'],
+  ['showSells', 'show-sells'],
+  ['we-owe', 'we-owe'],
+  ['weOwe', 'we-owe'],
+  ['reports', 'reports'],
+]);
+
+function legacyUnitTabPath(segments: string[], tab: string): string | null {
+  if (segments.length !== 2) return null;
+  return UNIT_DETAIL_TABS.has(tab) ? `/units/${segments[1]}/${tab}` : null;
+}
+
+function legacyUcTabPath(segments: string[], tab: string): string | null {
+  if (segments.length !== 4 || segments[2] !== 'campaigns') return null;
+  const mapped = UC_LEGACY_TAB_MAP.get(tab);
+  return mapped ? `/units/${segments[1]}/campaigns/${segments[3]}/${mapped}` : null;
+}
+
+function legacySsTabPath(segments: string[], tab: string): string | null {
+  if (segments.length !== 6 || segments[2] !== 'campaigns' || segments[4] !== 'show-sells') return null;
+  return SHOW_AND_SELL_TABS.has(tab) ? `/units/${segments[1]}/campaigns/${segments[3]}/show-sells/${segments[5]}/${tab}` : null;
+}
+
+function legacyTabRoute(pathname: string, segments: string[], params: URLSearchParams): string | null {
+  const tab = params.get('tab');
+  if (tab === null || !pathname.startsWith('/units/')) return null;
+  return legacyUnitTabPath(segments, tab) ?? legacyUcTabPath(segments, tab) ?? legacySsTabPath(segments, tab);
+}
+
+function legacyJoinRoute(pathname: string, params: URLSearchParams): string | null {
+  if (pathname !== '/join') return null;
+  const code = (params.get('code') ?? '').trim();
+  return JOIN_CODE_RE.test(code) ? `/join/${encodeURIComponent(code)}` : null;
+}
+
+function buildAcceptInviteCanonicalPath(rawMode: string | null, rawCode: string | null): string {
+  const mode = rawMode && ACCEPT_INVITE_MODES.has(rawMode) ? rawMode : 'profile';
+  const code = (rawCode ?? '').trim();
+  return code ? `/accept-invite/${mode}/${encodeURIComponent(code)}` : `/accept-invite/${mode}`;
+}
+
+function legacyAcceptInviteRoute(pathname: string, params: URLSearchParams): string | null {
+  if (pathname !== '/accept-invite') return null;
+  const rawMode = params.get('mode');
+  const rawCode = params.get('code');
+  if (rawMode === null && rawCode === null) return null;
+  return buildAcceptInviteCanonicalPath(rawMode, rawCode);
+}
+
+function legacyCampaignReportUnitPath(params: URLSearchParams): string | null {
+  const unitId = stripIdPrefix((params.get('unitId') ?? '').trim());
+  const ucId = stripIdPrefix((params.get('unitCampaignId') ?? '').trim());
+  if (!unitId) return null;
+  return ucId
+    ? `/campaign-reports/unit/${encodeURIComponent(unitId)}/${encodeURIComponent(ucId)}`
+    : `/campaign-reports/unit/${encodeURIComponent(unitId)}`;
+}
+
+function legacyCampaignReportsRoute(pathname: string, params: URLSearchParams): string | null {
+  if (pathname !== '/campaign-reports') return null;
+  if (params.get('mode') === 'scout') return '/campaign-reports/scout';
+  return legacyCampaignReportUnitPath(params);
+}
+
+function normalizeLegacyQueryRoute(pathname: string, search: string): string | null {
+  if (!search) return null;
+  const params = new URLSearchParams(search);
+  const segments = pathname.split('/').filter((s) => s.length > 0);
+  return (
+    legacyTabRoute(pathname, segments, params) ??
+    legacyJoinRoute(pathname, params) ??
+    legacyAcceptInviteRoute(pathname, params) ??
+    legacyCampaignReportsRoute(pathname, params)
+  );
+}
+
+function stripIdQueryParam(params: URLSearchParams, key: string): void {
+  const value = params.get(key);
+  if (value !== null) params.set(key, stripIdPrefix(value));
+}
+
+function normalizeCreateCampaignSearch(pathname: string, search: string): string {
+  if (pathname !== '/create-campaign' || !search) return search;
+  const params = new URLSearchParams(search);
+  for (const key of ['profileId', 'catalogId']) stripIdQueryParam(params, key);
+  const next = params.toString();
+  return next ? `?${next}` : '';
+}
+
+export function normalizeCanonicalUrl(pathname: string, search: string, hash: string): string {
+  const cleanInputPath = trimTrailingSlashes(stripUrlExtras(pathname));
+  const legacyPath = normalizeLegacyQueryRoute(cleanInputPath, search);
+  const finalPath = normalizeDynamicIds(legacyPath ?? cleanInputPath);
+  const finalSearch = legacyPath ? '' : normalizeCreateCampaignSearch(cleanInputPath, search);
+  return `${finalPath}${finalSearch}${hash}`;
+}
+
 function normalizeShellKey(rawKey: string): string {
+  if (rawKey.startsWith('unit|')) {
+    return `unit|${normalizePrefix('UNIT', stripIdPrefix(rawKey.slice(5)))}`;
+  }
   const parts = rawKey.split('|');
   if (parts.length === 2) {
     return `${normalizePrefix('UNIT', parts[0])}|${normalizePrefix('UC', parts[1])}`;
@@ -289,14 +464,16 @@ function isUnitCampaignTab(value: string): value is UnitCampaignTab {
 }
 
 function buildUnitCampaignRoute(uidRaw: string, ucIdRaw: string, tab: UnitCampaignTab): ResolvedRoute {
-  const uid = safeEncodeSegment(uidRaw);
-  const ucId = safeEncodeSegment(ucIdRaw);
+  const bareUid = stripIdPrefix(uidRaw);
+  const bareUcId = stripIdPrefix(ucIdRaw);
+  const uid = encodeURIComponent(bareUid);
+  const ucId = encodeURIComponent(bareUcId);
   return {
     kind: 'authed',
     shellPath: `/api/ui/units/${uid}/campaigns/${ucId}/shell?tab=${tab}`,
     apiPath: UNIT_CAMPAIGN_TAB_ROUTES[tab](uid, ucId),
     panelId: UNIT_CAMPAIGN_PANEL_ID,
-    shellKey: `${normalizePrefix('UNIT', uidRaw)}|${normalizePrefix('UC', ucIdRaw)}`,
+    shellKey: `${normalizePrefix('UNIT', bareUid)}|${normalizePrefix('UC', bareUcId)}`,
     activeTab: tab,
   };
 }
@@ -310,7 +487,10 @@ function matchUnitCampaignTabRoute(pathname: string): ResolvedRoute | null {
 const SHOW_AND_SELL_TABS = new Set(['slots', 'allocations', 'sales', 'print', 'finalization', 'report']);
 
 function buildShowAndSellRoute(uidRaw: string, ucIdRaw: string, ssIdRaw: string, tab: string): ResolvedRoute {
-  const ssId = safeEncodeSegment(ssIdRaw);
+  const bareUid = stripIdPrefix(uidRaw);
+  const bareUcId = stripIdPrefix(ucIdRaw);
+  const bareSsId = stripIdPrefix(ssIdRaw);
+  const ssId = encodeURIComponent(bareSsId);
   const apiPath =
     tab === 'report' ? `/api/ui/datasets/show-and-sells/${ssId}/report` : `/api/ui/show-and-sells/${ssId}/${tab}`;
   return {
@@ -318,9 +498,35 @@ function buildShowAndSellRoute(uidRaw: string, ucIdRaw: string, ssIdRaw: string,
     shellPath: `/api/ui/show-and-sells/${ssId}/shell?tab=${tab}`,
     apiPath,
     panelId: SHOW_AND_SELL_PANEL_ID,
-    shellKey: `ss|${normalizePrefix('UNIT', uidRaw)}|${normalizePrefix('UC', ucIdRaw)}|${normalizePrefix('EVENT', ssIdRaw)}`,
+    shellKey: `ss|${normalizePrefix('UNIT', bareUid)}|${normalizePrefix('UC', bareUcId)}|${normalizePrefix('EVENT', bareSsId)}`,
     activeTab: tab,
   };
+}
+
+function buildUnitDetailRoute(uidRaw: string, tab: string): ResolvedRoute {
+  const bareUid = stripIdPrefix(uidRaw);
+  const uid = encodeURIComponent(bareUid);
+  return {
+    kind: 'authed',
+    shellPath: `/api/ui/units/${uid}/shell?tab=${tab}`,
+    apiPath: `/api/ui/units/${uid}/tab/${tab}`,
+    panelId: UNIT_DETAIL_PANEL_ID,
+    shellKey: `unit|${normalizePrefix('UNIT', bareUid)}`,
+    activeTab: tab,
+  };
+}
+
+function matchUnitDetailTabRoute(pathname: string): ResolvedRoute | null {
+  const match = /^\/units\/([^/]+)\/([^/]+)\/?$/.exec(pathname);
+  if (!match || !UNIT_DETAIL_TABS.has(match[2])) return null;
+  return buildUnitDetailRoute(match[1], match[2]);
+}
+
+function matchAcceptInviteRoute(pathname: string): ResolvedRoute | null {
+  const match = /^\/accept-invite\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
+  if (!match || !ACCEPT_INVITE_MODES.has(match[1])) return null;
+  const codePart = match[2] ? `&code=${safeEncodeSegment(match[2])}` : '';
+  return { kind: 'authed', apiPath: `/api/ui/account/accept-invite?mode=${match[1]}${codePart}` };
 }
 
 function matchShowAndSellRoute(pathname: string): ResolvedRoute | null {
@@ -344,7 +550,7 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
     })),
   (p) =>
     matchRegex(p, /^\/scouts\/([^/]+)\/campaigns\/?$/, (m) => {
-      const pid = safeEncodeSegment(m[1]);
+      const pid = encodeBareId(m[1]);
       return {
         kind: 'authed',
         shellPath: `/api/ui/profiles/${pid}/campaigns-shell`,
@@ -355,31 +561,40 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
   (p) =>
     matchRegex(p, /^\/scouts\/([^/]+)\/manage\/?$/, (m) => ({
       kind: 'authed',
-      apiPath: `/api/ui/profiles/${safeEncodeSegment(m[1])}/manage`,
+      apiPath: `/api/ui/profiles/${encodeBareId(m[1])}/manage`,
     })),
   resolveCampaignSubRoute,
   (p) =>
     matchRegex(p, /^\/catalogs\/([^/]+)\/preview\/?$/, (m) => ({
       kind: 'authed',
-      apiPath: `/api/ui/catalogs/${safeEncodeSegment(m[1])}/preview`,
+      apiPath: `/api/ui/catalogs/${encodeBareId(m[1])}/preview`,
     })),
   (p) =>
     matchRegex(p, /^\/campaigns\/([^/]+)\/opportunities\/?$/, (m) => ({
       kind: 'authed',
-      apiPath: `/api/ui/show-and-sells/campaigns/${safeEncodeSegment(m[1])}/opportunities`,
+      apiPath: `/api/ui/show-and-sells/campaigns/${encodeBareId(m[1])}/opportunities`,
     })),
+  (p) =>
+    matchRegex(p, /^\/campaign-reports\/[^/]+(?:\/.*)?$/, () => ({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports',
+    })),
+  (p) =>
+    matchRegex(p, /^\/join\/([^/]+)\/?$/, (m) => ({
+      kind: 'authed',
+      apiPath: `/api/ui/units/join?code=${safeEncodeSegment(m[1])}`,
+    })),
+  matchAcceptInviteRoute,
   matchShowAndSellRoute,
   matchUnitCampaignTabRoute,
   (p) =>
     matchRegex(p, /^\/units\/([^/]+)\/campaigns\/([^/]+)\/?$/, (m) => buildUnitCampaignRoute(m[1], m[2], 'overview')),
+  matchUnitDetailTabRoute,
   (p) =>
-    matchRegex(p, /^\/units\/([^/]+)\/?$/, (m) => ({
-      kind: 'authed',
-      apiPath: `/api/ui/units/${safeEncodeSegment(m[1])}`,
-    })),
+    matchRegex(p, /^\/units\/([^/]+)\/?$/, (m) => buildUnitDetailRoute(m[1], 'settings')),
   (p) =>
     matchRegex(p, /^\/admin\/user-data\/([^/]+)\/?$/, (m) => {
-      const id = safeEncodeSegment(m[1]);
+      const id = encodeBareId(m[1]);
       return {
         kind: 'authed',
         shellPath: `/api/ui/admin/users/${id}/shell?defer=1`,
@@ -468,10 +683,17 @@ async function ensureShellFrame(root: HTMLElement, seq: number): Promise<HTMLEle
 
 const OPPORTUNITIES_PATH_RE = /^\/campaigns\/[^/]+\/opportunities\/?$/;
 
+const SETTINGS_ALIAS_PATH_RE = /^\/account\/settings(?:\/|$)/;
+
+function isAliasNavActive(nav: string, clean: string): boolean {
+  if (nav === '/settings' && SETTINGS_ALIAS_PATH_RE.test(clean)) return true;
+  return nav === '/scouts' && OPPORTUNITIES_PATH_RE.test(clean);
+}
+
 function isNavItemActive(nav: string | null, clean: string): boolean {
   if (!nav) return false;
   if (clean === nav || clean.startsWith(`${nav}/`)) return true;
-  return nav === '/scouts' && OPPORTUNITIES_PATH_RE.test(clean);
+  return isAliasNavActive(nav, clean);
 }
 
 export function syncActiveNav(pathname: string): void {
@@ -647,7 +869,12 @@ async function renderAuthedRoute(
   await loadShellAuthedPage(mainEl, { ...route, shellPath: route.shellPath }, seq);
 }
 
-async function dispatchRoute(root: HTMLElement, route: ResolvedRoute, seq: number): Promise<void> {
+async function dispatchRoute(
+  root: HTMLElement,
+  route: ResolvedRoute,
+  seq: number,
+  currentPath: string,
+): Promise<void> {
   if (route.kind === 'unknown') {
     window.history.replaceState({}, '', '/');
     renderStaticPage(root, 'landing');
@@ -661,7 +888,7 @@ async function dispatchRoute(root: HTMLElement, route: ResolvedRoute, seq: numbe
     await renderPublicApiPage(root, route.apiPath, seq);
     return;
   }
-  await renderAuthedRoute(root, route, `${window.location.pathname}${window.location.search}`, seq);
+  await renderAuthedRoute(root, route, currentPath, seq);
 }
 
 function scrollToCurrentHash(): void {
@@ -671,17 +898,30 @@ function scrollToCurrentHash(): void {
   target?.scrollIntoView?.();
 }
 
+function resolveRenderTarget(pathname: string): { pathname: string; currentPath: string } {
+  const explicitPath = stripUrlExtras(pathname);
+  if (explicitPath === window.location.pathname) {
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    const canonical = normalizeCanonicalUrl(window.location.pathname, window.location.search, window.location.hash);
+    if (canonical !== current) window.history.replaceState({}, '', canonical);
+    return { pathname: window.location.pathname, currentPath: `${window.location.pathname}${window.location.search}` };
+  }
+  const canonical = normalizeCanonicalUrl(explicitPath, extractEmbeddedSearch(pathname), '');
+  return { pathname: stripUrlExtras(canonical), currentPath: canonical };
+}
+
 export async function renderCurrentRoute(pathname = window.location.pathname): Promise<void> {
   const seq = ++renderSeq;
   restoreModalDrawerIfNoOpenDialog();
-  const route = resolveRoute(pathname);
+  const target = resolveRenderTarget(pathname);
+  const route = resolveRoute(target.pathname);
   if (route.kind === 'public-api') {
     unmountDevFooter();
   } else {
     setRobotsNoIndex(false);
     mountDevFooter();
   }
-  await dispatchRoute(getAppRoot(), route, seq);
+  await dispatchRoute(getAppRoot(), route, seq, target.currentPath);
   if (seq === renderSeq) {
     scrollActiveTabIntoView(document);
     scrollToCurrentHash();
@@ -697,8 +937,13 @@ function updateHistoryState(safePath: string, replace: boolean): void {
   window.history.pushState({}, '', safePath);
 }
 
+function toCanonicalNavigationTarget(safePath: string): string {
+  const url = new URL(safePath, window.location.origin);
+  return normalizeCanonicalUrl(url.pathname, url.search, url.hash);
+}
+
 export function navigate(path: string, replace = false): void {
-  const safePath = sanitizeRedirect(path, '/home');
+  const safePath = toCanonicalNavigationTarget(sanitizeRedirect(path, '/home'));
   updateHistoryState(safePath, replace);
   if (!window.location.hash) {
     window.scrollTo?.(0, 0);

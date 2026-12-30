@@ -6760,3 +6760,81 @@ kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined:active {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* Phase 7: 3-mode invite segmented bar, join QR, unit not-found & QR preview */
+.kw-segmented-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #595959;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.kw-segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1a1a1a;
+  font: inherit;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.kw-segmented-btn:hover {
+  background: #f3f3f3;
+  color: #1a1a1a;
+}
+
+.kw-segmented-btn:focus-visible {
+  outline: 2px solid #005a9c;
+  outline-offset: 2px;
+}
+
+.kw-segmented-btn--active,
+.kw-segmented-btn--active:hover {
+  background: #00265e;
+  color: #ffffff;
+}
+
+.kw-join-qr {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.kw-join-qr__img {
+  display: block;
+  width: 220px;
+  height: 220px;
+  max-width: 100%;
+}
+
+.kw-unit-not-found {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 32px 16px;
+  text-align: center;
+  color: #1a1a1a;
+}
+
+.kw-qr-preview-img {
+  display: block;
+  width: 240px;
+  height: 240px;
+  max-width: 100%;
+  object-fit: contain;
+  margin: 0 auto;
+}

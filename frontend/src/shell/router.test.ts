@@ -10,6 +10,7 @@ import {
   getCurrentRenderSeq,
   installRouterListeners,
   navigate,
+  normalizeCanonicalUrl,
   openModalDialog,
   renderCurrentRoute,
   resolveRoute,
@@ -17,6 +18,7 @@ import {
   rotateFormIdempotencyKey,
   seedTargetRenderSeq,
   setModalDrawerHidden,
+  stripIdPrefix,
   syncActiveNav,
 } from './router';
 
@@ -100,13 +102,13 @@ describe('shell/router', () => {
     expect(resolveRoute('/home')).toEqual({ kind: 'authed', apiPath: '/api/ui/account/home' });
     expect(resolveRoute('/scouts/PROFILE%23abc/campaigns')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/profiles/PROFILE%23abc/campaigns-shell',
-      apiPath: '/api/ui/campaigns/by-profile/PROFILE%23abc',
+      shellPath: '/api/ui/profiles/abc/campaigns-shell',
+      apiPath: '/api/ui/campaigns/by-profile/abc',
       panelId: 'kw-profile-campaigns-panel',
     });
     expect(resolveRoute('/scouts/PROFILE#raw/manage')).toEqual({
       kind: 'authed',
-      apiPath: '/api/ui/profiles/PROFILE%23raw/manage',
+      apiPath: '/api/ui/profiles/raw/manage',
     });
     expect(resolveRoute('/scouts/p1/campaigns/c1')).toEqual({
       kind: 'authed',
@@ -142,47 +144,113 @@ describe('shell/router', () => {
     });
     expect(resolveRoute('/catalogs/CATALOG%231/preview')).toEqual({
       kind: 'authed',
-      apiPath: '/api/ui/catalogs/CATALOG%231/preview',
+      apiPath: '/api/ui/catalogs/1/preview',
     });
     expect(resolveRoute('/units')).toEqual({ kind: 'authed', apiPath: '/api/ui/units' });
     expect(resolveRoute('/join')).toEqual({ kind: 'authed', apiPath: '/api/ui/units/join' });
-    expect(resolveRoute('/units/UNIT%231')).toEqual({ kind: 'authed', apiPath: '/api/ui/units/UNIT%231' });
-    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232')).toEqual({
+    expect(resolveRoute('/join/ABCD1234')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=overview',
-      apiPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232',
+      apiPath: '/api/ui/units/join?code=ABCD1234',
+    });
+    for (const tab of ['settings', 'access', 'payments', 'campaigns']) {
+      const expected = {
+        kind: 'authed',
+        shellPath: `/api/ui/units/u1/shell?tab=${tab}`,
+        apiPath: `/api/ui/units/u1/tab/${tab}`,
+        panelId: 'kw-unit-tab-panel',
+        shellKey: 'unit|UNIT#u1',
+        activeTab: tab,
+      };
+      expect(resolveRoute(`/units/u1/${tab}`)).toEqual(expected);
+      expect(resolveRoute(`/units/UNIT%23u1/${tab}`)).toEqual(expected);
+    }
+    expect(resolveRoute('/units/u1')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/u1/shell?tab=settings',
+      apiPath: '/api/ui/units/u1/tab/settings',
+      panelId: 'kw-unit-tab-panel',
+      shellKey: 'unit|UNIT#u1',
+      activeTab: 'settings',
+    });
+    expect(resolveRoute('/units/UNIT%231')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/1/shell?tab=settings',
+      apiPath: '/api/ui/units/1/tab/settings',
+      panelId: 'kw-unit-tab-panel',
+      shellKey: 'unit|UNIT#1',
+      activeTab: 'settings',
+    });
+    expect(resolveRoute('/accept-invite')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/account/accept-invite?mode=profile',
+    });
+    for (const mode of ['profile', 'unit', 'unit-campaign']) {
+      expect(resolveRoute(`/accept-invite/${mode}`)).toEqual({
+        kind: 'authed',
+        apiPath: `/api/ui/account/accept-invite?mode=${mode}`,
+      });
+      expect(resolveRoute(`/accept-invite/${mode}/CODE-1`)).toEqual({
+        kind: 'authed',
+        apiPath: `/api/ui/account/accept-invite?mode=${mode}&code=CODE-1`,
+      });
+    }
+    expect(resolveRoute('/accept-invite/bogus')).toEqual({ kind: 'unknown' });
+    expect(resolveRoute('/show-sells')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/show-and-sells/hub',
+    });
+    expect(resolveRoute('/show-sells/past')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/show-and-sells/hub?past=1',
+    });
+    expect(resolveRoute('/campaign-reports')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports',
+    });
+    expect(resolveRoute('/campaign-reports/scout')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports',
+    });
+    expect(resolveRoute('/campaign-reports/unit/u1/uc1')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports',
+    });
+    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=overview',
+      apiPath: '/api/ui/units/1/campaigns/2',
       panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|CAMP#2',
+      shellKey: 'UNIT#1|UC#2',
       activeTab: 'overview',
     });
-    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/overview')).toEqual({
+    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/overview')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=overview',
-      apiPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=overview',
+      apiPath: '/api/ui/units/1/campaigns/2',
       panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|CAMP#2',
+      shellKey: 'UNIT#1|UC#2',
       activeTab: 'overview',
     });
-    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/inventory')).toEqual({
+    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/inventory')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=inventory',
-      apiPath: '/api/ui/inventory/unit-campaigns/CAMP%232/panel',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=inventory',
+      apiPath: '/api/ui/inventory/unit-campaigns/2/panel',
       panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|CAMP#2',
+      shellKey: 'UNIT#1|UC#2',
       activeTab: 'inventory',
     });
-    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/fulfillment')).toEqual({
+    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/fulfillment')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=fulfillment',
-      apiPath: '/api/ui/inventory/unit-campaigns/CAMP%232/fulfillment',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=fulfillment',
+      apiPath: '/api/ui/inventory/unit-campaigns/2/fulfillment',
       panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|CAMP#2',
+      shellKey: 'UNIT#1|UC#2',
       activeTab: 'fulfillment',
     });
     expect(resolveRoute('/units/UNIT#1/campaigns/UC#2/inventory')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
-      apiPath: '/api/ui/inventory/unit-campaigns/UC%232/panel',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=inventory',
+      apiPath: '/api/ui/inventory/unit-campaigns/2/panel',
       panelId: 'kw-uc-tab-panel',
       shellKey: 'UNIT#1|UC#2',
       activeTab: 'inventory',
@@ -197,8 +265,8 @@ describe('shell/router', () => {
     });
     expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/we-owe')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=we-owe',
-      apiPath: '/api/ui/show-and-sells/unit-campaigns/UC%232/we-owe',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=we-owe',
+      apiPath: '/api/ui/show-and-sells/unit-campaigns/2/we-owe',
       panelId: 'kw-uc-tab-panel',
       shellKey: 'UNIT#1|UC#2',
       activeTab: 'we-owe',
@@ -213,8 +281,8 @@ describe('shell/router', () => {
     });
     expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/reports')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=reports',
-      apiPath: '/api/ui/datasets/unit-campaigns/UC%232/reports',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=reports',
+      apiPath: '/api/ui/datasets/unit-campaigns/2/reports',
       panelId: 'kw-uc-tab-panel',
       shellKey: 'UNIT#1|UC#2',
       activeTab: 'reports',
@@ -222,11 +290,11 @@ describe('shell/router', () => {
     for (const tab of ['slots', 'allocations', 'sales', 'print', 'finalization', 'report']) {
       const apiPath =
         tab === 'report'
-          ? '/api/ui/datasets/show-and-sells/EVENT%233/report'
-          : `/api/ui/show-and-sells/EVENT%233/${tab}`;
+          ? '/api/ui/datasets/show-and-sells/3/report'
+          : `/api/ui/show-and-sells/3/${tab}`;
       expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/show-sells/EVENT%233/${tab}`)).toEqual({
         kind: 'authed',
-        shellPath: `/api/ui/show-and-sells/EVENT%233/shell?tab=${tab}`,
+        shellPath: `/api/ui/show-and-sells/3/shell?tab=${tab}`,
         apiPath,
         panelId: 'kw-ss-tab-panel',
         shellKey: 'ss|UNIT#1|UC#2|EVENT#3',
@@ -234,17 +302,17 @@ describe('shell/router', () => {
       });
     }
     expect(resolveRoute('/units/u1/campaigns/uc2/show-sells/ev3/unknown')).toEqual({ kind: 'unknown' });
-    expect(resolveRoute('/campaigns/CAMP%231/opportunities/')).toEqual({
+    expect(resolveRoute('/campaigns/CAMPAIGN%231/opportunities/')).toEqual({
       kind: 'authed',
-      apiPath: '/api/ui/show-and-sells/campaigns/CAMP%231/opportunities',
+      apiPath: '/api/ui/show-and-sells/campaigns/1/opportunities',
     });
     expect(resolveRoute('/units/u1/campaigns/uc1/unknown')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u1/campaigns/uc1/toString')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u-1/reports')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/admin/user-data/ACCOUNT%239')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/admin/users/ACCOUNT%239/shell?defer=1',
-      apiPath: '/api/ui/admin/users/ACCOUNT%239/tab/profiles?counts=1',
+      shellPath: '/api/ui/admin/users/9/shell?defer=1',
+      apiPath: '/api/ui/admin/users/9/tab/profiles?counts=1',
       panelId: 'kw-user-data-tab-panel',
     });
     expect(resolveRoute('/does-not-exist')).toEqual({ kind: 'unknown' });
@@ -752,9 +820,10 @@ describe('shell/router', () => {
 
     window.history.replaceState({}, '', '/create-campaign?catalogId=CATALOG%231');
     await renderCurrentRoute('/create-campaign');
+    expect(window.location.pathname + window.location.search).toBe('/create-campaign?catalogId=1');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/campaigns/create?catalogId=CATALOG%231',
+      '/api/ui/campaigns/create?catalogId=1',
       expect.objectContaining({ target: main, swap: 'innerHTML' }),
     );
 
@@ -1137,7 +1206,7 @@ describe('shell/router', () => {
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/inventory/unit-campaigns/UC%232/panel',
+      '/api/ui/inventory/unit-campaigns/2/panel',
       expect.objectContaining({ target: panel, swap: 'innerHTML' }),
     );
     const invTab = shellRoot.querySelector('[data-kw-tab="inventory"]')!;
@@ -1155,7 +1224,7 @@ describe('shell/router', () => {
     await vi.waitFor(() => {
       expect(ajaxSpy).toHaveBeenCalledWith(
         'get',
-        '/api/ui/inventory/unit-campaigns/UC%232/fulfillment',
+        '/api/ui/inventory/unit-campaigns/2/fulfillment',
         expect.objectContaining({ target: panel, swap: 'innerHTML' }),
       );
     });
@@ -1199,7 +1268,7 @@ describe('shell/router', () => {
     await renderCurrentRoute('/units/UNIT%231/campaigns/UC%2399/overview');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/units/UNIT%231/campaigns/UC%2399/shell?tab=overview',
+      '/api/ui/units/1/campaigns/99/shell?tab=overview',
       expect.objectContaining({ target: main }),
     );
 
@@ -1210,7 +1279,7 @@ describe('shell/router', () => {
     await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
+      '/api/ui/units/1/campaigns/2/shell?tab=inventory',
       expect.objectContaining({ target: main }),
     );
 
@@ -1229,7 +1298,7 @@ describe('shell/router', () => {
     await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
+      '/api/ui/units/1/campaigns/2/shell?tab=inventory',
       expect.objectContaining({ target: main }),
     );
   });
@@ -1291,7 +1360,7 @@ describe('shell/router', () => {
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/show-and-sells/EVENT%23ev3/sales',
+      '/api/ui/show-and-sells/ev3/sales',
       expect.objectContaining({ target: panel }),
     );
     expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
@@ -1305,7 +1374,7 @@ describe('shell/router', () => {
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/show-and-sells/EVENT%23ev3/sales',
+      '/api/ui/show-and-sells/ev3/sales',
       expect.objectContaining({ target: panel }),
     );
 
@@ -1372,5 +1441,242 @@ describe('shell/router', () => {
     navigate('/privacy');
     expect(replaceSpy).toHaveBeenCalledWith({}, '', '/privacy');
     expect(pushSpy).not.toHaveBeenCalled();
+  });
+
+  it('stripIdPrefix strips entity prefixes once and returns suffix of compound order IDs', () => {
+    for (const prefix of [
+      'UNIT#',
+      'UC#',
+      'EVENT#',
+      'CAMPAIGN#',
+      'PROFILE#',
+      'CATALOG#',
+      'ACCOUNT#',
+      'ORDER#',
+      'WE_OWE#',
+      'PM#',
+    ]) {
+      expect(stripIdPrefix(`${prefix}abc-123`)).toBe('abc-123');
+      expect(stripIdPrefix(`${encodeURIComponent(prefix)}abc-123`)).toBe('abc-123');
+    }
+    expect(stripIdPrefix('ORDER%23camp1%23ord9')).toBe('ord9');
+    expect(stripIdPrefix('u1')).toBe('u1');
+    expect(stripIdPrefix('%E0%A4%A')).toBe('%E0%A4%A');
+    expect(stripIdPrefix('CAMP%232')).toBe('2');
+  });
+
+  it('normalizeCanonicalUrl rewrites legacy query routes and strips dynamic ID prefixes', () => {
+    for (const tab of ['settings', 'access', 'payments', 'campaigns']) {
+      expect(normalizeCanonicalUrl('/units/UNIT%23u1', `?tab=${tab}`, '')).toBe(`/units/u1/${tab}`);
+    }
+    expect(normalizeCanonicalUrl('/units/UNIT%23u1', '?tab=unknown', '')).toBe('/units/u1?tab=unknown');
+    expect(normalizeCanonicalUrl('/units/UNIT%23u1', '', '')).toBe('/units/u1');
+    expect(normalizeCanonicalUrl('/units/UNIT%23u1/access/', '', '')).toBe('/units/u1/access');
+    expect(normalizeCanonicalUrl('/', '', '')).toBe('/');
+
+    const ucBase = '/units/UNIT%23u1/campaigns/UC%23uc1';
+    expect(normalizeCanonicalUrl(ucBase, '', '')).toBe('/units/u1/campaigns/uc1');
+    for (const [rawTab, mapped] of [
+      ['overview', 'overview'],
+      ['inventory', 'inventory'],
+      ['fulfillment', 'fulfillment'],
+      ['show-sells', 'show-sells'],
+      ['showSells', 'show-sells'],
+      ['we-owe', 'we-owe'],
+      ['weOwe', 'we-owe'],
+      ['reports', 'reports'],
+    ]) {
+      expect(normalizeCanonicalUrl(ucBase, `?tab=${rawTab}`, '')).toBe(
+        `/units/u1/campaigns/uc1/${mapped}`,
+      );
+    }
+    expect(normalizeCanonicalUrl(ucBase, '?tab=nope', '')).toBe('/units/u1/campaigns/uc1?tab=nope');
+    expect(normalizeCanonicalUrl('/units/u1/foo/uc1', '?tab=inventory', '')).toBe('/units/u1/foo/uc1?tab=inventory');
+    expect(normalizeCanonicalUrl(`${ucBase}/show-sells/EVENT%23e1`, '?tab=sales', '#panel')).toBe(
+      '/units/u1/campaigns/uc1/show-sells/e1/sales#panel',
+    );
+    expect(normalizeCanonicalUrl(`${ucBase}/show-sells/EVENT%23e1`, '?tab=bogus', '')).toBe(
+      '/units/u1/campaigns/uc1/show-sells/e1?tab=bogus',
+    );
+    expect(normalizeCanonicalUrl(`${ucBase}/foo/e1`, '?tab=sales', '')).toBe(
+      '/units/u1/campaigns/uc1/foo/e1?tab=sales',
+    );
+    expect(normalizeCanonicalUrl(`${ucBase}/show-sells`, '?tab=sales', '')).toBe(
+      '/units/u1/campaigns/uc1/show-sells?tab=sales',
+    );
+    expect(normalizeCanonicalUrl(`${ucBase}/show-sells/e1/slots`, '?tab=sales', '')).toBe(
+      '/units/u1/campaigns/uc1/show-sells/e1/slots?tab=sales',
+    );
+    expect(normalizeCanonicalUrl('/home', '?tab=orders', '')).toBe('/home?tab=orders');
+    expect(normalizeCanonicalUrl('/units/u1', '?foo=1', '')).toBe('/units/u1?foo=1');
+    expect(normalizeCanonicalUrl('/home', '?foo=1', '')).toBe('/home?foo=1');
+
+    expect(normalizeCanonicalUrl('/join', '?code=ABCD1234', '')).toBe('/join/ABCD1234');
+    expect(normalizeCanonicalUrl('/join', '?code=%20ABCD1234%20', '')).toBe('/join/ABCD1234');
+    expect(normalizeCanonicalUrl('/join', '?code=../bad', '')).toBe('/join?code=../bad');
+
+    expect(normalizeCanonicalUrl('/accept-invite', '?mode=unit&code=U123', '')).toBe('/accept-invite/unit/U123');
+    expect(normalizeCanonicalUrl('/accept-invite', '?mode=unit-campaign', '')).toBe('/accept-invite/unit-campaign');
+    expect(normalizeCanonicalUrl('/accept-invite', '?code=P123', '')).toBe('/accept-invite/profile/P123');
+    expect(normalizeCanonicalUrl('/accept-invite', '?mode=bogus&code=C%20D', '')).toBe(
+      '/accept-invite/profile/C%20D',
+    );
+    expect(normalizeCanonicalUrl('/accept-invite', '?mode=bogus', '')).toBe('/accept-invite/profile');
+    expect(normalizeCanonicalUrl('/accept-invite', '?mode=unit&code=', '')).toBe('/accept-invite/unit');
+    expect(normalizeCanonicalUrl('/accept-invite', '', '')).toBe('/accept-invite');
+
+    expect(normalizeCanonicalUrl('/campaign-reports', '?mode=scout', '')).toBe('/campaign-reports/scout');
+    expect(
+      normalizeCanonicalUrl('/campaign-reports', '?unitId=UNIT%23u1&unitCampaignId=UC%23uc1', ''),
+    ).toBe('/campaign-reports/unit/u1/uc1');
+    expect(normalizeCanonicalUrl('/campaign-reports', '?unitId=UNIT%23u1', '')).toBe('/campaign-reports/unit/u1');
+    expect(normalizeCanonicalUrl('/campaign-reports', '?mode=other', '')).toBe('/campaign-reports?mode=other');
+
+    expect(
+      normalizeCanonicalUrl(
+        '/create-campaign',
+        '?profileId=PROFILE%23p1&catalogId=CATALOG%23c1&unitId=keep-me',
+        '',
+      ),
+    ).toBe('/create-campaign?profileId=p1&catalogId=c1&unitId=keep-me');
+    expect(normalizeCanonicalUrl('/create-campaign', '?foo=bar', '')).toBe('/create-campaign?foo=bar');
+    expect(normalizeCanonicalUrl('/create-campaign', '?', '')).toBe('/create-campaign');
+    expect(normalizeCanonicalUrl('/create-campaign', '', '')).toBe('/create-campaign');
+
+    const loginSearch = '?redirect=' + encodeURIComponent('/units?tab=access');
+    expect(normalizeCanonicalUrl('/login', loginSearch, '')).toBe('/login' + loginSearch);
+    expect(normalizeCanonicalUrl('/signup', '?email=a%40b.co', '')).toBe('/signup?email=a%40b.co');
+    expect(normalizeCanonicalUrl('/forgot-password', '?x=1', '')).toBe('/forgot-password?x=1');
+    expect(normalizeCanonicalUrl('/o/ORDER%231/tok', '', '')).toBe('/o/ORDER%231/tok');
+    expect(normalizeCanonicalUrl('/r/ORDER%231/rcv/tok', '', '')).toBe('/r/ORDER%231/rcv/tok');
+
+    expect(
+      normalizeCanonicalUrl(
+        '/scouts/PROFILE%23p1/campaigns/CAMPAIGN%23c1/orders/ORDER%23c1%23o1/edit',
+        '',
+        '',
+      ),
+    ).toBe('/scouts/p1/campaigns/c1/orders/o1/edit');
+    expect(normalizeCanonicalUrl('/scouts/PROFILE%23p1/campaigns/CAMPAIGN%23c1/orders/new', '', '')).toBe(
+      '/scouts/p1/campaigns/c1/orders/new',
+    );
+    expect(normalizeCanonicalUrl('/scouts/PROFILE%23p1/campaigns/CAMPAIGN%23c1/reports', '', '')).toBe(
+      '/scouts/p1/campaigns/c1/reports',
+    );
+    expect(normalizeCanonicalUrl('/scouts/PROFILE%23p1/campaigns', '', '')).toBe('/scouts/p1/campaigns');
+    expect(normalizeCanonicalUrl('/scouts/PROFILE%23p1/manage', '', '')).toBe('/scouts/p1/manage');
+    expect(normalizeCanonicalUrl('/catalogs/CATALOG%23cat1/preview', '', '')).toBe('/catalogs/cat1/preview');
+    expect(normalizeCanonicalUrl('/admin/user-data/ACCOUNT%23a1', '', '')).toBe('/admin/user-data/a1');
+    expect(normalizeCanonicalUrl('/campaigns/CAMPAIGN%23c1/opportunities', '', '')).toBe(
+      '/campaigns/c1/opportunities',
+    );
+    expect(normalizeCanonicalUrl('/campaign-reports/unit/UNIT%23u1', '', '')).toBe('/campaign-reports/unit/u1');
+    expect(normalizeCanonicalUrl('/campaigns//opportunities', '', '')).toBe('/campaigns//opportunities');
+  });
+
+  it('silently normalizes legacy browser URLs on render, popstate, and navigate without clobbering explicit args', async () => {
+    mountRouter();
+    const frame = installMockShellFrame();
+    document.getElementById('app')!.appendChild(frame);
+    const main = document.getElementById(bridge.MAIN_CONTENT_ID)!;
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      if (typeof url === 'string' && url.includes('/shell')) {
+        target.innerHTML = '<div id="kw-unit-tab-panel" data-kw-unit-panel></div>';
+      }
+    });
+
+    window.history.replaceState({}, '', '/units/UNIT%23u1?tab=payments');
+    await renderCurrentRoute(window.location.pathname);
+    expect(window.location.pathname + window.location.search).toBe('/units/u1/payments');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/u1/tab/payments',
+      expect.objectContaining({ target: expect.any(HTMLElement) }),
+    );
+
+    window.history.replaceState({}, '', '/join?code=ABCD1234');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(window.location.pathname).toBe('/join/ABCD1234');
+      expect(ajaxSpy).toHaveBeenCalledWith(
+        'get',
+        '/api/ui/units/join?code=ABCD1234',
+        expect.objectContaining({ target: main }),
+      );
+    });
+
+    window.history.replaceState({}, '', '/home');
+    await renderCurrentRoute('/units/UNIT%23abc/campaigns/UC%23def?tab=showSells');
+    expect(window.location.pathname).toBe('/home');
+
+    await renderCurrentRoute('/accept-invite?mode=unit&code=INV9#frag');
+    await renderCurrentRoute('/accept-invite?mode=profile');
+    await renderCurrentRoute('/accept-invite?code=');
+
+    navigate('/units/UNIT%23u9?tab=access');
+    expect(window.location.pathname + window.location.search).toBe('/units/u9/access');
+    navigate('/accept-invite?mode=unit-campaign&code=JC1');
+    expect(window.location.pathname).toBe('/accept-invite/unit-campaign/JC1');
+    navigate('https://evil.example/phish');
+    expect(window.location.pathname).toBe('/home');
+  });
+
+  it('reuses 4-tab unit detail shells, distinguishes unit keys from UC keys, and supports panel selectors', async () => {
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
+    main.innerHTML =
+      '<div data-kw-shell-key="unit|u1">' +
+      '<div role="tablist">' +
+      '<button id="ut-settings" type="button" role="tab" data-kw-tab="settings" aria-selected="true"></button>' +
+      '<button id="ut-access" type="button" role="tab" data-kw-tab="access" aria-selected="false"></button>' +
+      '</div>' +
+      '<div data-kw-unit-panel></div>' +
+      '</div>';
+    document.getElementById('app')!.appendChild(frame);
+    const shellRoot = main.querySelector('[data-kw-shell-key]')!;
+    const panel = main.querySelector('[data-kw-unit-panel]')!;
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+
+    await renderCurrentRoute('/units/u1/access');
+    expect(ajaxSpy).toHaveBeenCalledTimes(1);
+    expect(ajaxSpy).toHaveBeenCalledWith('get', '/api/ui/units/u1/tab/access', expect.objectContaining({ target: panel }));
+    expect(shellRoot.querySelector('#ut-access')?.getAttribute('aria-selected')).toBe('true');
+    expect(shellRoot.querySelector('#ut-settings')?.getAttribute('aria-selected')).toBe('false');
+
+    // A UNIT#|UC# 2-part shell key must NOT be mistaken for a unit|<id> shell.
+    shellRoot.setAttribute('data-kw-shell-key', 'UNIT#u1|UC#uc2');
+    ajaxSpy.mockClear();
+    await renderCurrentRoute('/units/u1/settings');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/u1/shell?tab=settings',
+      expect.objectContaining({ target: main }),
+    );
+  });
+
+  it('marks settings and new sidebar links active on exact and slash sub-paths only', () => {
+    const navPaths = ['/settings', '/units', '/show-sells', '/campaign-reports', '/accept-invite'];
+    for (const nav of navPaths) {
+      const btn = document.createElement('button');
+      btn.className = 'kw-nav-item';
+      btn.setAttribute('data-nav', nav);
+      btn.setAttribute('data-test-nav', nav);
+      document.body.appendChild(btn);
+    }
+    const activeFor = (path: string): string[] => {
+      syncActiveNav(path);
+      return Array.from(document.querySelectorAll('.kw-nav-item--active')).map(
+        (el) => el.getAttribute('data-test-nav') ?? '',
+      );
+    };
+    expect(activeFor('/settings')).toEqual(['/settings']);
+    expect(activeFor('/account/settings')).toEqual(['/settings']);
+    expect(activeFor('/account/settings/passkeys')).toEqual(['/settings']);
+    expect(activeFor('/units/u1/settings')).toEqual(['/units']);
+    expect(activeFor('/show-sells/past')).toEqual(['/show-sells']);
+    expect(activeFor('/campaign-reports/scout/p1')).toEqual(['/campaign-reports']);
+    expect(activeFor('/accept-invite/unit')).toEqual(['/accept-invite']);
+    expect(activeFor('/units-extra')).toEqual([]);
   });
 });

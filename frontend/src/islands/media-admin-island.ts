@@ -1,7 +1,7 @@
 import QRCode from 'qrcode';
 import { handleSignOutAndRedirect } from '../lib/authUtils';
 import { decodeQrLink, sanitizeQrLink } from '../lib/qrDecode';
-import { isSafePresignedUploadUrl, isSafeQrImageUrl } from '../lib/urlSafety';
+import { isRootRelativePath, isSafePresignedUploadUrl, isSafeQrImageUrl } from '../lib/urlSafety';
 import { clearEl, createCallout, createIcon, el } from '../shell/dom';
 import {
   authenticatedFetch,
@@ -857,17 +857,64 @@ export class KwAccountPurgeStepper extends HTMLElement {
   }
 }
 
+export class KwJoinQr extends HTMLElement {
+  private renderToken = 0;
+
+  connectedCallback(): void {
+    this.renderToken += 1;
+    clearEl(this);
+    const joinPath = this.getAttribute('data-join-path') ?? '';
+    if (!isRootRelativePath(joinPath)) {
+      this.renderFallback('Join invite link is not available.');
+      return;
+    }
+    const alt = this.getAttribute('data-alt') || 'Join invite QR code';
+    void this.generateJoinQr(`${window.location.origin}${joinPath}`, alt, this.renderToken);
+  }
+
+  disconnectedCallback(): void {
+    this.renderToken += 1;
+  }
+
+  private renderFallback(message: string): void {
+    this.appendChild(
+      el('p', {
+        className: 'kw-body2 kw-text-error',
+        text: message,
+        attrs: { 'data-testid': 'join-qr-error' },
+      }),
+    );
+  }
+
+  private async generateJoinQr(fullUrl: string, alt: string, token: number): Promise<void> {
+    try {
+      const dataUrl = await QRCode.toDataURL(fullUrl, { width: 220, margin: 2 });
+      if (token !== this.renderToken) return;
+      clearEl(this);
+      this.appendChild(
+        el('img', {
+          className: 'kw-qr-img kw-join-qr__img',
+          attrs: { src: dataUrl, alt, width: '220', height: '220' },
+        }),
+      );
+    } catch {
+      if (token !== this.renderToken) return;
+      clearEl(this);
+      this.renderFallback('Unable to generate the invite QR code. Use the invite link instead.');
+    }
+  }
+}
+
+const MEDIA_ADMIN_ISLAND_TAGS: ReadonlyArray<readonly [string, CustomElementConstructor]> = [
+  ['kw-qr-uploader', KwQrUploader],
+  ['kw-qr-payment', KwQrPayment],
+  ['kw-share-qr', KwShareQr],
+  ['kw-account-purge-stepper', KwAccountPurgeStepper],
+  ['kw-join-qr', KwJoinQr],
+];
+
 export function registerMediaAdminIslands(): void {
-  if (!customElements.get('kw-qr-uploader')) {
-    customElements.define('kw-qr-uploader', KwQrUploader);
-  }
-  if (!customElements.get('kw-qr-payment')) {
-    customElements.define('kw-qr-payment', KwQrPayment);
-  }
-  if (!customElements.get('kw-share-qr')) {
-    customElements.define('kw-share-qr', KwShareQr);
-  }
-  if (!customElements.get('kw-account-purge-stepper')) {
-    customElements.define('kw-account-purge-stepper', KwAccountPurgeStepper);
+  for (const [tag, ctor] of MEDIA_ADMIN_ISLAND_TAGS) {
+    if (!customElements.get(tag)) customElements.define(tag, ctor);
   }
 }

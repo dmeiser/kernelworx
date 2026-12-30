@@ -1,6 +1,7 @@
 // cspell:ignore pdesc pprice
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import htmx from 'htmx.org';
+import * as urlSafety from '../lib/urlSafety';
 import { installFormInteractions } from './formInteractions';
 import * as bridge from './htmxBridge';
 import * as router from './router';
@@ -1203,353 +1204,423 @@ describe('shell/formInteractions', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('falls back from profile invite redeem to unit invite redeem on 422 not-found header only', async () => {
-    document.body.innerHTML = `
-      <div id="kw-accept-invite-result"></div>
-      <form data-accept-invite-form>
-        <input name="inviteCode" value="UNIT1234567890AB">
-      </form>
-      <form id="other-form"><input name="inviteCode" value="OTHER"></form>
-    `;
-    const form = document.querySelector<HTMLFormElement>('form[data-accept-invite-form]')!;
-    const otherForm = document.getElementById('other-form')!;
-    const mkXhr = (status: number, notFound: string | null) => ({
-      status,
-      getResponseHeader: (name: string) => (name === 'X-KW-Invite-Not-Found' ? notFound : null),
-    });
-
-    vi.mocked(htmx.ajax).mockClear();
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap'));
-    for (const detail of [
-      { xhr: mkXhr(400, 'true'), requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
-      { xhr: mkXhr(422, null), requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
-      { xhr: mkXhr(422, 'true'), requestConfig: { elt: form, path: '/api/ui/units/invites/redeem' } },
-      { xhr: mkXhr(422, 'true'), pathInfo: { finalRequestPath: 'http://[bad' }, elt: form },
-      { xhr: mkXhr(422, 'true'), elt: form },
-      { xhr: mkXhr(422, 'true'), requestConfig: { elt: otherForm, path: '/api/ui/profiles/invites/redeem' } },
-    ]) {
-      const mutable = { ...detail, shouldSwap: true, isError: true };
-      document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: mutable }));
-      expect(mutable.shouldSwap).toBe(true);
-    }
-    expect(htmx.ajax).not.toHaveBeenCalled();
-
-    const resultTarget = document.getElementById('kw-accept-invite-result')!;
-
-    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('unit redeem offline'));
-    const fallbackDetail = {
-      xhr: mkXhr(422, 'true'),
-      elt: form,
-      pathInfo: { requestPath: '/api/ui/profiles/invites/redeem' },
-      requestConfig: { parameters: new FormData(form) },
-      shouldSwap: true,
-      isError: true,
-    };
-    const respErrBubble = vi.fn();
-    document.body.addEventListener('htmx:responseError', respErrBubble);
-    document.body.dispatchEvent(new CustomEvent('htmx:responseError', { detail: fallbackDetail }));
-    expect(respErrBubble).not.toHaveBeenCalled();
-    document.body.removeEventListener('htmx:responseError', respErrBubble);
-
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: fallbackDetail }));
-    expect(fallbackDetail.shouldSwap).toBe(false);
-    expect(fallbackDetail.isError).toBe(false);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(htmx.ajax).toHaveBeenCalledWith('post', '/api/ui/units/invites/redeem', {
-      target: resultTarget,
-      source: form,
-      swap: 'innerHTML',
-      values: { inviteCode: 'UNIT1234567890AB' },
-    });
-
-    const recordParamDetail = {
-      xhr: mkXhr(422, 'true'),
-      requestConfig: {
-        elt: form,
-        path: '/api/ui/profiles/invites/redeem',
-        parameters: { inviteCode: 'CODE1234567890AB' },
-      },
-      shouldSwap: true,
-      isError: true,
-    };
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: recordParamDetail }));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(htmx.ajax).toHaveBeenLastCalledWith('post', '/api/ui/units/invites/redeem', {
-      target: resultTarget,
-      source: form,
-      swap: 'innerHTML',
-      values: { inviteCode: 'CODE1234567890AB' },
-    });
-
-    form.querySelector('input')?.remove();
-    const emptyCodeDetail = {
-      xhr: mkXhr(422, 'true'),
-      requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' },
-      shouldSwap: true,
-      isError: true,
-    };
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: emptyCodeDetail }));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(htmx.ajax).toHaveBeenLastCalledWith('post', '/api/ui/units/invites/redeem', {
-      target: resultTarget,
-      source: form,
-      swap: 'innerHTML',
-      values: { inviteCode: '' },
-    });
-
-    form.remove();
-    vi.mocked(htmx.ajax).mockClear();
-    const detachedDetail = {
-      xhr: mkXhr(422, 'true'),
-      elt: form,
-      pathInfo: { requestPath: '/api/ui/profiles/invites/redeem' },
-      shouldSwap: true,
-      isError: true,
-    };
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: detachedDetail }));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(htmx.ajax).not.toHaveBeenCalled();
-
-    document.body.appendChild(form);
-    resultTarget.remove();
-    document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeSwap', { detail: { ...detachedDetail, shouldSwap: true, isError: true } }),
-    );
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(htmx.ajax).not.toHaveBeenCalled();
-  });
-
-  it('locks /accept-invite across Leg 1 and Leg 2, clears prior results, unlocks on settlement, and blocks stale Leg 2', async () => {
+  it('posts each invite mode directly without any X-KW-Invite-Not-Found fallback', () => {
     document.body.innerHTML = `
       <div id="kw-accept-invite-result"><p>Old result</p></div>
       <form data-accept-invite-form hx-post="/api/ui/profiles/invites/redeem">
-        <input name="inviteCode" value="UNIT1234567890AB">
-        <button type="submit">Accept Invite</button>
+        <input name="inviteCode" value="SHORTY">
+        <button type="submit">Accept</button>
       </form>
-      <div id="other"></div>
+      <form data-accept-invite-form hx-post="/api/ui/units/invites/redeem">
+        <input name="inviteCode" value="UNIT1234567890AB">
+        <button type="submit">Accept Unit</button>
+      </form>
+      <div data-accept-invite-form><button type="button">Not a form</button></div>
     `;
-    const form = document.querySelector<HTMLFormElement>('form[data-accept-invite-form]')!;
-    const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    const resultTarget = document.getElementById('kw-accept-invite-result')!;
-    const other = document.getElementById('other')!;
-    const mkXhr = (status: number, notFound: string | null) => ({
-      status,
-      getResponseHeader: (name: string) => (name === 'X-KW-Invite-Not-Found' ? notFound : null),
-    });
-
+    const profileForm = document.querySelectorAll<HTMLFormElement>('form[data-accept-invite-form]')[0];
+    const unitForm = document.querySelectorAll<HTMLFormElement>('form[data-accept-invite-form]')[1];
+    const profileBtn = profileForm.querySelector('button')!;
+    const unitBtn = unitForm.querySelector('button')!;
     vi.mocked(htmx.ajax).mockClear();
-    const leg1Req = new CustomEvent('htmx:beforeRequest', {
-      cancelable: true,
-      detail: { elt: form, requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
-    });
-    document.body.dispatchEvent(leg1Req);
-    expect(leg1Req.defaultPrevented).toBe(false);
-    expect(submitBtn.disabled).toBe(true);
-    expect(resultTarget.textContent).toBe('');
 
-    const dupSubmit = new Event('submit', { bubbles: true, cancelable: true });
-    form.dispatchEvent(dupSubmit);
-    expect(dupSubmit.defaultPrevented).toBe(true);
-
-    const dupReq = new CustomEvent('htmx:beforeRequest', {
-      cancelable: true,
-      detail: { elt: form, requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
-    });
-    document.body.dispatchEvent(dupReq);
-    expect(dupReq.defaultPrevented).toBe(true);
-
-    const leg2Req = new CustomEvent('htmx:beforeRequest', {
-      cancelable: true,
-      detail: { elt: form, requestConfig: { elt: form, path: '/api/ui/units/invites/redeem' } },
-    });
-    document.body.dispatchEvent(leg2Req);
-    expect(leg2Req.defaultPrevented).toBe(false);
-
-    // Unrelated element afterRequest must not unlock the form.
-    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: other } }));
-    expect(submitBtn.disabled).toBe(true);
-
-    // Non-fallback transport failures unlock the form.
-    for (const evtName of ['htmx:afterRequest', 'htmx:sendError', 'htmx:sendAbort', 'htmx:timeout']) {
-      document.body.dispatchEvent(new CustomEvent(evtName, { detail: { elt: form } }));
-      expect(submitBtn.disabled).toBe(false);
-      document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: form } }));
-      expect(submitBtn.disabled).toBe(true);
-    }
-
-    // Leg 1 fallback keeps form locked even if Leg 1 afterRequest fires before Leg 2 settles.
-    let resolveLeg2!: () => void;
-    vi.mocked(htmx.ajax).mockImplementationOnce(() => new Promise<void>((r) => (resolveLeg2 = r)));
-    const fallbackDetail = {
-      xhr: mkXhr(422, 'true'),
-      elt: form,
-      pathInfo: { requestPath: '/api/ui/profiles/invites/redeem' },
+    const xhr = {
+      status: 422,
+      getResponseHeader: (name: string) => (name === 'X-KW-Invite-Not-Found' ? 'true' : null),
+    };
+    const swapDetail = {
+      xhr,
+      elt: profileForm,
       shouldSwap: true,
       isError: true,
+      requestConfig: { elt: profileForm, path: '/api/ui/profiles/invites/redeem' },
     };
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: fallbackDetail }));
-    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: form } }));
-    expect(submitBtn.disabled).toBe(true);
-    await Promise.resolve();
-    expect(htmx.ajax).toHaveBeenCalledTimes(1);
-    resolveLeg2();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(submitBtn.disabled).toBe(false);
-
-    // Stale auth XHR skips responseError suppression and skips Leg 2 scheduling.
-    const staleSpy = vi.spyOn(bridge, 'isStaleAuthXhr').mockReturnValue(true);
-    const respBubble = vi.fn();
-    document.body.addEventListener('htmx:responseError', respBubble);
-    document.body.dispatchEvent(new CustomEvent('htmx:responseError', { detail: fallbackDetail }));
-    expect(respBubble).toHaveBeenCalledTimes(1);
-    document.body.removeEventListener('htmx:responseError', respBubble);
-    vi.mocked(htmx.ajax).mockClear();
-    document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeSwap', { detail: { ...fallbackDetail, shouldSwap: true, isError: true } }),
-    );
-    await Promise.resolve();
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swapDetail }));
+    document.body.dispatchEvent(new CustomEvent('htmx:responseError', { detail: swapDetail }));
+    expect(swapDetail.shouldSwap).toBe(true);
+    expect(swapDetail.isError).toBe(true);
     expect(htmx.ajax).not.toHaveBeenCalled();
-    staleSpy.mockRestore();
 
-    // authEpoch changing before microtask runs aborts Leg 2 and unlocks immediately.
-    const epochSpy = vi.spyOn(bridge, 'getAuthEpoch').mockReturnValue(1);
+    // Lock profile form directly (no path restriction); all invite buttons lock.
     document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeSwap', { detail: { ...fallbackDetail, shouldSwap: true, isError: true } }),
-    );
-    expect(submitBtn.disabled).toBe(true);
-    epochSpy.mockReturnValue(2);
-    await Promise.resolve();
-    expect(htmx.ajax).not.toHaveBeenCalled();
-    expect(submitBtn.disabled).toBe(false);
-
-    // kw:auth-cleared while Leg 2 is in flight resets state cleanly.
-    let resolveOldLeg2!: () => void;
-    vi.mocked(htmx.ajax).mockImplementationOnce(() => new Promise<void>((r) => (resolveOldLeg2 = r)));
-    document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeSwap', { detail: { ...fallbackDetail, shouldSwap: true, isError: true } }),
-    );
-    await Promise.resolve();
-    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
-    expect(submitBtn.disabled).toBe(false);
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: form } }));
-    expect(submitBtn.disabled).toBe(true);
-    resolveOldLeg2();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(submitBtn.disabled).toBe(true);
-
-    // Non-accept-invite beforeRequest is ignored.
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: other } }));
-    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', {}));
-
-    // Detached active invite form resets lock automatically so a fresh form works after SPA navigation.
-    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
-    const navOldForm = document.createElement('form');
-    navOldForm.setAttribute('data-accept-invite-form', '');
-    navOldForm.setAttribute('hx-post', '/api/ui/profiles/invites/redeem');
-    navOldForm.innerHTML = '<input data-enable-submit-min="1" value="CODE"><button type="submit">Go</button>';
-    document.body.appendChild(navOldForm);
-    document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: navOldForm } }),
-    );
-    expect(navOldForm.dataset.submitLocked).toBe('1');
-    navOldForm.remove();
-    const freshForm = document.createElement('form');
-    freshForm.setAttribute('data-accept-invite-form', '');
-    freshForm.setAttribute('hx-post', '/api/ui/profiles/invites/redeem');
-    freshForm.innerHTML = '<input data-enable-submit-min="1" value=""><button type="submit">Go</button>';
-    document.body.appendChild(freshForm);
-    const freshSubmit = freshForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    const freshInput = freshForm.querySelector<HTMLInputElement>('input')!;
-    const freshReq = new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } });
-    document.body.dispatchEvent(freshReq);
-    expect(freshReq.defaultPrevented).toBe(false);
-    expect(freshSubmit.disabled).toBe(true);
-    // Non-profile path settlement is ignored; profile path unlocks and respects data-enable-submit-min.
-    document.body.dispatchEvent(
-      new CustomEvent('htmx:afterRequest', {
-        detail: { elt: freshForm, requestConfig: { path: '/api/ui/units/invites/redeem' } },
+      new CustomEvent('htmx:beforeRequest', {
+        cancelable: true,
+        detail: { requestConfig: { elt: profileForm, path: '/api/ui/profiles/invites/redeem' } },
       }),
     );
-    expect(freshForm.dataset.submitLocked).toBe('1');
-    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: freshForm } }));
-    expect(freshForm.dataset.submitLocked).toBeUndefined();
-    expect(freshSubmit.disabled).toBe(true);
-    freshInput.value = 'NEWCODE';
+    expect(profileBtn.disabled).toBe(true);
+    expect(unitBtn.disabled).toBe(true);
+    expect(document.getElementById('kw-accept-invite-result')!.textContent).toBe('');
+
+    // Settle via afterRequest detail.elt (no requestConfig) unlocks every invite button.
     document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } }),
+      new CustomEvent('htmx:afterRequest', { detail: { elt: profileForm, xhr: { status: 422 } } }),
     );
+    expect(profileBtn.disabled).toBe(false);
+    expect(unitBtn.disabled).toBe(false);
+
+    // Lock and unlock unit form directly via requestConfig.elt path and detail {} guard.
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: {} }));
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: unitForm } }));
+    expect(unitBtn.disabled).toBe(true);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:sendError', { detail: { requestConfig: { elt: unitForm } } }),
+    );
+    expect(unitBtn.disabled).toBe(false);
+
+    // Non-form [data-accept-invite-form] element is ignored cleanly.
+    const nonForm = document.querySelector<HTMLElement>('div[data-accept-invite-form]')!;
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: nonForm } }));
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest'));
+    expect(unitBtn.disabled).toBe(false);
+  });
+
+  it('locks accept-invite double submits, respects retries, and unlocks on settlement or auth clear', () => {
+    document.body.innerHTML = `
+      <div id="kw-accept-invite-result"></div>
+      <form id="form-a" data-accept-invite-form hx-post="/api/ui/units/invites/redeem">
+        <input data-enable-submit-min="4" name="inviteCode" value="CODE">
+        <button type="submit">Accept</button>
+      </form>
+      <form id="rival" data-accept-invite-form><button type="submit">Rival</button></form>
+      <div id="plain"></div>
+    `;
+    const formA = document.getElementById('form-a')!;
+    const btnA = formA.querySelector('button')!;
+    const rival = document.getElementById('rival')!;
+
+    // Unrelated non-invite beforeRequest and afterRequest with no lock are ignored.
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: document.getElementById('plain') } }),
+    );
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: document.getElementById('plain') } }));
+    expect(btnA.disabled).toBe(false);
+
+    const req = new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: formA } });
+    document.body.dispatchEvent(req);
+    expect(req.defaultPrevented).toBe(false);
+    expect(btnA.disabled).toBe(true);
+
+    const dupSubmit = new Event('submit', { bubbles: true, cancelable: true });
+    const stopSpy = vi.spyOn(dupSubmit, 'stopPropagation');
+    formA.addEventListener('submit', () => {}, { once: true });
+    formA.dispatchEvent(dupSubmit);
+    expect(dupSubmit.defaultPrevented).toBe(true);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+
+    // Submit from a non-invite target while lock is active does not trip invite guard.
+    document.getElementById('plain')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    // Rival form settlement and stale-auth-XHR settlement do not unlock form A.
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: rival } }));
+    const staleSpy = vi.spyOn(bridge, 'isStaleAuthXhr').mockReturnValueOnce(true);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: formA } }));
+    expect(btnA.disabled).toBe(true);
+    staleSpy.mockRestore();
+
+    // Retry request passes through without unlocking or resetting lock.
     const retryReq = new CustomEvent('htmx:beforeRequest', {
       cancelable: true,
-      detail: { elt: freshForm, requestConfig: { headers: { 'X-KW-Retry': '1' } } },
+      detail: { elt: formA, requestConfig: { headers: { 'X-KW-Retry': '1' } } },
     });
     document.body.dispatchEvent(retryReq);
     expect(retryReq.defaultPrevented).toBe(false);
+    expect(btnA.disabled).toBe(true);
 
-    // Leg 1 401 keeps form locked until awaitPendingTargetRetry resolves.
-    let resolveLeg1Retry!: () => void;
+    // Transport terminal events unlock when matching the active form.
+    for (const evtName of ['htmx:sendAbort', 'htmx:timeout', 'htmx:afterRequest']) {
+      document.body.dispatchEvent(new CustomEvent(evtName, { detail: { elt: formA } }));
+      expect(btnA.disabled).toBe(false);
+      document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: formA } }));
+      expect(btnA.disabled).toBe(true);
+    }
+
+    // Duplicate beforeRequest while locked is prevented.
+    const dupReq = new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: formA } });
+    document.body.dispatchEvent(dupReq);
+    expect(dupReq.defaultPrevented).toBe(true);
+
+    // Auth clear unlocks and resets so fresh submits proceed.
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(btnA.disabled).toBe(false);
+    const freshSubmit = new Event('submit', { bubbles: true, cancelable: true });
+    formA.dispatchEvent(freshSubmit);
+    expect(freshSubmit.defaultPrevented).toBe(false);
+
+    // Detached active form self-heals on a new form's beforeRequest.
+    const freshForm = document.createElement('form');
+    freshForm.setAttribute('data-accept-invite-form', '');
+    freshForm.innerHTML = '<input name="inviteCode" value="ABCDEF"><button type="submit">Go</button>';
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: formA } }));
+    expect(btnA.disabled).toBe(true);
+    formA.remove();
+    document.body.appendChild(freshForm);
+    const freshReq = new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } });
+    document.body.dispatchEvent(freshReq);
+    expect(freshReq.defaultPrevented).toBe(false);
+    expect(freshForm.querySelector('button')!.disabled).toBe(true);
+  });
+
+  it('holds accept-invite lock during 401 auth retries and discards stale retry completions', async () => {
+    document.body.innerHTML = `
+      <div id="kw-accept-invite-result"></div>
+      <form id="lock-form" data-accept-invite-form><input name="inviteCode" value="123456"><button type="submit">Go</button></form>
+    `;
+    const form = document.getElementById('lock-form')!;
+    const btn = form.querySelector('button')!;
+    let resolveRetry!: () => void;
     const retrySpy = vi
       .spyOn(bridge, 'awaitPendingTargetRetry')
-      .mockImplementationOnce(() => new Promise<void>((r) => (resolveLeg1Retry = r)));
+      .mockImplementationOnce(() => new Promise<void>((r) => (resolveRetry = r)));
+
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: form } }));
     document.body.dispatchEvent(
       new CustomEvent('htmx:afterRequest', {
-        detail: { elt: freshForm, xhr: { status: 401 }, requestConfig: { headers: {} } },
+        detail: { elt: form, xhr: { status: 401 }, requestConfig: { elt: form, headers: {} } },
       }),
     );
-    expect(freshForm.dataset.submitLocked).toBe('1');
-    resolveLeg1Retry();
-    await vi.waitFor(() => expect(freshForm.dataset.submitLocked).toBeUndefined());
-    expect(freshSubmit.disabled).toBe(false);
+    expect(btn.disabled).toBe(true);
+    resolveRetry();
+    await vi.waitFor(() => expect(btn.disabled).toBe(false));
 
-    // Leg 2 awaits pending target retry before unlocking.
-    let resolveLeg2Retry!: () => void;
-    retrySpy.mockImplementationOnce(() => new Promise<void>((r) => (resolveLeg2Retry = r)));
-    vi.mocked(htmx.ajax).mockResolvedValueOnce(undefined);
+    // 401 with X-KW-Retry: 1 unlocks immediately without awaiting target retry.
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: form } }));
     document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeSwap', {
-        detail: { ...fallbackDetail, elt: freshForm, requestConfig: { elt: freshForm } },
+      new CustomEvent('htmx:afterRequest', {
+        detail: { elt: form, xhr: { status: 401 }, requestConfig: { elt: form, headers: { 'X-KW-Retry': '1' } } },
       }),
     );
-    await vi.waitFor(() => expect(typeof resolveLeg2Retry).toBe('function'));
-    expect(freshForm.dataset.submitLocked).toBe('1');
-    resolveLeg2Retry();
-    await vi.waitFor(() => expect(freshForm.dataset.submitLocked).toBeUndefined());
+    expect(btn.disabled).toBe(false);
+    expect(retrySpy).toHaveBeenCalledTimes(1);
 
-    // Capture-phase submit interception stops propagation before target/bubble listeners fire while locked.
+    // Missing result container unlocks immediately on 401 without target retry.
+    document.getElementById('kw-accept-invite-result')!.remove();
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: form } }));
     document.body.dispatchEvent(
-      new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } }),
+      new CustomEvent('htmx:afterRequest', {
+        detail: { elt: form, xhr: { status: 401 }, requestConfig: { elt: form, headers: {} } },
+      }),
     );
-    const targetSubmitListener = vi.fn();
-    freshForm.addEventListener('submit', targetSubmitListener, { once: true });
-    const blockedSubmit = new Event('submit', { bubbles: true, cancelable: true });
-    const stopPropSpy = vi.spyOn(blockedSubmit, 'stopPropagation');
-    freshForm.dispatchEvent(blockedSubmit);
-    expect(blockedSubmit.defaultPrevented).toBe(true);
-    expect(stopPropSpy).toHaveBeenCalledTimes(1);
-    expect(targetSubmitListener).not.toHaveBeenCalled();
+    expect(btn.disabled).toBe(false);
+    expect(retrySpy).toHaveBeenCalledTimes(1);
 
-    // Settlement from a different accept-invite form or stale auth XHR leaves active form locked.
-    const rivalForm = document.createElement('form');
-    rivalForm.setAttribute('data-accept-invite-form', '');
-    rivalForm.setAttribute('hx-post', '/api/ui/profiles/invites/redeem');
-    document.body.appendChild(rivalForm);
-    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: rivalForm } }));
-    expect(freshForm.dataset.submitLocked).toBe('1');
+    // Stale retry completion must not unlock a newer lock generation.
+    const resultSlot = document.createElement('div');
+    resultSlot.id = 'kw-accept-invite-result';
+    document.body.prepend(resultSlot);
+    retrySpy.mockImplementationOnce(() => new Promise<void>((r) => (resolveRetry = r)));
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: form } }));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', {
+        detail: { elt: form, xhr: { status: 401 }, requestConfig: { elt: form, headers: {} } },
+      }),
+    );
+    expect(btn.disabled).toBe(true);
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: form } }));
+    expect(btn.disabled).toBe(true);
+    resolveRetry();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(btn.disabled).toBe(true);
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(btn.disabled).toBe(false);
+  });
 
-    const staleLeg1Spy = vi.spyOn(bridge, 'isStaleAuthXhr').mockReturnValue(true);
-    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: freshForm } }));
-    expect(freshForm.dataset.submitLocked).toBe('1');
-    staleLeg1Spy.mockRestore();
-    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: freshForm } }));
-    expect(freshForm.dataset.submitLocked).toBeUndefined();
+  it('supports data-auto-redirect navigation, validation, and cancellation on navigation or auth change', async () => {
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
 
-    // Create Unit dialog and opt-in forms skip idempotencyKey input and rotate once per edit cycle.
+    const directHost = document.createElement('div');
+    directHost.setAttribute('data-auto-redirect', '/units/u1');
+    document.body.appendChild(directHost);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: directHost } }));
+    vi.advanceTimersByTime(1999);
+    expect(navSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(navSpy).toHaveBeenCalledWith('/units/u1', true);
+
+    // Nested target, replaced by a second timer, cancelled on pathname change.
+    const wrapper = document.createElement('div');
+    const inner = document.createElement('div');
+    inner.setAttribute('data-auto-redirect', '/scouts');
+    wrapper.appendChild(inner);
+    document.body.appendChild(wrapper);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: wrapper } }));
+    const inner2 = document.createElement('div');
+    inner2.setAttribute('data-auto-redirect', '/units');
+    wrapper.replaceChildren(inner2);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: wrapper } }));
+    window.history.replaceState({}, '', '/somewhere-else');
+    vi.advanceTimersByTime(2000);
+    expect(navSpy).toHaveBeenCalledTimes(1);
+
+    // Cancelled on popstate.
+    window.history.replaceState({}, '', '/home');
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: wrapper } }));
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    vi.advanceTimersByTime(2000);
+    expect(navSpy).toHaveBeenCalledTimes(1);
+
+    // Cancelled on auth clear.
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: wrapper } }));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    vi.advanceTimersByTime(2000);
+    expect(navSpy).toHaveBeenCalledTimes(1);
+
+    // Unsafe or external destinations never schedule.
+    for (const bad of ['https://evil.example/x', '//evil.example/x', 'javascript:alert(1)', '']) {
+      const badHost = document.createElement('div');
+      badHost.setAttribute('data-auto-redirect', bad);
+      document.body.appendChild(badHost);
+      document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: badHost } }));
+    }
+    // Valid isSafeRedirect but resolveSameOriginPathname rejects -> also skipped.
+    const originSpy = vi.spyOn(urlSafety, 'resolveSameOriginPathname').mockReturnValueOnce(null);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: directHost } }));
+    originSpy.mockRestore();
+    vi.advanceTimersByTime(5000);
+    expect(navSpy).toHaveBeenCalledTimes(1);
+
+    // Default target when detail is missing still resolves without throwing.
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: undefined }));
+  });
+
+  it('copies root-relative invite links and hydrates visible origin paths safely', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    document.body.innerHTML = `
+      <button id="copy-ok" data-copy-path="/accept-invite/unit/INV123">Copy Link</button>
+      <button id="copy-ext" data-copy-path="https://evil.example/x">Bad</button>
+      <button id="copy-proto" data-copy-path="//evil.example/x">Proto</button>
+      <button id="copy-bs" data-copy-path="/a\\b">BS</button>
+      <button id="copy-empty" data-copy-path="">Empty</button>
+      <span id="origin-ok" data-origin-path="/join/ABCD1234">https://hardcoded.example/join/ABCD1234</span>
+      <span id="origin-bad" data-origin-path="https://evil.example/join">keep</span>
+    `;
+
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: {} }));
+    expect(document.getElementById('origin-ok')!.textContent).toBe(`${window.location.origin}/join/ABCD1234`);
+    expect(document.getElementById('origin-bad')!.textContent).toBe('keep');
+
+    document.getElementById('copy-ok')!.click();
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/accept-invite/unit/INV123`);
+    for (const id of ['copy-ext', 'copy-proto', 'copy-bs', 'copy-empty']) {
+      document.getElementById(id)!.click();
+    }
+    expect(writeText).toHaveBeenCalledTimes(1);
+
+    // Missing clipboard and writeText branches.
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    document.getElementById('copy-ok')!.click();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {} });
+    document.getElementById('copy-ok')!.click();
+
+    // Rejected clipboard promise is swallowed.
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    document.getElementById('copy-ok')!.click();
+    await Promise.resolve();
+  });
+
+  it('auto-detects browser timezone in create-unit dialog until touched and supports dialog open hooks', () => {
+    vi.useRealTimers();
+    const baseOptions = new Intl.DateTimeFormat().resolvedOptions();
+    const tzSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions');
+    tzSpy.mockReturnValue({ ...baseOptions, timeZone: 'Pacific/Auckland' });
+
+    document.body.innerHTML = `
+      <dialog id="kw-create-unit-dialog">
+        <form><input name="timezone" data-auto-timezone value="UTC"><input name="city" value=""></form>
+      </dialog>
+      <button id="open-tz" data-dialog-open="kw-create-unit-dialog">Open</button>
+      <button id="open-empty" data-dialog-open="">Empty</button>
+      <button id="open-missing" data-dialog-open="no-such-dialog">Missing</button>
+    `;
+    const dialog = document.getElementById('kw-create-unit-dialog') as HTMLDialogElement;
+    const tzInput = dialog.querySelector<HTMLInputElement>('input[name="timezone"]')!;
+
+    document.getElementById('open-tz')!.click();
+    expect(tzInput.value).toBe('Pacific/Auckland');
+
+    // User edit marks tzTouched and subsequent dialog opens preserve manual value.
+    tzInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(tzInput.dataset.tzTouched).toBe('1');
+    tzInput.value = 'Manual/Zone';
+    const inner = tzInput;
+    inner.dispatchEvent(new CustomEvent('kw:dialog-opened', { bubbles: true }));
+    expect(tzInput.value).toBe('Manual/Zone');
+    dialog.dispatchEvent(new CustomEvent('kw:dialog-opened', { bubbles: true }));
+    expect(tzInput.value).toBe('Manual/Zone');
+
+    // Non-timezone input events and non-input elements do not mark tzTouched.
+    dialog.querySelector<HTMLInputElement>('input[name="city"]')!.dispatchEvent(new Event('input', { bubbles: true }));
+    dialog.dispatchEvent(new Event('input'));
+
+    // Document-level kw:dialog-opened events with dialogId detail or missing/invalid detail.
+    tzSpy.mockReturnValue({ ...baseOptions, timeZone: '' });
+    delete tzInput.dataset.tzTouched;
+    document.dispatchEvent(new CustomEvent('kw:dialog-opened', { detail: { dialogId: 'kw-create-unit-dialog' } }));
+    expect(tzInput.value).toBe('America/Denver');
+
+    tzSpy.mockImplementation(() => {
+      throw new Error('intl unavailable');
+    });
+    delete tzInput.dataset.tzTouched;
+    document.dispatchEvent(new CustomEvent('kw:dialog-opened'));
+    expect(tzInput.value).toBe('America/Denver');
+
+    // Missing dialogId target, non-string dialogId, and unknown dialogId fall back to document cleanly.
+    document.dispatchEvent(new CustomEvent('kw:dialog-opened', { detail: { dialogId: 'no-such' } }));
+    document.dispatchEvent(new CustomEvent('kw:dialog-opened', { detail: { dialogId: 42 } }));
+    document.body.dispatchEvent(new CustomEvent('kw:dialog-opened', { bubbles: true }));
+
+    // Empty or missing trigger dialog ids fall back to document.
+    document.getElementById('open-empty')!.click();
+    document.getElementById('open-missing')!.click();
+
+    // Dialog without timezone input exercises the missing-input branch.
+    dialog.remove();
+    document.getElementById('open-tz')!.click();
+    tzSpy.mockRestore();
+  });
+
+  it('rotates join idempotencyKey only for profileId and joinCode inside join submit forms', () => {
+    document.body.innerHTML = `
+      <form data-join-submit-form id="join-form">
+        <input name="idempotencyKey" value="seed-key">
+        <select name="profileId"><option value="p1" selected>P1</option><option value="p2">P2</option></select>
+        <input name="joinCode" value="ABCD">
+        <input name="notes" value="x">
+      </form>
+      <div data-join-submit-form><select name="profileId" id="div-select"><option value="p1">P1</option></select></div>
+      <select name="profileId" id="loose-select"><option value="p1">P1</option></select>
+    `;
+    const form = document.getElementById('join-form') as HTMLFormElement;
+    const keyInput = form.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!;
+    const profileSelect = form.querySelector<HTMLSelectElement>('select[name="profileId"]')!;
+    const codeInput = form.querySelector<HTMLInputElement>('input[name="joinCode"]')!;
+    const notesInput = form.querySelector<HTMLInputElement>('input[name="notes"]')!;
+
+    profileSelect.value = 'p2';
+    profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const afterProfile = keyInput.value;
+    expect(afterProfile).not.toBe('seed-key');
+
+    codeInput.value = 'WXYZ';
+    codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const afterCode = keyInput.value;
+    expect(afterCode).not.toBe(afterProfile);
+
+    notesInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(keyInput.value).toBe(afterCode);
+
+    document.getElementById('div-select')!.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('loose-select')!.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(keyInput.value).toBe(afterCode);
+  });
+
+  it('rotates form idempotency keys once per edit cycle and resets on submit, reset, and auth clear', () => {
     const createDlg = document.createElement('dialog');
     createDlg.id = 'kw-create-unit-dialog';
     createDlg.innerHTML =
@@ -1601,52 +1672,6 @@ describe('shell/formInteractions', () => {
     expect(optInForm.dataset.idemRotated).toBeUndefined();
     optQty.dispatchEvent(new Event('input', { bubbles: true }));
     expect(optKey.value).not.toBe(optRotated);
-  });
-
-  it('filters join campaign options by selected profile and locks existing memberships', () => {
-    const isOptDisabled = (sel: HTMLSelectElement, val: string) =>
-      sel.querySelector<HTMLOptionElement>(`option[value="${val}"]`)!.disabled;
-    document.body.innerHTML = `
-      <form>
-        <select data-join-profile-select>
-          <option value="PROFILE#p1" data-membership-status="" data-membership-campaign-id="">One</option>
-          <option value="PROFILE#p2" data-membership-status="" data-membership-campaign-id="">Two</option>
-          <option value="PROFILE#p3" data-membership-status="ACTIVE" data-membership-campaign-id="CAMPAIGN#c3">Three</option>
-        </select>
-        <select data-join-campaign-select>
-          <option value="">Create new</option>
-          <optgroup label="One" data-profile-id="PROFILE#p1">
-            <option value="CAMPAIGN#c1" data-profile-id="PROFILE#p1">C1</option>
-          </optgroup>
-          <optgroup label="Two" data-profile-id="PROFILE#p2">
-            <option value="CAMPAIGN#c2" data-profile-id="PROFILE#p2">C2</option>
-          </optgroup>
-          <optgroup label="Three" data-profile-id="PROFILE#p3">
-            <option value="CAMPAIGN#c3" data-profile-id="PROFILE#p3">C3</option>
-          </optgroup>
-        </select>
-      </form>
-    `;
-    const profileSelect = document.querySelector<HTMLSelectElement>('[data-join-profile-select]')!;
-    const campaignSelect = document.querySelector<HTMLSelectElement>('[data-join-campaign-select]')!;
-    campaignSelect.value = 'CAMPAIGN#c1';
-    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: {} }));
-    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c1')).toBe(false);
-    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c2')).toBe(true);
-
-    profileSelect.value = 'PROFILE#p2';
-    profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(campaignSelect.value).toBe('');
-    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c1')).toBe(true);
-    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c2')).toBe(false);
-
-    profileSelect.value = 'PROFILE#p3';
-    profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(campaignSelect.value).toBe('CAMPAIGN#c3');
-    expect(campaignSelect.querySelector<HTMLOptGroupElement>('optgroup[data-profile-id="PROFILE#p3"]')?.disabled).toBe(
-      false,
-    );
-    expect(isOptDisabled(campaignSelect, '')).toBe(true);
   });
 
   it('refreshes unit detail only when kw:unit-detail-refresh fires inside #kw-main-content with a safe URL', async () => {
