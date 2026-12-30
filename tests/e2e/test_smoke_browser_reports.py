@@ -1,4 +1,4 @@
-# cspell:ignore kw tzid
+# cspell:ignore cust kw PRODID rels securitypolicyviolation tzid Unneutralized
 from __future__ import annotations
 
 import csv
