@@ -14,8 +14,10 @@ is no legacy Vitest suite to inherit):
   physical stock below zero (or below the sold-in-possession balance) is a
   ``CONFLICT``, a missing required reason is ``INVALID_INPUT``, a council
   on-order balance may never go negative, a Scout issue may not exceed the
-  unassigned kernel balance, and a multi-product Scout return batch is
-  all-or-nothing. A custody-consuming order draws ``min(quantity, custody)`` —
+  unassigned kernel balance, a multi-product Scout return batch is
+  all-or-nothing, and the multi-product receipt/issue batches are atomic and
+  replay-guarded (one bad line rejects the entire batch; a retry replays the
+  stored result). A custody-consuming order draws ``min(quantity, custody)`` —
   never negative, never deducting kernel stock twice. The unit order view is
   strictly PII-redacted, fulfilled lines keep their identity under updates,
   unit-linked or fulfilled orders refuse deletion, a fulfillment admits at
@@ -456,6 +458,36 @@ _RETURN = """mutation ReturnStockFromScout($input: ReturnStockFromScoutInput!) {
   returnStockFromScout(input: $input) {
     positions {
       productId
+      kernelPhysicalQty
+      withScoutQty
+      version
+    }
+    custodyBalances {
+      productId
+      withScoutQty
+      version
+    }
+  }
+}"""
+
+_RECEIPTS_BATCH = """mutation RecordInventoryReceipts($input: RecordInventoryReceiptsInput!) {
+  recordInventoryReceipts(input: $input) {
+    productId
+    productName
+    kernelPhysicalQty
+    soldInPossessionQty
+    sellableKernelQty
+    unassignedKernelQty
+    withScoutQty
+    version
+  }
+}"""
+
+_ISSUE_BATCH = """mutation IssueStockBatchToScout($input: IssueStockBatchToScoutInput!) {
+  issueStockBatchToScout(input: $input) {
+    positions {
+      productId
+      productName
       kernelPhysicalQty
       withScoutQty
       version
@@ -1164,6 +1196,159 @@ class TestLedgerBounds:
         # Zero partial custody: the scout holds exactly what it held before.
         custody_after = _custody(stack.owner, stack.unit_campaign_id, stack.scout_profile_id, stack.butter_id)
         assert custody_after == custody_before
+
+
+# ============================================================================
+# SEC-INVENTORY-CUSTODY-OCC: atomic batch receipts and issues
+# ============================================================================
+
+
+@pytest.mark.live_api
+@security_contract("SEC-INVENTORY-CUSTODY-OCC")
+class TestBatchReceiptAndIssue:
+    """The multi-product receipt/issue batches are atomic, replay-guarded, and
+    reject the ENTIRE batch on one bad line — no product is left touched.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_multi_product_receipt_batch_is_atomic_and_replays(self, inventory_stack: _InventoryStack) -> None:
+        stack = inventory_stack
+        butter_before = _position(stack.owner, stack.unit_campaign_id, stack.butter_id)
+        caramel_before = _position(stack.owner, stack.unit_campaign_id, stack.caramel_id)
+        butter_base = int(butter_before["kernelPhysicalQty"]) if butter_before else 0
+        caramel_base = int(caramel_before["kernelPhysicalQty"]) if caramel_before else 0
+        payload = {
+            "input": {
+                "unitCampaignId": stack.unit_campaign_id,
+                "items": [
+                    {"productId": stack.butter_id, "quantity": 3},
+                    {"productId": stack.caramel_id, "quantity": 2},
+                ],
+                "reason": "Bulk drop",
+                "idempotencyKey": _idem(),
+            }
+        }
+        batch = expect_data(stack.owner.execute(_RECEIPTS_BATCH, payload), "recordInventoryReceipts")
+        assert [position["productId"] for position in batch] == [stack.butter_id, stack.caramel_id]
+        assert int(batch[0]["kernelPhysicalQty"]) == butter_base + 3
+        assert int(batch[1]["kernelPhysicalQty"]) == caramel_base + 2
+        # A replay with the same key returns the stored positions and lands nothing again.
+        replay = expect_data(stack.owner.execute(_RECEIPTS_BATCH, payload), "recordInventoryReceipts")
+        assert replay == batch
+        after = _position(stack.owner, stack.unit_campaign_id, stack.butter_id)
+        assert after is not None
+        assert int(after["kernelPhysicalQty"]) == butter_base + 3
+        # One bad line (quantity 0) rejects the ENTIRE batch: INVALID_INPUT, nothing moves.
+        bad = stack.owner.execute(
+            _RECEIPTS_BATCH,
+            {
+                "input": {
+                    "unitCampaignId": stack.unit_campaign_id,
+                    "items": [
+                        {"productId": stack.butter_id, "quantity": 1},
+                        {"productId": stack.caramel_id, "quantity": 0},
+                    ],
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(bad, "INVALID_INPUT")
+        unchanged = _position(stack.owner, stack.unit_campaign_id, stack.butter_id)
+        assert unchanged is not None
+        assert int(unchanged["kernelPhysicalQty"]) == butter_base + 3
+        # A duplicate product line is refused too — and again nothing moves.
+        dup = stack.owner.execute(
+            _RECEIPTS_BATCH,
+            {
+                "input": {
+                    "unitCampaignId": stack.unit_campaign_id,
+                    "items": [
+                        {"productId": stack.butter_id, "quantity": 1},
+                        {"productId": stack.butter_id, "quantity": 1},
+                    ],
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(dup, "INVALID_INPUT")
+        final = _position(stack.owner, stack.unit_campaign_id, stack.butter_id)
+        assert final is not None
+        assert int(final["kernelPhysicalQty"]) == butter_base + 3
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_multi_product_issue_batch_is_atomic_and_replays(self, inventory_stack: _InventoryStack) -> None:
+        stack = inventory_stack
+        # Fresh stock on both products, receipted through the batch path itself.
+        stock = expect_data(
+            stack.owner.execute(
+                _RECEIPTS_BATCH,
+                {
+                    "input": {
+                        "unitCampaignId": stack.unit_campaign_id,
+                        "items": [
+                            {"productId": stack.butter_id, "quantity": 6},
+                            {"productId": stack.caramel_id, "quantity": 6},
+                        ],
+                        "idempotencyKey": _idem(),
+                    }
+                },
+            ),
+            "recordInventoryReceipts",
+        )
+        butter_base = int(stock[0]["kernelPhysicalQty"])
+        caramel_base = int(stock[1]["kernelPhysicalQty"])
+        payload = {
+            "input": {
+                "unitCampaignId": stack.unit_campaign_id,
+                "profileId": stack.scout_profile_id,
+                "campaignId": stack.scout_campaign_id,
+                "items": [
+                    {"productId": stack.butter_id, "quantity": 2},
+                    {"productId": stack.caramel_id, "quantity": 1},
+                ],
+                "reason": "Field kit",
+                "idempotencyKey": _idem(),
+            }
+        }
+        batch = expect_data(stack.owner.execute(_ISSUE_BATCH, payload), "issueStockBatchToScout")
+        positions = {position["productId"]: position for position in batch["positions"]}
+        custody = {balance["productId"]: balance for balance in batch["custodyBalances"]}
+        assert int(positions[stack.butter_id]["kernelPhysicalQty"]) == butter_base - 2
+        assert int(positions[stack.butter_id]["withScoutQty"]) == 2
+        assert int(positions[stack.caramel_id]["kernelPhysicalQty"]) == caramel_base - 1
+        assert int(custody[stack.butter_id]["withScoutQty"]) == 2
+        assert int(custody[stack.caramel_id]["withScoutQty"]) == 1
+        # Replay: same key, same result, applied exactly once.
+        replay = expect_data(stack.owner.execute(_ISSUE_BATCH, payload), "issueStockBatchToScout")
+        assert replay == batch
+        again = _position(stack.owner, stack.unit_campaign_id, stack.butter_id)
+        assert again is not None
+        assert int(again["kernelPhysicalQty"]) == butter_base - 2
+        # One over-balance line rejects the ENTIRE batch: CONFLICT, and the
+        # well-formed butter line never lands either (no partial custody draw).
+        over = stack.owner.execute(
+            _ISSUE_BATCH,
+            {
+                "input": {
+                    "unitCampaignId": stack.unit_campaign_id,
+                    "profileId": stack.scout_profile_id,
+                    "campaignId": stack.scout_campaign_id,
+                    "items": [
+                        {"productId": stack.butter_id, "quantity": 1},
+                        {"productId": stack.caramel_id, "quantity": caramel_base + 1},
+                    ],
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(over, "CONFLICT")
+        butter_after = _position(stack.owner, stack.unit_campaign_id, stack.butter_id)
+        caramel_after = _position(stack.owner, stack.unit_campaign_id, stack.caramel_id)
+        assert butter_after is not None and caramel_after is not None
+        assert int(butter_after["kernelPhysicalQty"]) == butter_base - 2
+        assert int(caramel_after["kernelPhysicalQty"]) == caramel_base - 1
 
 
 # ============================================================================

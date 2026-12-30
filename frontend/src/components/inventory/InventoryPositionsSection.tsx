@@ -21,6 +21,13 @@
  *   reason, expectedVersion: position.version)
  * - Adjust On Order -> ADJUST_COUNCIL_ON_ORDER (non-zero signed integer
  *   delta, optional reason, expectedVersion: position.version)
+ *
+ * A fourth write — the header's "Receive Inventory" button — opens the batch
+ * receipt dialog: one quantity field per position plus one shared optional
+ * reason, a live unit/product summary, and one atomic
+ * RECORD_INVENTORY_RECEIPTS write. Its idempotency key is fingerprinted over
+ * the batch items and reason, so a retry of the same batch reuses the key;
+ * a mutation error keeps the dialog open with the entered quantities intact.
  */
 
 import React, { useRef, useState } from 'react';
@@ -50,13 +57,24 @@ import { AddBox, LocalShipping, Tune } from '@mui/icons-material';
 
 import {
   RECORD_INVENTORY_RECEIPT,
+  RECORD_INVENTORY_RECEIPTS,
   ADJUST_INVENTORY,
   ADJUST_COUNCIL_ON_ORDER,
 } from '../../lib/inventoryGraphql';
-import { getCouncilNeedsSummary, type CouncilNeedBasis } from '../../lib/inventoryMath';
+import {
+  buildReceiptBatchItems,
+  getCouncilNeedsSummary,
+  type CouncilNeedBasis,
+  type ReceiptBatchDraftResult,
+  type ReceiptBatchItem,
+} from '../../lib/inventoryMath';
 import { createIdempotencyKey } from '../../lib/idempotency';
 import { brand } from '../../lib/theme';
-import type { GqlInventoryPositionFieldsFragment } from '../../types';
+import type {
+  GqlInventoryPositionFieldsFragment,
+  GqlRecordInventoryReceiptsMutation,
+  GqlRecordInventoryReceiptsMutationVariables,
+} from '../../types';
 
 /** The three ledger writes one position row offers. */
 type PositionAction = 'receipt' | 'adjust' | 'onOrder';
@@ -260,6 +278,166 @@ const PositionActionDialog: React.FC<PositionActionDialogProps> = ({
   );
 };
 
+/** The batch draft's own validation error, or null when its items are submittable. */
+const batchValidationError = (result: ReceiptBatchDraftResult): string | null => {
+  if (result.error !== null) {
+    return result.error;
+  }
+  if (result.items.length === 0) {
+    return 'Enter a quantity for at least one product.';
+  }
+  return null;
+};
+
+/** "1 unit" / "3 units" — the count and its noun together. */
+const countLabel = (count: number, noun: string): string =>
+  `${count} ${count === 1 ? noun : `${noun}s`}`;
+
+/** The live summary line: the draft's unit/product totals, or the entry prompt. */
+const batchSummaryText = (preview: ReceiptBatchDraftResult): string => {
+  if (preview.error !== null || preview.items.length === 0) {
+    return 'Enter quantities for the products received.';
+  }
+  return `${countLabel(preview.totalUnits, 'unit')} across ${countLabel(preview.items.length, 'product')}`;
+};
+
+interface BatchReceiptDialogProps {
+  positions: GqlInventoryPositionFieldsFragment[];
+  isLoading: boolean;
+  mutationError: string | null;
+  onClearMutationError: () => void;
+  onClose: () => void;
+  onSubmit: (items: ReceiptBatchItem[], reason: string) => Promise<void>;
+}
+
+/**
+ * The batch receipt dialog: one quantity field per position, one shared
+ * optional reason, and a live unit/product summary of the entered rows. The
+ * parent mounts it only while it is open, so every open starts with a fresh
+ * draft; a mutation error keeps it open (quantities preserved) so the user can
+ * fix and retry the same batch — the parent's idempotency key follows the
+ * fingerprint, not the attempt count.
+ */
+const BatchReceiptDialog: React.FC<BatchReceiptDialogProps> = ({
+  positions,
+  isLoading,
+  mutationError,
+  onClearMutationError,
+  onClose,
+  onSubmit,
+}) => {
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const preview = buildReceiptBatchItems(draft, positions);
+  const alertMessage = formError ?? mutationError;
+
+  const handleQuantityChange = (productId: string) => (event: React.ChangeEvent<HTMLInputElement>) => {
+    setDraft((current) => ({ ...current, [productId]: event.target.value }));
+  };
+
+  const handleDismissAlert = () => {
+    setFormError(null);
+    onClearMutationError();
+  };
+
+  const handleSubmit = async () => {
+    const result = buildReceiptBatchItems(draft, positions);
+    const validationError = batchValidationError(result) ?? validateReason(reason.trim(), false);
+    if (validationError !== null) {
+      setFormError(validationError);
+      return;
+    }
+    setFormError(null);
+    try {
+      await onSubmit(result.items, reason.trim());
+      onClose();
+    } catch {
+      // The parent surfaces the mutation error inside this dialog; keep it open
+      // so the entered quantities survive the retry.
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onClose={() => {
+        if (!isLoading) {
+          onClose();
+        }
+      }}
+      maxWidth="sm"
+      fullWidth
+    >
+      <DialogTitle>Receive Inventory</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2} sx={{ pt: 1 }}>
+          {alertMessage !== null && (
+            <Alert severity="error" onClose={handleDismissAlert}>
+              {alertMessage}
+            </Alert>
+          )}
+          <Table size="small" aria-label="Receive inventory items">
+            <TableHead>
+              <TableRow>
+                <TableCell>Product</TableCell>
+                <TableCell align="right">On Hand</TableCell>
+                <TableCell align="right">Qty to Add</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {positions.map((position) => (
+                <TableRow key={position.productId}>
+                  <TableCell>{position.productName}</TableCell>
+                  <TableCell align="right">{position.kernelPhysicalQty}</TableCell>
+                  <TableCell align="right">
+                    <TextField
+                      size="small"
+                      value={draft[position.productId] ?? ''}
+                      onChange={handleQuantityChange(position.productId)}
+                      disabled={isLoading}
+                      placeholder="0"
+                      slotProps={{
+                        htmlInput: {
+                          'aria-label': `Quantity to receive for ${position.productName}`,
+                          inputMode: 'numeric',
+                          min: 0,
+                        },
+                      }}
+                      sx={{ width: 96 }}
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <TextField
+            label="Reason"
+            placeholder="Optional (e.g. Council delivery)"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            disabled={isLoading}
+            multiline
+            rows={2}
+          />
+          <Typography variant="body2" color="text.secondary">
+            {batchSummaryText(preview)}
+          </Typography>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} disabled={isLoading}>
+          Cancel
+        </Button>
+        <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
+          Receive Inventory
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+};
+
 /** The §4.1 metric cells one detailed position row carries, council needs included. */
 const POSITION_METRIC_COLUMNS = [
   'Kernel Physical',
@@ -431,30 +609,48 @@ const PositionsTable: React.FC<PositionsTableProps> = ({
   );
 };
 
-/** The compact/detailed column toggle sitting in the section header. It renders
- * nothing when there are no positions — an empty-state hint has no columns to
- * toggle, so the switch never floats above it. */
-const ColumnsToggle: React.FC<{
-  positions: GqlInventoryPositionFieldsFragment[];
+interface PositionsHeaderProps {
+  busy: boolean;
   showAllColumns: boolean;
-  onToggle: (showAll: boolean) => void;
-}> = ({ positions, showAllColumns, onToggle }) => {
-  if (positions.length === 0) {
-    return null;
-  }
-  return (
-    <Stack direction="row" justifyContent="flex-end">
-      <FormControlLabel
-        control={<Switch size="small" checked={showAllColumns} onChange={(event) => onToggle(event.target.checked)} />}
-        label="Show all columns"
-      />
-    </Stack>
-  );
-};
+  onToggleShowAllColumns: (showAll: boolean) => void;
+  onOpenBatchReceipt: () => void;
+}
 
-/** True while any of the three ledger writes is in flight. */
-const anyWriteBusy = (recording: boolean, adjusting: boolean, adjustingOnOrder: boolean): boolean =>
-  recording || adjusting || adjustingOnOrder;
+/**
+ * The section header: the batch "Receive Inventory" entry on the left and the
+ * compact/detailed column toggle on the right. The parent renders it only when
+ * the table has positions — neither control floats above the empty state.
+ */
+const PositionsHeader: React.FC<PositionsHeaderProps> = ({
+  busy,
+  showAllColumns,
+  onToggleShowAllColumns,
+  onOpenBatchReceipt,
+}) => (
+  <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" spacing={1}>
+    <Button variant="contained" size="small" startIcon={<AddBox />} onClick={onOpenBatchReceipt} disabled={busy}>
+      Receive Inventory
+    </Button>
+    <FormControlLabel
+      control={
+        <Switch
+          size="small"
+          checked={showAllColumns}
+          onChange={(event) => onToggleShowAllColumns(event.target.checked)}
+        />
+      }
+      label="Show all columns"
+    />
+  </Stack>
+);
+
+/** True while any ledger write — single-product or batch — is in flight. */
+const anyWriteBusy = (
+  recording: boolean,
+  adjusting: boolean,
+  adjustingOnOrder: boolean,
+  recordingBatch: boolean,
+): boolean => recording || adjusting || adjustingOnOrder || recordingBatch;
 
 interface PositionsOrEmptyProps {
   positions: GqlInventoryPositionFieldsFragment[];
@@ -502,9 +698,11 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
   onChanged,
 }) => {
   const [pending, setPending] = useState<PendingAction | null>(null);
+  const [batchReceiptOpen, setBatchReceiptOpen] = useState(false);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [showAllColumns, setShowAllColumns] = useState(false);
   const keySlotRef = useRef<IdempotencyKeySlot | null>(null);
+  const batchKeySlotRef = useRef<IdempotencyKeySlot | null>(null);
 
   const handleCompleted = () => {
     setMutationError(null);
@@ -529,7 +727,15 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
     onError: handleError,
   });
 
-  const busy = anyWriteBusy(recording, adjusting, adjustingOnOrder);
+  const [recordReceipts, { loading: recordingBatch }] = useMutation<
+    GqlRecordInventoryReceiptsMutation,
+    GqlRecordInventoryReceiptsMutationVariables
+  >(RECORD_INVENTORY_RECEIPTS, {
+    onCompleted: handleCompleted,
+    onError: handleError,
+  });
+
+  const busy = anyWriteBusy(recording, adjusting, adjustingOnOrder, recordingBatch);
 
   // One dispatcher per action; each builds its input around the fresh position.
   const dispatchers: Record<
@@ -603,9 +809,45 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
     setPending(null);
   };
 
+  const handleOpenBatchReceipt = () => {
+    batchKeySlotRef.current = null;
+    setMutationError(null);
+    setBatchReceiptOpen(true);
+  };
+
+  const handleCloseBatchReceipt = () => {
+    setMutationError(null);
+    setBatchReceiptOpen(false);
+  };
+
+  // The batch key follows the fingerprint, not the attempt: an unchanged retry
+  // replays the same key, an edited batch mints a fresh one.
+  const handleBatchSubmit = async (items: ReceiptBatchItem[], reason: string) => {
+    setMutationError(null);
+    const fingerprint = `batchReceipt:${JSON.stringify(items)}:${reason}`;
+    const idempotencyKey = resolveIdempotencyKey(batchKeySlotRef, fingerprint);
+    await recordReceipts({
+      variables: {
+        input: {
+          unitCampaignId,
+          items,
+          reason: reason || undefined,
+          idempotencyKey,
+        },
+      },
+    });
+  };
+
   return (
     <Stack spacing={2}>
-      <ColumnsToggle positions={positions} showAllColumns={showAllColumns} onToggle={setShowAllColumns} />
+      {positions.length > 0 && (
+        <PositionsHeader
+          busy={busy}
+          showAllColumns={showAllColumns}
+          onToggleShowAllColumns={setShowAllColumns}
+          onOpenBatchReceipt={handleOpenBatchReceipt}
+        />
+      )}
       <PositionsOrEmpty
         positions={positions}
         councilNeedBasis={councilNeedBasis}
@@ -622,6 +864,17 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
           onClearMutationError={() => setMutationError(null)}
           onClose={handleCloseDialog}
           onSubmit={handleSubmit}
+        />
+      )}
+
+      {batchReceiptOpen && (
+        <BatchReceiptDialog
+          positions={positions}
+          isLoading={busy}
+          mutationError={mutationError}
+          onClearMutationError={() => setMutationError(null)}
+          onClose={handleCloseBatchReceipt}
+          onSubmit={handleBatchSubmit}
         />
       )}
     </Stack>

@@ -6,7 +6,12 @@ import {
   isFulfillmentReversed,
   groupCustodyByScout,
   buildReturnStockItems,
+  buildReceiptBatchItems,
+  buildIssueBatchItems,
   formatMovementDelta,
+  MAX_RECEIPT_QTY,
+  MAX_RECEIPT_PRODUCTS,
+  MAX_ISSUE_PRODUCTS,
 } from '../../src/lib/inventoryMath';
 
 describe('lib/inventoryMath', () => {
@@ -269,6 +274,279 @@ describe('lib/inventoryMath', () => {
         items: [],
         error: 'A return batch is limited to 29 products.',
       });
+    });
+  });
+
+  describe('buildReceiptBatchItems', () => {
+    const products = [
+      { productId: 'prod-a', productName: 'Product A' },
+      { productId: 'prod-b', productName: 'Product B' },
+      { productId: 'prod-c', productName: 'Product C' },
+    ];
+
+    it('builds an empty batch from an empty draft', () => {
+      expect(buildReceiptBatchItems({}, products)).toEqual({ items: [], totalUnits: 0, error: null });
+    });
+
+    it('builds lines for every typed product, summing totalUnits', () => {
+      const result = buildReceiptBatchItems({ 'prod-a': '3', 'prod-b': '2', 'prod-c': '1' }, products);
+      expect(result).toEqual({
+        items: [
+          { productId: 'prod-a', quantity: 3 },
+          { productId: 'prod-b', quantity: 2 },
+          { productId: 'prod-c', quantity: 1 },
+        ],
+        totalUnits: 6,
+        error: null,
+      });
+    });
+
+    it('emits items in product-table order, not draft-map key order', () => {
+      const reordered = [
+        { productId: 'prod-c', productName: 'Product C' },
+        { productId: 'prod-a', productName: 'Product A' },
+      ];
+      const draft = { 'prod-a': '1', 'prod-c': '3' };
+      const result = buildReceiptBatchItems(draft, reordered);
+      expect(result.items).toEqual([
+        { productId: 'prod-c', quantity: 3 },
+        { productId: 'prod-a', quantity: 1 },
+      ]);
+      expect(result.totalUnits).toBe(4);
+    });
+
+    it('skips blank, whitespace-only, and exact-zero entries', () => {
+      const result = buildReceiptBatchItems(
+        { 'prod-a': '', 'prod-b': '   ', 'prod-c': '0' },
+        products,
+      );
+      expect(result).toEqual({ items: [], totalUnits: 0, error: null });
+    });
+
+    it('skips a zero-typed row while keeping the other typed rows', () => {
+      const result = buildReceiptBatchItems(
+        { 'prod-a': ' 0 ', 'prod-b': '2', 'prod-c': '' },
+        products,
+      );
+      expect(result).toEqual({
+        items: [{ productId: 'prod-b', quantity: 2 }],
+        totalUnits: 2,
+        error: null,
+      });
+    });
+
+    it('trims surrounding whitespace from typed quantities', () => {
+      const result = buildReceiptBatchItems({ 'prod-a': ' 4 ' }, products);
+      expect(result.items).toEqual([{ productId: 'prod-a', quantity: 4 }]);
+      expect(result.totalUnits).toBe(4);
+      expect(result.error).toBeNull();
+    });
+
+    it('rejects negative quantities with the product name', () => {
+      expect(buildReceiptBatchItems({ 'prod-b': '-1' }, products)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'Enter a whole number for Product B.',
+      });
+    });
+
+    it('rejects decimal quantities with the product name', () => {
+      expect(buildReceiptBatchItems({ 'prod-b': '2.5' }, products).error).toBe(
+        'Enter a whole number for Product B.',
+      );
+    });
+
+    it('rejects non-numeric quantities with the product name', () => {
+      expect(buildReceiptBatchItems({ 'prod-b': 'abc' }, products).error).toBe(
+        'Enter a whole number for Product B.',
+      );
+    });
+
+    it('rejects the whole batch on the first invalid row, naming that product', () => {
+      expect(buildReceiptBatchItems({ 'prod-a': '3', 'prod-b': 'x', 'prod-c': '1' }, products)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'Enter a whole number for Product B.',
+      });
+    });
+
+    it('rejects a quantity above the per-product receipt cap', () => {
+      expect(buildReceiptBatchItems({ 'prod-a': String(MAX_RECEIPT_QTY + 1) }, products)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'Quantity for Product A cannot exceed 100,000.',
+      });
+    });
+
+    it('accepts a quantity exactly at the per-product receipt cap', () => {
+      const result = buildReceiptBatchItems({ 'prod-a': String(MAX_RECEIPT_QTY) }, products);
+      expect(result.error).toBeNull();
+      expect(result.items).toEqual([{ productId: 'prod-a', quantity: MAX_RECEIPT_QTY }]);
+      expect(result.totalUnits).toBe(MAX_RECEIPT_QTY);
+    });
+
+    it('accepts a batch of exactly the product cap and rejects one product over', () => {
+      const manyProducts = Array.from({ length: MAX_RECEIPT_PRODUCTS + 1 }, (_, index) => ({
+        productId: `prod-${index}`,
+        productName: `Product ${index}`,
+      }));
+      const draft = (count: number) =>
+        Object.fromEntries(Array.from({ length: count }, (_, index) => [`prod-${index}`, '1']));
+
+      const ok = buildReceiptBatchItems(draft(MAX_RECEIPT_PRODUCTS), manyProducts);
+      expect(ok.error).toBeNull();
+      expect(ok.items).toHaveLength(MAX_RECEIPT_PRODUCTS);
+
+      expect(buildReceiptBatchItems(draft(MAX_RECEIPT_PRODUCTS + 1), manyProducts)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'A receipt batch is limited to 45 products.',
+      });
+    });
+
+    it('ignores draft entries whose product is not on the table', () => {
+      const result = buildReceiptBatchItems({ 'prod-a': '2', 'prod-zzz': '9' }, [products[0]]);
+      expect(result).toEqual({ items: [{ productId: 'prod-a', quantity: 2 }], totalUnits: 2, error: null });
+    });
+
+    it('returns an empty error-free batch when every row is blank or zero', () => {
+      const result = buildReceiptBatchItems(
+        { 'prod-a': '', 'prod-b': ' 0 ', 'prod-c': '   ' },
+        products,
+      );
+      expect(result).toEqual({ items: [], totalUnits: 0, error: null });
+    });
+  });
+
+  describe('buildIssueBatchItems', () => {
+    const products = [
+      { productId: 'prod-a', productName: 'Product A', availableQty: 5 },
+      { productId: 'prod-b', productName: 'Product B', availableQty: 2 },
+      { productId: 'prod-c', productName: 'Product C' },
+    ];
+
+    it('builds an empty batch from an empty draft', () => {
+      expect(buildIssueBatchItems({}, products)).toEqual({ items: [], totalUnits: 0, error: null });
+    });
+
+    it('builds lines for every typed product, summing totalUnits', () => {
+      const result = buildIssueBatchItems({ 'prod-a': '3', 'prod-b': '1', 'prod-c': '4' }, products);
+      expect(result).toEqual({
+        items: [
+          { productId: 'prod-a', quantity: 3 },
+          { productId: 'prod-b', quantity: 1 },
+          { productId: 'prod-c', quantity: 4 },
+        ],
+        totalUnits: 8,
+        error: null,
+      });
+    });
+
+    it('emits items in product-table order, not draft-map key order', () => {
+      const reordered = [
+        { productId: 'prod-c', productName: 'Product C' },
+        { productId: 'prod-a', productName: 'Product A', availableQty: 5 },
+      ];
+      const result = buildIssueBatchItems({ 'prod-a': '1', 'prod-c': '3' }, reordered);
+      expect(result.items).toEqual([
+        { productId: 'prod-c', quantity: 3 },
+        { productId: 'prod-a', quantity: 1 },
+      ]);
+      expect(result.totalUnits).toBe(4);
+    });
+
+    it('skips blank, whitespace-only, and exact-zero entries', () => {
+      const result = buildIssueBatchItems(
+        { 'prod-a': '', 'prod-b': '   ', 'prod-c': '0' },
+        products,
+      );
+      expect(result).toEqual({ items: [], totalUnits: 0, error: null });
+    });
+
+    it('skips a zero-typed row while keeping the other typed rows', () => {
+      const result = buildIssueBatchItems({ 'prod-a': ' 2 ', 'prod-b': '0', 'prod-c': '' }, products);
+      expect(result).toEqual({
+        items: [{ productId: 'prod-a', quantity: 2 }],
+        totalUnits: 2,
+        error: null,
+      });
+    });
+
+    it('accepts a quantity exactly equal to the available kernel stock', () => {
+      const result = buildIssueBatchItems({ 'prod-b': '2' }, products);
+      expect(result.error).toBeNull();
+      expect(result.items).toEqual([{ productId: 'prod-b', quantity: 2 }]);
+    });
+
+    it('rejects invalid input with the product name', () => {
+      expect(buildIssueBatchItems({ 'prod-a': 'abc' }, products).error).toBe(
+        'Enter a whole number for Product A.',
+      );
+      expect(buildIssueBatchItems({ 'prod-a': '-1' }, products).error).toBe(
+        'Enter a whole number for Product A.',
+      );
+      expect(buildIssueBatchItems({ 'prod-a': '1.5' }, products).error).toBe(
+        'Enter a whole number for Product A.',
+      );
+    });
+
+    it('rejects a quantity over the available kernel stock, naming the product and the count', () => {
+      expect(buildIssueBatchItems({ 'prod-b': '3' }, products)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'Cannot issue 3 of Product B: only 2 available.',
+      });
+    });
+
+    it('rejects any positive quantity when the available stock is zero', () => {
+      const zeroStock = [{ productId: 'prod-z', productName: 'Product Z', availableQty: 0 }];
+      expect(buildIssueBatchItems({ 'prod-z': '1' }, zeroStock)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'Cannot issue 1 of Product Z: only 0 available.',
+      });
+    });
+
+    it('allows any positive quantity when availableQty is omitted', () => {
+      const result = buildIssueBatchItems({ 'prod-c': '999999' }, products);
+      expect(result.error).toBeNull();
+      expect(result.items).toEqual([{ productId: 'prod-c', quantity: 999999 }]);
+      expect(result.totalUnits).toBe(999999);
+    });
+
+    it('rejects the whole batch on the first invalid row', () => {
+      expect(buildIssueBatchItems({ 'prod-a': '3', 'prod-b': 'x', 'prod-c': '1' }, products)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'Enter a whole number for Product B.',
+      });
+    });
+
+    it('accepts a batch of exactly the product cap and rejects one product over', () => {
+      const manyProducts = Array.from({ length: MAX_ISSUE_PRODUCTS + 1 }, (_, index) => ({
+        productId: `prod-${index}`,
+        productName: `Product ${index}`,
+      }));
+      const draft = (count: number) =>
+        Object.fromEntries(Array.from({ length: count }, (_, index) => [`prod-${index}`, '1']));
+
+      const ok = buildIssueBatchItems(draft(MAX_ISSUE_PRODUCTS), manyProducts);
+      expect(ok.error).toBeNull();
+      expect(ok.items).toHaveLength(MAX_ISSUE_PRODUCTS);
+
+      expect(buildIssueBatchItems(draft(MAX_ISSUE_PRODUCTS + 1), manyProducts)).toEqual({
+        items: [],
+        totalUnits: 0,
+        error: 'An issue batch is limited to 29 products.',
+      });
+    });
+
+    it('returns an empty error-free batch when every row is blank or zero', () => {
+      const result = buildIssueBatchItems(
+        { 'prod-a': '  ', 'prod-b': '00', 'prod-c': '' },
+        products,
+      );
+      expect(result).toEqual({ items: [], totalUnits: 0, error: null });
     });
   });
 

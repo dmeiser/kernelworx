@@ -10,9 +10,9 @@ Walkthrough coverage (docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md):
 * SS-SM-03 step 3 — a second Unit Admin (Casey, redeemed through a fresh
   invite) sees the same shared unit methods and the Venmo QR, with no
   campaign/event allowlist between them.
-* SS-SM-03 step 4 — a receipt with a reason recorded on the unit's inventory
-  campaign lands in the position's Kernel Physical / Sellable / Unassigned
-  metrics.
+* SS-SM-03 step 4 — a BATCH receipt (two products recorded in one *Receive
+  Inventory* dialog) with a reason lands in both positions' Kernel Physical /
+  Sellable / Unassigned metrics.
 * SS-SM-03 step 5 — a ``+2`` stock adjustment with a reason (trade with
   Troop 7150; money settled outside the app) raises the position and creates
   no order and no custody.
@@ -65,8 +65,10 @@ def _module_state() -> dict[str, str]:
       ``test_add_named_methods_with_and_without_qr``
     * ``"invite_code"``                       — set by
       ``test_owner_invites_second_admin``
-    * ``"stock_product"``                     — the seeded catalog's product
-      name (``"Butter Popcorn"``)
+    * ``"stock_product"``                     — the seeded catalog's first
+      product name (``"Butter Popcorn"``)
+    * ``"stock_second_product"``              — the seeded catalog's second
+      product name (``"Caramel Corn"``)
     * ``"stock_campaign_name"``               — the seeded unit campaign's name
     * ``"unit_campaign_id"``                  — set by
       ``test_seed_stock_catalog_and_campaign``
@@ -218,45 +220,58 @@ def test_second_admin_sees_shared_methods(contributor_page: Page, _module_state:
 def test_seed_stock_catalog_and_campaign(owner_page: Page, _module_state: dict[str, str]) -> None:
     """Seed the catalog and unit campaign the stock-ledger tests record against.
 
-    The catalog carries a single product (``Butter Popcorn`` @ 20.0) so the
-    positions assertions have a deterministic product to read, and the unit
-    campaign is created against that KNOWN catalog (the unit campaign dialog's
-    catalog picker takes the first option otherwise, which would couple the
-    test to an arbitrary existing catalog).
+    The catalog carries two products (``Butter Popcorn`` @ 20.0 and
+    ``Caramel Corn`` @ 25.0): the opening receipt records BOTH in one batch
+    dialog, while the adjustment / history / second-admin tests keep asserting
+    on the deterministic first product.  The unit campaign is created against
+    that KNOWN catalog (the unit campaign dialog's catalog picker takes the
+    first option otherwise, which would couple the test to an arbitrary
+    existing catalog).
     """
     unit_id = _require(_module_state, "unit_id")
     catalog_name = f"Smoke Stock {uuid4().hex[:8]}"
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
-    created = catalogs.create_catalog(catalog_name, [{"productName": "Butter Popcorn", "price": 20.0}])
+    created = catalogs.create_catalog(
+        catalog_name,
+        [
+            {"productName": "Butter Popcorn", "price": 20.0},
+            {"productName": "Caramel Corn", "price": 25.0},
+        ],
+    )
     assert created == catalog_name, f"Catalog creation returned {created!r}; expected {catalog_name!r}"
     campaign_name = f"Stock Admin {uuid4().hex[:8]}"
     campaign_page = UnitCampaignPage(owner_page)
     unit_campaign_id = campaign_page.create_in_unit(unit_id, campaign_name, 2026, catalog_name)
     _module_state["stock_product"] = "Butter Popcorn"
+    _module_state["stock_second_product"] = "Caramel Corn"
     _module_state["stock_campaign_name"] = campaign_name
     _module_state["unit_campaign_id"] = unit_campaign_id
 
 
 @pytest.mark.smoke
 def test_record_opening_receipt(owner_page: Page, _module_state: dict[str, str]) -> None:
-    """SS-SM-03 step 4: a receipt of 2 lands in every kernel-stock metric.
+    """SS-SM-03 step 4: a batch receipt of 2 + 3 lands in every kernel-stock metric.
 
-    The receipt carries a reason so step 7 can assert the movement history
-    shows it; after the write settles, the position's Kernel Physical,
-    Sellable, and Unassigned cells all read 2.
+    ONE *Receive Inventory* dialog records 2 Butter Popcorn and 3 Caramel Corn
+    in a single write; the reason is carried on both movements so step 7 can
+    assert the history shows the Butter one.  After the write settles, the
+    Butter position's Kernel Physical, Sellable, and Unassigned cells all read
+    2 and the Caramel position's Kernel Physical reads 3.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     product = _require(_module_state, "stock_product")
+    second_product = _require(_module_state, "stock_second_product")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, unit_campaign_id)
     campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
-    campaign.record_receipt(product, 2, "Stock Admin opening receipt")
+    campaign.receive_inventory_batch({product: 2, second_product: 3}, "Stock Admin opening receipt")
     assert campaign.position_metric(product, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 2
     assert campaign.position_metric(product, UnitCampaignPage._COL_SELLABLE) == 2
     assert campaign.position_metric(product, UnitCampaignPage._COL_UNASSIGNED) == 2
+    assert campaign.position_metric(second_product, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 3
 
 
 @pytest.mark.smoke

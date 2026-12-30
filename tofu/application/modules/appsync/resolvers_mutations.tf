@@ -1023,7 +1023,7 @@ resource "aws_appsync_resolver" "remove_unit_campaign_membership" {
 
 # === INVENTORY & FULFILLMENT MUTATIONS (Show & Sell slice 3A) ===
 
-# All 7 inventory mutations are Cognito-only UNIT resolvers on the
+# All 9 inventory mutations are Cognito-only UNIT resolvers on the
 # inventory-operations Lambda datasource: the handler dispatches on
 # info.fieldName, and every input carries the idempotencyKey that makes a
 # retried request replay the original write instead of recording a duplicate
@@ -1035,6 +1035,20 @@ resource "aws_appsync_resolver" "record_inventory_receipt" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "recordInventoryReceipt"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "record_inventory_receipts" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "recordInventoryReceipts"
   data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
@@ -1077,6 +1091,20 @@ resource "aws_appsync_resolver" "issue_stock_to_scout" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "issueStockToScout"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "issue_stock_batch_to_scout" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "issueStockBatchToScout"
   data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {

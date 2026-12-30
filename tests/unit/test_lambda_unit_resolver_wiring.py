@@ -69,15 +69,17 @@ EXPECTED_UNIT_FIELDS = {
         "joinUnitCampaign",
         "removeUnitCampaignMembership",
     },
-    # Show & Sell slice 3A: the inventory surface (3 queries + 7 mutations).
+    # Show & Sell slice 3A: the inventory surface (3 queries + 9 mutations).
     "aws_appsync_datasource.inventory_operations.name": {
         "unitCampaignInventory",
         "inventoryMovements",
         "unitScoutCampaignOrders",
         "recordInventoryReceipt",
+        "recordInventoryReceipts",
         "adjustInventory",
         "adjustCouncilOnOrder",
         "issueStockToScout",
+        "issueStockBatchToScout",
         "returnStockFromScout",
         "fulfillIndividualOrderLine",
         "reverseIndividualOrderFulfillment",

@@ -2,8 +2,8 @@
 
 Walkthrough coverage (docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md):
 
-* SS-SM-04 — stock issued to a scout moves from kernel stock into the
-  scout's custody card (issue), and a partial return moves it back
+* SS-SM-04 — a BATCH issue of two products moves stock from kernel stock into
+  the scout's custody card (issue), and a partial return moves it back
   (return-to-unit-stock); the order view stays PII-redacted for the unit
   admin watching the fulfillment.
 * SS-SM-10 — the council-need basis is a unit setting; switching it to
@@ -42,10 +42,12 @@ Tab topology (post-redesign)
 The campaign detail page keeps the active section in ``?tab=``.  The ledger
 positions live on the **Stock** tab (default) and the scout custody cards on
 their own **Scout Custody** tab, so every custody issue/return crosses both:
-:meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.issue_stock` and
+:meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.issue_stock_batch`
+(and the single-product :meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.issue_stock`
+wrapper) and
 :meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.return_to_unit_stock`
-read the kernel balance on Stock, drive the dialog on Custody, and assert the
-new balance back on Stock.  The assertions below therefore name the tab they
+read the kernel balances on Stock, drive the dialog on Custody, and assert the
+new balances back on Stock.  The assertions below therefore name the tab they
 read on explicitly at each crossing.
 """
 
@@ -64,6 +66,11 @@ from tests.e2e.pages.units_page import UnitsPage
 
 _PRODUCT: str = "Butter Popcorn"
 _PRODUCT_PRICE: float = 20.0
+# The catalog's second product: the batch receipt records both products in one
+# dialog and the batch issue issues both to Avery; every single-product test
+# below keeps asserting on _PRODUCT only.
+_SECOND_PRODUCT: str = "Caramel Corn"
+_SECOND_PRODUCT_PRICE: float = 25.0
 
 # ---------------------------------------------------------------------------
 # Module-scoped state fixture
@@ -257,9 +264,12 @@ def _join_with_code(units: UnitsPage, owner_page: Page, join_code: str, seller_n
 def test_seed_catalog_unit_and_campaigns(owner_page: Page, _module_state: dict[str, str]) -> None:
     """Seed the catalog, unit, two unit campaigns, and Casey's admin invite.
 
-    The catalog carries a single product (``Butter Popcorn`` @ 20.0) shared by
-    every campaign in this module, so all ledger products are identical.  Each
-    unit campaign's join code is captured by diffing the Campaigns tab's codes
+    The catalog carries two products (``Butter Popcorn`` @ 20.0 and
+    ``Caramel Corn`` @ 25.0) shared by every campaign in this module, so all
+    ledger products are identical across campaigns: the batch receipt records
+    both on *Door to Door* and the batch issue hands both to Avery, while the
+    Council Planning tests keep their single-product numbers.  Each unit
+    campaign's join code is captured by diffing the Campaigns tab's codes
     before and after its creation.
     """
     suffix = uuid4().hex[:8]
@@ -270,7 +280,13 @@ def test_seed_catalog_unit_and_campaigns(owner_page: Page, _module_state: dict[s
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
-    created = catalogs.create_catalog(catalog_name, [{"productName": _PRODUCT, "price": _PRODUCT_PRICE}])
+    created = catalogs.create_catalog(
+        catalog_name,
+        [
+            {"productName": _PRODUCT, "price": _PRODUCT_PRICE},
+            {"productName": _SECOND_PRODUCT, "price": _SECOND_PRODUCT_PRICE},
+        ],
+    )
     assert created == catalog_name, f"Catalog creation returned {created!r}; expected {catalog_name!r}"
 
     units = UnitsPage(owner_page)
@@ -380,47 +396,54 @@ def test_scouts_join_unit_campaigns(owner_page: Page, _module_state: dict[str, s
 
 @pytest.mark.smoke
 def test_receipt_raises_all_kernel_metrics(owner_page: Page, _module_state: dict[str, str]) -> None:
-    """SS-SM-04: a receipt of 10 raises every kernel-stock metric on *Door to Door*.
+    """SS-SM-04: a batch receipt raises every kernel-stock metric on *Door to Door*.
 
-    After the write settles, the position reads Kernel Physical 10, Sellable
-    10, Unassigned 10, and Total Unit-Owned 10 (kernel stock plus custody,
-    which is still zero).
+    ONE *Receive Inventory* dialog records 10 Butter Popcorn and 6 Caramel Corn
+    in a single write.  After it settles, the Butter position reads Kernel
+    Physical 10, Sellable 10, Unassigned 10, and Total Unit-Owned 10 (kernel
+    stock plus custody, which is still zero), and the Caramel position reads
+    Kernel Physical 6.
     """
     unit_id = _require(_module_state, "unit_id")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "door_campaign_id"))
     campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
-    campaign.record_receipt(_PRODUCT, 10)
+    campaign.receive_inventory_batch({_PRODUCT: 10, _SECOND_PRODUCT: 6})
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 10
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_SELLABLE) == 10
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_UNASSIGNED) == 10
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_TOTAL_UNIT_OWNED) == 10
+    assert campaign.position_metric(_SECOND_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 6
 
 
 @pytest.mark.smoke
 def test_issue_to_scout_moves_stock_to_custody(owner_page: Page, _module_state: dict[str, str]) -> None:
-    """SS-SM-04: issuing 4 to Avery moves stock from kernel stock into custody.
+    """SS-SM-04: a batch issue of 4 + 2 to Avery moves stock from kernel to custody.
 
-    The position drops to Kernel 6 / Unassigned 6 while With Scout reads 4 and
-    Total Unit-Owned stays 10; Avery's custody card reads ``4 in custody``;
-    and the campaign's order list is still empty (no sales yet).
+    ONE *Issue Stock to Scout* dialog issues 4 Butter Popcorn and 2 Caramel
+    Corn to Avery.  The Butter position drops to Kernel 6 / Unassigned 6 while
+    With Scout reads 4 and Total Unit-Owned stays 10; the Caramel position
+    drops to Kernel 4; Avery's custody card reads ``6 in custody`` (4 + 2) and
+    lists 4 of the Butter; and the campaign's order list is still empty (no
+    sales yet).
     """
     unit_id = _require(_module_state, "unit_id")
     avery_name = _require(_module_state, "avery_name")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "door_campaign_id"))
     campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
-    # issue_stock reads the kernel balance on Stock, drives the dialog on Scout
-    # Custody, and asserts the new balance back on Stock.
-    campaign.issue_stock(avery_name, _PRODUCT, 4)
+    # issue_stock_batch reads the kernel balances on Stock, drives the dialog on
+    # Scout Custody, and asserts the new balances back on Stock.
+    campaign.issue_stock_batch(avery_name, {_PRODUCT: 4, _SECOND_PRODUCT: 2})
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 6
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_UNASSIGNED) == 6
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_WITH_SCOUT) == 4
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_TOTAL_UNIT_OWNED) == 10
+    assert campaign.position_metric(_SECOND_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 4
     # The custody card lives on its own tab, so this read crosses back over.
     campaign.switch_to_tab(UnitCampaignPage.TAB_CUSTODY)
     assert campaign.has_custody_card(avery_name), "Avery's custody card must render after the issue"
-    assert campaign.custody_total(avery_name) == 4, "The custody card header must read 4 in custody"
+    assert campaign.custody_total(avery_name) == 6, "The custody card header must read 6 in custody"
     assert campaign.custody_product_qty(avery_name, _PRODUCT) == 4, "The card must list 4 of the product"
     campaign.switch_to_tab(UnitCampaignPage.TAB_ORDERS)
     assert campaign.has_empty_orders(), "Issuing stock must not create an order"
@@ -430,10 +453,11 @@ def test_issue_to_scout_moves_stock_to_custody(owner_page: Page, _module_state: 
 def test_more_issues_and_partial_return(owner_page: Page, _module_state: dict[str, str]) -> None:
     """SS-SM-04: two more issues then a partial return keep the totals intact.
 
-    Issuing 2 more to Avery moves With Scout to 6 and Kernel to 4; returning 1
-    through the card's inline form moves them back to 5 / 5 while Total
-    Unit-Owned stays 10 throughout — stock only changes hands, it is never
-    created or destroyed by custody movements.
+    Issuing 2 more Butter to Avery moves its With Scout to 6 and Kernel to 4;
+    returning 1 through the card's inline form moves them back to 5 / 5 while
+    Total Unit-Owned stays 10 throughout — stock only changes hands, it is
+    never created or destroyed by custody movements.  The card's header total
+    also carries the 2 Caramel from the batch issue (8, then 7).
     """
     unit_id = _require(_module_state, "unit_id")
     avery_name = _require(_module_state, "avery_name")
@@ -444,14 +468,14 @@ def test_more_issues_and_partial_return(owner_page: Page, _module_state: dict[st
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 4
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_WITH_SCOUT) == 6
     campaign.switch_to_tab(UnitCampaignPage.TAB_CUSTODY)
-    assert campaign.custody_total(avery_name) == 6
+    assert campaign.custody_total(avery_name) == 8  # 6 Butter + 2 Caramel
     # return_to_unit_stock crosses Custody -> Stock the same way issue_stock does.
     campaign.return_to_unit_stock(avery_name, _PRODUCT, 1)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 5
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_WITH_SCOUT) == 5
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_TOTAL_UNIT_OWNED) == 10
     campaign.switch_to_tab(UnitCampaignPage.TAB_CUSTODY)
-    assert campaign.custody_total(avery_name) == 5
+    assert campaign.custody_total(avery_name) == 7  # 5 Butter + 2 Caramel
 
 
 # ---------------------------------------------------------------------------

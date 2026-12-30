@@ -199,6 +199,170 @@ export function buildReturnStockItems(
   return { items, error: null };
 }
 
+/** Maximum units one product may carry in a receipt batch (matches the backend ledger cap). */
+export const MAX_RECEIPT_QTY = 100_000;
+
+/** Maximum products per receipt batch (matches the backend ledger cap). */
+export const MAX_RECEIPT_PRODUCTS = 45;
+
+/** Maximum products per scout-issue batch (matches the backend ledger cap). */
+export const MAX_ISSUE_PRODUCTS = 29;
+
+/** One product row of a batch receipt draft (see `RecordInventoryReceiptsInput`). */
+export interface ReceiptBatchProduct {
+  productId: string;
+  productName: string;
+}
+
+/** One product line of a `recordInventoryReceipts` request (see `RecordInventoryReceiptItemInput`). */
+export interface ReceiptBatchItem {
+  productId: string;
+  quantity: number;
+}
+
+/** The validated receipt batch, its live unit total, or the reason it cannot be submitted. */
+export interface ReceiptBatchDraftResult {
+  items: ReceiptBatchItem[];
+  totalUnits: number;
+  error: string | null;
+}
+
+/** One product row of a batch scout-issue draft (see `IssueStockBatchToScoutInput`). */
+export interface IssueBatchProduct {
+  productId: string;
+  productName: string;
+  /** Unassigned kernel stock available to issue; omitted when unknown. */
+  availableQty?: number;
+}
+
+/** One product line of a `issueStockBatchToScout` request (see `IssueStockBatchItemInput`). */
+export interface IssueBatchItem {
+  productId: string;
+  quantity: number;
+}
+
+/** The validated issue batch, its live unit total, or the reason it cannot be submitted. */
+export interface IssueBatchDraftResult {
+  items: IssueBatchItem[];
+  totalUnits: number;
+  error: string | null;
+}
+
+/**
+ * Parses one batch draft quantity into its three outcomes: `undefined` when
+ * the field is blank or exactly zero (the row is skipped, not an error — a
+ * user may clear a row or type 0 to leave it out of the batch), `null` when
+ * the input is not a whole number (rejects the whole batch), or the quantity
+ * itself.
+ */
+function parseBatchQuantity(raw: string | undefined): number | null | undefined {
+  const trimmed = (raw ?? '').trim();
+  if (trimmed === '') {
+    return undefined;
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const quantity = Number(trimmed);
+  return quantity === 0 ? undefined : quantity;
+}
+
+/** Sums the unit quantities of a validated batch. */
+function sumBatchUnits(items: { quantity: number }[]): number {
+  return items.reduce((total, item) => total + item.quantity, 0);
+}
+
+/** Applies the receipt batch product cap, then reports the validated batch. */
+function finalizeReceiptBatch(items: ReceiptBatchItem[]): ReceiptBatchDraftResult {
+  if (items.length > MAX_RECEIPT_PRODUCTS) {
+    return { items: [], totalUnits: 0, error: `A receipt batch is limited to ${MAX_RECEIPT_PRODUCTS} products.` };
+  }
+  return { items, totalUnits: sumBatchUnits(items), error: null };
+}
+
+/**
+ * Converts a product-id-to-typed-quantity draft map into `recordInventoryReceipts`
+ * item lines. Rows iterate the product table in order (so the batch matches
+ * the on-screen order); blank or exactly-zero rows are skipped; the first
+ * row that is not a whole number or exceeds `MAX_RECEIPT_QTY` rejects the
+ * whole batch with a clean error instead of submitting partial items. An all-
+ * blank draft yields an empty, error-free batch so the dialog can show live
+ * totals while typing and gate submission itself.
+ */
+export function buildReceiptBatchItems(
+  draftQuantities: Record<string, string>,
+  products: ReceiptBatchProduct[],
+): ReceiptBatchDraftResult {
+  const items: ReceiptBatchItem[] = [];
+  for (const product of products) {
+    const quantity = parseBatchQuantity(draftQuantities[product.productId]);
+    if (quantity === undefined) {
+      continue;
+    }
+    if (quantity === null) {
+      return { items: [], totalUnits: 0, error: `Enter a whole number for ${product.productName}.` };
+    }
+    if (quantity > MAX_RECEIPT_QTY) {
+      return {
+        items: [],
+        totalUnits: 0,
+        error: `Quantity for ${product.productName} cannot exceed ${MAX_RECEIPT_QTY.toLocaleString('en-US')}.`,
+      };
+    }
+    items.push({ productId: product.productId, quantity });
+  }
+  return finalizeReceiptBatch(items);
+}
+
+/** The over-availability error for one issue line, or null when the line is issuable. */
+function issueAvailabilityError(product: IssueBatchProduct, quantity: number): string | null {
+  if (product.availableQty === undefined) {
+    return null;
+  }
+  if (quantity > product.availableQty) {
+    return `Cannot issue ${quantity} of ${product.productName}: only ${product.availableQty} available.`;
+  }
+  return null;
+}
+
+/** Applies the issue batch product cap, then reports the validated batch. */
+function finalizeIssueBatch(items: IssueBatchItem[]): IssueBatchDraftResult {
+  if (items.length > MAX_ISSUE_PRODUCTS) {
+    return { items: [], totalUnits: 0, error: `An issue batch is limited to ${MAX_ISSUE_PRODUCTS} products.` };
+  }
+  return { items, totalUnits: sumBatchUnits(items), error: null };
+}
+
+/**
+ * Converts a product-id-to-typed-quantity draft map into `issueStockBatchToScout`
+ * item lines. Rows iterate the product table in order; blank or exactly-zero
+ * rows are skipped; the first row that is not a whole number, or that exceeds
+ * the product's unassigned kernel stock when `availableQty` is known, rejects
+ * the whole batch. An all-blank draft yields an empty, error-free batch (same
+ * convention as `buildReceiptBatchItems`).
+ */
+export function buildIssueBatchItems(
+  draftQuantities: Record<string, string>,
+  products: IssueBatchProduct[],
+): IssueBatchDraftResult {
+  const items: IssueBatchItem[] = [];
+  for (const product of products) {
+    const quantity = parseBatchQuantity(draftQuantities[product.productId]);
+    if (quantity === undefined) {
+      continue;
+    }
+    if (quantity === null) {
+      return { items: [], totalUnits: 0, error: `Enter a whole number for ${product.productName}.` };
+    }
+    const availabilityError = issueAvailabilityError(product, quantity);
+    if (availabilityError !== null) {
+      return { items: [], totalUnits: 0, error: availabilityError };
+    }
+    items.push({ productId: product.productId, quantity });
+  }
+  return finalizeIssueBatch(items);
+}
+
 /** The signed stock deltas one ledger movement carries (see `InventoryMovement`). */
 export interface MovementDeltas {
   physicalDelta: number;

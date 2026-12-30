@@ -68,6 +68,7 @@ PROFILE_ID = "PROFILE#p1"
 CAMPAIGN_ID = "CAMPAIGN#camp-1"
 CATALOG_ID = "CATALOG#cat-1"
 PRODUCT = "PROD#widget-1"
+PRODUCT_2 = "PROD#widget-2"
 ORDER_ID = "ORDER#camp-1#suffix-1"
 LINE_ID = "line-1"
 FULFILLMENT_ID = "fulfill-1"
@@ -224,6 +225,35 @@ def _seed_catalog() -> None:
         Item={
             "catalogId": CATALOG_ID,
             "products": [{"productId": PRODUCT, "productName": "Widget", "priceCents": PRICE_CENTS}],
+        }
+    )
+
+
+def _seed_catalog_two_products() -> None:
+    """Seed the catalog with a second product so the batch writes have two lines to carry."""
+    tables.catalogs.put_item(
+        Item={
+            "catalogId": CATALOG_ID,
+            "products": [
+                {"productId": PRODUCT, "productName": "Widget", "priceCents": PRICE_CENTS},
+                {"productId": PRODUCT_2, "productName": "Gadget", "priceCents": PRICE_CENTS + 500},
+            ],
+        }
+    )
+
+
+def _seed_balance_for(product_id: str, qty: int = 10, version: int = 1) -> None:
+    """Seed one product's kernel balance row in the ledger."""
+    tables.unit_campaign_ledger.put_item(
+        Item={
+            "pk": LEDGER_PK,
+            "sk": f"BAL#{product_id}",
+            "productId": product_id,
+            "kernelPhysicalQty": qty,
+            "soldInPossessionQty": 0,
+            "councilOnOrderQty": 0,
+            "version": version,
+            "updatedAt": TS,
         }
     )
 
@@ -459,7 +489,7 @@ class TestInventoryQueries:
 
 
 class TestInventoryMutations:
-    """The seven replay-guarded mutations: ledger/orders writes, read-only joins."""
+    """The nine replay-guarded mutations: ledger/orders writes, read-only joins."""
 
     def test_record_inventory_receipt(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_inventory_stack()
@@ -470,6 +500,28 @@ class TestInventoryMutations:
         )
         assert view["productId"] == PRODUCT
         assert view["kernelPhysicalQty"] == 5
+        assert_within_inventory_ops_role_scope(api_calls)
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls
+
+    def test_record_inventory_receipts(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_inventory_stack()
+        _seed_catalog_two_products()
+        api_calls.attach()
+        positions = _inv_dispatch(
+            "recordInventoryReceipts",
+            {
+                "unitCampaignId": UC_ID,
+                "items": [
+                    {"productId": PRODUCT, "quantity": 3},
+                    {"productId": PRODUCT_2, "quantity": 5},
+                ],
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert [position["productId"] for position in positions] == [PRODUCT, PRODUCT_2]
+        assert positions[0]["kernelPhysicalQty"] == 3
+        assert positions[1]["kernelPhysicalQty"] == 5
         assert_within_inventory_ops_role_scope(api_calls)
         assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
         assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls
@@ -524,6 +576,35 @@ class TestInventoryMutations:
         assert_within_inventory_ops_role_scope(api_calls)
         assert ("GetItem", UNITS_TABLE) in api_calls.dynamodb_calls, "the membership proof read must be recorded"
         assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
+
+    def test_issue_stock_batch_to_scout(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_inventory_stack()
+        _seed_catalog_two_products()
+        _seed_balance(qty=10)
+        _seed_balance_for(PRODUCT_2, qty=10)
+        _seed_membership()
+        api_calls.attach()
+        result = _inv_dispatch(
+            "issueStockBatchToScout",
+            {
+                "unitCampaignId": UC_ID,
+                "profileId": "p1",
+                "campaignId": "camp-1",
+                "items": [
+                    {"productId": PRODUCT, "quantity": 2},
+                    {"productId": PRODUCT_2, "quantity": 3},
+                ],
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert [position["productId"] for position in result["positions"]] == [PRODUCT, PRODUCT_2]
+        assert result["positions"][0]["kernelPhysicalQty"] == 8
+        assert result["custodyBalances"][0]["withScoutQty"] == 2
+        assert result["custodyBalances"][1]["withScoutQty"] == 3
+        assert_within_inventory_ops_role_scope(api_calls)
+        assert ("GetItem", UNITS_TABLE) in api_calls.dynamodb_calls, "the membership proof read must be recorded"
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls
 
     def test_return_stock_from_scout(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_inventory_stack()

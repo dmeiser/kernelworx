@@ -29,6 +29,12 @@ MAX_RECEIPT_QTY = 100_000
 MAX_REASON_LENGTH = 300
 # 3 * 29 + 1 = 88 leaves headroom under DynamoDB's 100-item transaction cap.
 MAX_RETURN_PRODUCTS = 29
+# 2 * 45 + 1 = 91 leaves headroom under DynamoDB's 100-item transaction cap
+# (a receipt batch writes one balance update plus one movement row per product).
+MAX_RECEIPT_PRODUCTS = 45
+# 3 * 29 + 1 = 88 leaves headroom under DynamoDB's 100-item transaction cap
+# (a batch issue writes custody + balance updates plus one movement row per product).
+MAX_ISSUE_PRODUCTS = 29
 DEFAULT_PAGE_LIMIT = 50
 MAX_PAGE_LIMIT = 100
 MAX_MOVEMENT_RANGE_DAYS = 366
@@ -308,12 +314,12 @@ def _validate_return_item(item: Any, custody_by_product: dict[str, int]) -> tupl
     return product_id, quantity, _clean_optional_version(item.get("expectedCustodyVersion"), "expectedCustodyVersion")
 
 
-def _reject_duplicate_return_products(validated: list[tuple[str, int, int | None]]) -> None:
+def _reject_duplicate_products(entries: list[tuple[Any, ...]], label: str) -> None:
     """Refuse a batch that lists the same product twice; ids are unique per batch."""
     seen: set[str] = set()
-    for product_id, _, _ in validated:
+    for product_id, *_ in entries:
         if product_id in seen:
-            raise AppError(ErrorCode.INVALID_INPUT, f"Return batch contains duplicate product: {product_id}")
+            raise AppError(ErrorCode.INVALID_INPUT, f"{label} batch contains duplicate product: {product_id}")
         seen.add(product_id)
 
 
@@ -335,7 +341,79 @@ def validate_return_batch(items: Any, custody_by_product: dict[str, int]) -> lis
     """
     _require_return_batch_shape(items)
     validated = [_validate_return_item(item, custody_by_product) for item in items]
-    _reject_duplicate_return_products(validated)
+    _reject_duplicate_products(validated, "Return")
+    return validated
+
+
+def _validate_receipt_item(item: Any) -> tuple[str, int]:
+    """Validate one receipt-batch entry: a product id and a bounded quantity."""
+    if not isinstance(item, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Each receipt item must be an object")
+    product_id = _require_product_id(item.get("productId"), "Receipt item productId")
+    return product_id, validate_receipt_qty(item.get("quantity"))
+
+
+def _require_receipt_batch_shape(items: Any) -> None:
+    """The batch must be a non-empty list no larger than MAX_RECEIPT_PRODUCTS."""
+    if not isinstance(items, list) or not items:
+        raise AppError(ErrorCode.INVALID_INPUT, "Receipt items must be a non-empty list")
+    if len(items) > MAX_RECEIPT_PRODUCTS:
+        raise AppError(ErrorCode.INVALID_INPUT, f"A receipt batch is limited to {MAX_RECEIPT_PRODUCTS} products")
+
+
+def validate_receipt_batch(items: Any) -> list[tuple[str, int]]:
+    """Validate one atomic multi-product receipt batch.
+
+    Every entry must name a unique product and carry a quantity in
+    1..MAX_RECEIPT_QTY; one bad line rejects the ENTIRE batch (the receipt is
+    all-or-nothing). Returns the (product_id, quantity) pairs in input order.
+    """
+    _require_receipt_batch_shape(items)
+    validated = [_validate_receipt_item(item) for item in items]
+    _reject_duplicate_products(validated, "Receipt")
+    return validated
+
+
+def _validate_issue_item(item: Any) -> tuple[str, int]:
+    """Validate one issue-batch entry's shape: a product id and a quantity of at least 1."""
+    if not isinstance(item, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Each issue item must be an object")
+    product_id = _require_product_id(item.get("productId"), "Issue item productId")
+    return product_id, _require_int_at_least(item.get("quantity"), 1, "Issue item quantity")
+
+
+def _require_issue_balance(product_id: str, quantity: int, unassigned_by_product: dict[str, int]) -> None:
+    """One line over its product's unassigned kernel balance rejects the ENTIRE batch."""
+    if quantity > unassigned_by_product.get(product_id, 0):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Issue quantity for product {product_id} exceeds the unassigned kernel balance",
+        )
+
+
+def _require_issue_batch_shape(items: Any) -> None:
+    """The batch must be a non-empty list no larger than MAX_ISSUE_PRODUCTS."""
+    if not isinstance(items, list) or not items:
+        raise AppError(ErrorCode.INVALID_INPUT, "Issue items must be a non-empty list")
+    if len(items) > MAX_ISSUE_PRODUCTS:
+        raise AppError(ErrorCode.INVALID_INPUT, f"A batch issue is limited to {MAX_ISSUE_PRODUCTS} products")
+
+
+def validate_issue_batch(items: Any, unassigned_by_product: dict[str, int]) -> list[tuple[str, int]]:
+    """Validate one atomic multi-product issue into a Scout's custody.
+
+    Every entry must name a unique product, carry a quantity of at least 1,
+    and stay within that product's unassigned kernel balance -- one line over
+    the balance rejects the ENTIRE batch (the issue is all-or-nothing). The
+    OCC guard is the per-product balance version the handler reads with the
+    batch, not a caller-supplied expected version. Returns the
+    (product_id, quantity) pairs in input order.
+    """
+    _require_issue_batch_shape(items)
+    validated = [_validate_issue_item(item) for item in items]
+    _reject_duplicate_products(validated, "Issue")
+    for product_id, quantity in validated:
+        _require_issue_balance(product_id, quantity, unassigned_by_product)
     return validated
 
 

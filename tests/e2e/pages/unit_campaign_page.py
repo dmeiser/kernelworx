@@ -26,6 +26,12 @@ Selector notes (mirroring :mod:`tests.e2e.pages.units_page`):
   accessible names (``aria-label``) are exactly *Record Receipt*, *Adjust
   Stock*, and *Adjust On Order* in BOTH layouts, so the button lookups scoped
   to :meth:`position_row` need no layout argument.
+* The batch writes share one dialog shape: the Stock tab's header *Receive
+  Inventory* button and the custody *Issue Stock to Scout* dialog each carry
+  one ``"Quantity to <verb> for {product}"`` field per catalog product (no
+  Product select), an optional *Reason* field, and a single submit — see
+  :meth:`UnitCampaignPage.receive_inventory_batch` and
+  :meth:`UnitCampaignPage.issue_stock_batch`.
 * Custody and order cards are MUI ``Stack`` sections whose header is a
   ``Typography`` with ``variant="subtitle1"`` (which renders as an ``<h6>``;
   the locator accepts ``h6`` or ``p`` for variant-mapping robustness); card
@@ -173,6 +179,12 @@ class UnitCampaignPage(BasePage):
     # Ledger-write buttons and dialogs (InventoryPositionsSection.tsx).  The
     # dialog submit button carries the dialog's own title.
     _RECEIPT_BTN: str = "Record Receipt"
+    # The Stock tab's header batch-receipt button and its dialog: one
+    # "Quantity to receive for {product}" field per catalog product, submit
+    # labelled with the dialog title (mutation RecordInventoryReceipts).
+    _BATCH_RECEIPT_BTN: str = "Receive Inventory"
+    _BATCH_RECEIPT_DIALOG_TITLE: str = "Receive Inventory"
+    _BATCH_RECEIPT_QTY_TEMPLATE: str = "Quantity to receive for {product_name}"
     _ADJUST_BTN: str = "Adjust Stock"
     _ADJUST_DIALOG_TITLE: str = "Adjust Stock"
     _ON_ORDER_BTN: str = "Adjust On Order"
@@ -185,7 +197,10 @@ class UnitCampaignPage(BasePage):
     _ISSUE_BTN: str = "Issue Stock to Scout"
     _ISSUE_DIALOG_TITLE: str = "Issue Stock to Scout"
     _SCOUT_LABEL: str = "Scout"
-    _PRODUCT_LABEL: str = "Product"
+    # The issue dialog carries one "Quantity to issue for {product}" field per
+    # catalog product (no Product select); the mutation is
+    # IssueStockBatchToScout.
+    _BATCH_ISSUE_QTY_TEMPLATE: str = "Quantity to issue for {product_name}"
     _ISSUE_SUBMIT_BTN: str = "Issue Stock"
     _RETURN_BTN: str = "Return to Unit stock"
     _RETURN_FIELD_TEMPLATE: str = "{product_name} to return"
@@ -626,6 +641,41 @@ class UnitCampaignPage(BasePage):
         self._wait_write_settled(dialog, submit, "RecordInventoryReceipt")
         self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected_physical)
 
+    def receive_inventory_batch(self, items: dict[str, int], reason: str = "") -> None:
+        """Record receipts for several products in one *Receive Inventory* dialog.
+
+        The Stock tab's header button opens a dialog with one
+        ``"Quantity to receive for {product}"`` field per catalog product;
+        this fills one field per entry in *items* (the others stay blank),
+        optionally fills the reason, and submits ONCE — the write is a single
+        ``RecordInventoryReceipts`` mutation.  Expected post-write kernel
+        balances are read on Stock BEFORE the dialog opens (``current + qty``
+        per product; a product with no receipt yet reads 0) and each product's
+        new balance is asserted back on Stock, so the page is left on
+        :attr:`TAB_STOCK`.
+
+        Args:
+            items: Mapping of exact product name -> units received (each at
+                least 1).
+            reason: Optional free-text reason recorded with every movement.
+        """
+        self.ensure_all_columns()
+        expected_physical = {
+            product_name: self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) + quantity
+            for product_name, quantity in items.items()
+        }
+        self.get_by_role_button(self._BATCH_RECEIPT_BTN).click()
+        dialog = self.wait_for_dialog(self._BATCH_RECEIPT_DIALOG_TITLE)
+        for product_name, quantity in items.items():
+            field = dialog.get_by_label(self._BATCH_RECEIPT_QTY_TEMPLATE.format(product_name=product_name), exact=True)
+            field.fill(str(quantity))
+        if reason:
+            dialog.get_by_label(self._REASON_LABEL).fill(reason)
+        submit = self._submit_dialog(self._BATCH_RECEIPT_DIALOG_TITLE, self._BATCH_RECEIPT_BTN)
+        self._wait_write_settled(dialog, submit, "RecordInventoryReceipts")
+        for product_name, expected in expected_physical.items():
+            self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected)
+
     def adjust_stock(self, product_name: str, delta: int, reason: str) -> None:
         """Apply a signed stock adjustment through the *Adjust Stock* dialog.
 
@@ -751,39 +801,70 @@ class UnitCampaignPage(BasePage):
         match = re.search(r":\s*(\d+)\s*$", text)
         return int(match.group(1)) if match else None
 
-    def issue_stock(self, seller_name: str, product_name: str, quantity: int, reason: str = "") -> None:
-        """Issue stock to a scout through the *Issue Stock to Scout* dialog.
+    def issue_stock_batch(self, seller_name: str, items: dict[str, int], reason: str = "") -> None:
+        """Issue several products' stock to one scout in a single dialog.
 
-        Picks the ACTIVE roster member by seller name and the product by name,
-        fills the positive whole-number quantity (and an optional reason), and
-        submits; waits for the dialog to close and the snapshot to refetch.
+        The *Issue Stock to Scout* dialog carries one
+        ``"Quantity to issue for {product}"`` field per catalog product (there
+        is no Product select); this picks *seller_name* on the ACTIVE roster,
+        fills one field per entry in *items* (the others stay blank),
+        optionally fills the reason, and submits ONCE — the write is a single
+        ``IssueStockBatchToScout`` mutation.
 
-        The write crosses both inventory tabs: the kernel balance it asserts is
-        a :attr:`TAB_STOCK` metric, while the issue dialog lives on
-        :attr:`TAB_CUSTODY`.  The pre-write balance is read on Stock, the
-        dialog is driven on Custody, and the post-write balance is asserted
-        back on Stock — so this method leaves the page on :attr:`TAB_STOCK`
-        and a caller that then reads a custody card must switch to
-        :attr:`TAB_CUSTODY` (or call a custody helper, which pins it).
+        The write crosses both inventory tabs: expected post-write kernel
+        balances are read on Stock BEFORE the dialog opens (``current - qty``
+        per product), the dialog is driven on :attr:`TAB_CUSTODY`, and each
+        product's new balance is asserted back on :attr:`TAB_STOCK` — so this
+        method leaves the page on :attr:`TAB_STOCK` and a caller that then
+        reads a custody card must switch to :attr:`TAB_CUSTODY` (or call a
+        custody helper, which pins it).
 
         Args:
             seller_name: Seller profile name on the roster (option label).
-            product_name: Product name on a visible position row (option label).
-            quantity: Units issued (at least 1).
-            reason: Optional free-text reason recorded with the movement.
+            items: Mapping of exact product name -> units issued (each at
+                least 1).
+            reason: Optional free-text reason recorded with every movement.
         """
-        expected_physical = self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) - quantity
+        self.ensure_all_columns()
+        expected_physical = {
+            product_name: self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) - quantity
+            for product_name, quantity in items.items()
+        }
         self._ensure_tab(self.TAB_CUSTODY)
         self.get_by_role_button(self._ISSUE_BTN).click()
         dialog = self.wait_for_dialog(self._ISSUE_DIALOG_TITLE)
         self._pick_select_option(self._SCOUT_LABEL, seller_name)
-        self._pick_select_option(self._PRODUCT_LABEL, product_name)
-        dialog.get_by_label(self._QUANTITY_LABEL).fill(str(quantity))
+        for product_name, quantity in items.items():
+            field = dialog.get_by_label(self._BATCH_ISSUE_QTY_TEMPLATE.format(product_name=product_name), exact=True)
+            field.fill(str(quantity))
         if reason:
             dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._ISSUE_DIALOG_TITLE, self._ISSUE_SUBMIT_BTN)
-        self._wait_write_settled(dialog, submit, "IssueStockToScout")
-        self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected_physical)
+        self._wait_write_settled(dialog, submit, "IssueStockBatchToScout")
+        for product_name, expected in expected_physical.items():
+            self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected)
+
+    def issue_stock(self, seller_name: str, product_name: str, quantity: int, reason: str = "") -> None:
+        """Issue one product's stock to a scout (single-item wrapper for the batch dialog).
+
+        Delegates to :meth:`issue_stock_batch` with ``{product_name: quantity}``
+        so the original public signature keeps working for every caller while
+        the dialog itself is the batch one — a per-product
+        ``"Quantity to issue for {product}"`` field, no Product select.  The
+        tab-crossing contract of :meth:`issue_stock_batch` applies unchanged:
+        the pre-write balance is read on Stock, the dialog is driven on
+        :attr:`TAB_CUSTODY`, and the post-write balance is asserted back on
+        :attr:`TAB_STOCK`, so this method leaves the page on
+        :attr:`TAB_STOCK`.
+
+        Args:
+            seller_name: Seller profile name on the roster (option label).
+            product_name: Exact product name (its dialog quantity field's
+                label suffix).
+            quantity: Units issued (at least 1).
+            reason: Optional free-text reason recorded with the movement.
+        """
+        self.issue_stock_batch(seller_name, {product_name: quantity}, reason=reason)
 
     def return_to_unit_stock(self, seller_name: str, product_name: str, quantity: int, reason: str = "") -> None:
         """Return stock from a scout through the card's inline return form.

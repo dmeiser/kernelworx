@@ -922,6 +922,39 @@ export type GqlInventoryPosition = {
   withScoutQty: Scalars['Int']['output'];
 };
 
+/** Input for issueStockBatchToScout. Moves multiple products from kernel stock into one scout's custody atomically. */
+export type GqlIssueStockBatchToScoutInput = {
+  /** The seller campaign the stock is issued for. */
+  campaignId: Scalars['ID']['input'];
+  /** A client-chosen key that makes the batch issue idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The product lines to issue (1..29 unique products). */
+  items: Array<GqlIssueStockItemInput>;
+  /** The seller profile receiving the stock. */
+  profileId: Scalars['ID']['input'];
+  /** Optional free-text reason recorded with every movement in the batch. */
+  reason?: InputMaybe<Scalars['String']['input']>;
+  /** The unit campaign the issue belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The result of issueStockBatchToScout: the positions and custody balances the batch issue rewrote. */
+export type GqlIssueStockBatchToScoutResult = {
+  __typename?: 'IssueStockBatchToScoutResult';
+  /** The custody balances the issue touched. */
+  custodyBalances: Array<GqlScoutCustodyBalance>;
+  /** The product positions the issue touched. */
+  positions: Array<GqlInventoryPosition>;
+};
+
+/** One product line of an issueStockBatchToScout request. */
+export type GqlIssueStockItemInput = {
+  /** The product's ID. */
+  productId: Scalars['ID']['input'];
+  /** How many units to issue into the scout's custody (at least 1). */
+  quantity: Scalars['Int']['input'];
+};
+
 /** Input for issueStockToScout. Moves stock from the kernel stock into a scout's custody. */
 export type GqlIssueStockToScoutInput = {
   /** The seller campaign the stock is issued for. */
@@ -1068,6 +1101,8 @@ export type GqlMutation = {
   fulfillIndividualOrderLine: GqlUnitOrder;
   /** Deliver stock against a we-owe obligation. Returns the updated obligation and the touched position. */
   fulfillWeOwe: GqlWeOweMutationResult;
+  /** Move multiple products from kernel stock into one scout's custody atomically. Returns the updated positions and custody balances. */
+  issueStockBatchToScout: GqlIssueStockBatchToScoutResult;
   /** Move stock from the kernel stock into a scout's custody. Returns the updated custody balance. */
   issueStockToScout: GqlScoutCustodyBalance;
   /** Join a unit campaign with its join code, linking one of the caller's profiles. Without a campaignId the server provisions or selects the profile's seller campaign deterministically. Returns the created membership. */
@@ -1076,6 +1111,8 @@ export type GqlMutation = {
   publicCreateOrder: GqlPublicOrderReceipt;
   /** Record stock received into a unit campaign's ledger. Returns the updated position. */
   recordInventoryReceipt: GqlInventoryPosition;
+  /** Record stock received for multiple products in one atomic batch. Returns the updated positions. */
+  recordInventoryReceipts: Array<GqlInventoryPosition>;
   /** Redeem an invite code to grant the caller access to a profile. Returns the created share. */
   redeemProfileInvite: GqlShare;
   /** Redeem a unit invite code to gain UNIT_ADMIN access to the unit. Returns the created access grant. */
@@ -1348,6 +1385,11 @@ export type GqlMutation_FulfillWeOweArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
+export type GqlMutation_IssueStockBatchToScoutArgs = {
+  input: GqlIssueStockBatchToScoutInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_IssueStockToScoutArgs = {
   input: GqlIssueStockToScoutInput;
 };
@@ -1365,6 +1407,11 @@ export type GqlMutation_PublicCreateOrderArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_RecordInventoryReceiptArgs = {
   input: GqlRecordInventoryReceiptInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_RecordInventoryReceiptsArgs = {
+  input: GqlRecordInventoryReceiptsInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -2220,6 +2267,26 @@ export type GqlRecordInventoryReceiptInput = {
   /** Free-text reason recorded with the movement. */
   reason?: InputMaybe<Scalars['String']['input']>;
   /** The unit campaign the receipt belongs to. */
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** One product line of a recordInventoryReceipts batch. */
+export type GqlRecordInventoryReceiptItemInput = {
+  /** The product's ID. */
+  productId: Scalars['ID']['input'];
+  /** How many units were received (at least 1). */
+  quantity: Scalars['Int']['input'];
+};
+
+/** Input for recordInventoryReceipts. Adds received stock for multiple products in one atomic batch. */
+export type GqlRecordInventoryReceiptsInput = {
+  /** A client-chosen key that makes the receipt batch idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The product lines received (1..45 unique products). */
+  items: Array<GqlRecordInventoryReceiptItemInput>;
+  /** Optional free-text reason recorded with every movement in the batch. */
+  reason?: InputMaybe<Scalars['String']['input']>;
+  /** The unit campaign the receipts belong to. */
   unitCampaignId: Scalars['ID']['input'];
 };
 
@@ -5282,6 +5349,35 @@ export type GqlRecordInventoryReceiptMutation = {
   };
 };
 
+export type GqlRecordInventoryReceiptsMutationVariables = Exact<{
+  input: GqlRecordInventoryReceiptsInput;
+}>;
+
+export type GqlRecordInventoryReceiptsMutation = {
+  __typename?: 'Mutation';
+  recordInventoryReceipts: Array<{
+    __typename?: 'InventoryPosition';
+    productId: string;
+    productName: string;
+    kernelPhysicalQty: number;
+    soldInPossessionQty: number;
+    sellableKernelQty: number;
+    assignedOpenQty: number;
+    unassignedKernelQty: number;
+    assignmentOverageQty: number;
+    withScoutQty: number;
+    totalUnitOwnedUndeliveredQty: number;
+    councilOnOrderQty: number;
+    unfulfilledIndividualQty: number;
+    uncoveredWeOweQty: number;
+    actualCouncilDemandQty: number;
+    physicalStockCouncilNeed: number;
+    afterAssignmentsCouncilNeed: number;
+    version: number;
+    updatedAt?: string | null | undefined;
+  }>;
+};
+
 export type GqlAdjustInventoryMutationVariables = Exact<{
   input: GqlAdjustInventoryInput;
 }>;
@@ -5357,6 +5453,50 @@ export type GqlIssueStockToScoutMutation = {
     withScoutQty: number;
     version: number;
     updatedAt: string;
+  };
+};
+
+export type GqlIssueStockBatchToScoutMutationVariables = Exact<{
+  input: GqlIssueStockBatchToScoutInput;
+}>;
+
+export type GqlIssueStockBatchToScoutMutation = {
+  __typename?: 'Mutation';
+  issueStockBatchToScout: {
+    __typename?: 'IssueStockBatchToScoutResult';
+    positions: Array<{
+      __typename?: 'InventoryPosition';
+      productId: string;
+      productName: string;
+      kernelPhysicalQty: number;
+      soldInPossessionQty: number;
+      sellableKernelQty: number;
+      assignedOpenQty: number;
+      unassignedKernelQty: number;
+      assignmentOverageQty: number;
+      withScoutQty: number;
+      totalUnitOwnedUndeliveredQty: number;
+      councilOnOrderQty: number;
+      unfulfilledIndividualQty: number;
+      uncoveredWeOweQty: number;
+      actualCouncilDemandQty: number;
+      physicalStockCouncilNeed: number;
+      afterAssignmentsCouncilNeed: number;
+      version: number;
+      updatedAt?: string | null | undefined;
+    }>;
+    custodyBalances: Array<{
+      __typename?: 'ScoutCustodyBalance';
+      unitCampaignId: string;
+      profileId: string;
+      sellerName?: string | null | undefined;
+      campaignId: string;
+      productId: string;
+      productName: string;
+      withScoutQty: number;
+      version: number;
+      updatedAt: string;
+    }>;
   };
 };
 

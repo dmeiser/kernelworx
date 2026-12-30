@@ -1086,6 +1086,14 @@ type ReturnStockFromScoutResult {
   custodyBalances: [ScoutCustodyBalance!]!
 }
 
+"""The result of issueStockBatchToScout: the positions and custody balances the batch issue rewrote."""
+type IssueStockBatchToScoutResult {
+  """The product positions the issue touched."""
+  positions: [InventoryPosition!]!
+  """The custody balances the issue touched."""
+  custodyBalances: [ScoutCustodyBalance!]!
+}
+
 # ============================================================================
 # Show & Sell Types (slice 3B; Cognito-only)
 # ============================================================================
@@ -2441,6 +2449,26 @@ input RecordInventoryReceiptInput {
   idempotencyKey: String!
 }
 
+"""One product line of a recordInventoryReceipts batch."""
+input RecordInventoryReceiptItemInput {
+  """The product's ID."""
+  productId: ID!
+  """How many units were received (at least 1)."""
+  quantity: Int!
+}
+
+"""Input for recordInventoryReceipts. Adds received stock for multiple products in one atomic batch."""
+input RecordInventoryReceiptsInput {
+  """The unit campaign the receipts belong to."""
+  unitCampaignId: ID!
+  """The product lines received (1..45 unique products)."""
+  items: [RecordInventoryReceiptItemInput!]!
+  """Optional free-text reason recorded with every movement in the batch."""
+  reason: String
+  """A client-chosen key that makes the receipt batch idempotent across retries."""
+  idempotencyKey: String!
+}
+
 """Input for adjustInventory. Applies a signed correction to the kernel physical stock."""
 input AdjustInventoryInput {
   """The unit campaign the adjustment belongs to."""
@@ -2488,6 +2516,30 @@ input IssueStockToScoutInput {
   """Free-text reason recorded with the movement."""
   reason: String
   """A client-chosen key that makes the issue idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One product line of an issueStockBatchToScout request."""
+input IssueStockItemInput {
+  """The product's ID."""
+  productId: ID!
+  """How many units to issue into the scout's custody (at least 1)."""
+  quantity: Int!
+}
+
+"""Input for issueStockBatchToScout. Moves multiple products from kernel stock into one scout's custody atomically."""
+input IssueStockBatchToScoutInput {
+  """The unit campaign the issue belongs to."""
+  unitCampaignId: ID!
+  """The seller profile receiving the stock."""
+  profileId: ID!
+  """The seller campaign the stock is issued for."""
+  campaignId: ID!
+  """The product lines to issue (1..29 unique products)."""
+  items: [IssueStockItemInput!]!
+  """Optional free-text reason recorded with every movement in the batch."""
+  reason: String
+  """A client-chosen key that makes the batch issue idempotent across retries."""
   idempotencyKey: String!
 }
 
@@ -3441,6 +3493,11 @@ type Mutation {
     """The receipt's unit campaign, product, quantity, and idempotency key."""
     input: RecordInventoryReceiptInput!
   ): InventoryPosition!
+  """Record stock received for multiple products in one atomic batch. Returns the updated positions."""
+  recordInventoryReceipts(
+    """The receipt batch's unit campaign, product lines, optional reason, and idempotency key."""
+    input: RecordInventoryReceiptsInput!
+  ): [InventoryPosition!]!
   """Apply a signed correction to the kernel physical stock. Returns the updated position."""
   adjustInventory(
     """The adjustment's unit campaign, product, delta, reason, and idempotency key."""
@@ -3456,6 +3513,11 @@ type Mutation {
     """The issue's unit campaign, profile, campaign, product, quantity, and idempotency key."""
     input: IssueStockToScoutInput!
   ): ScoutCustodyBalance!
+  """Move multiple products from kernel stock into one scout's custody atomically. Returns the updated positions and custody balances."""
+  issueStockBatchToScout(
+    """The issue batch's unit campaign, profile, campaign, product lines, optional reason, and idempotency key."""
+    input: IssueStockBatchToScoutInput!
+  ): IssueStockBatchToScoutResult!
   """Return stock from a scout's custody back to the ledger. Returns the positions and custody balances the return rewrote."""
   returnStockFromScout(
     """The return's unit campaign, profile, campaign, item lines, and idempotency key."""
