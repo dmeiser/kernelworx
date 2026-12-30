@@ -71,6 +71,9 @@ _MOVEMENT_LABELS: dict[str, str] = {
     "ORDER_FULFILLMENT_COUNCIL_DIRECT": "Order Fulfilled (Council Direct)",
     "ORDER_FULFILLMENT_EXTERNAL_COUNCIL": "Order Fulfilled (External Council)",
     "ORDER_FULFILLMENT_REVERSAL": "Fulfillment Reversed",
+    "EVENT_ASSIGN": "Event Stock Assigned",
+    "EVENT_RELEASE": "Event Stock Released",
+    "EVENT_RETURN_VARIANCE": "Event Return Variance",
     "EVENT_ALLOCATION_RELEASE": "Event Allocation Released",
     "EVENT_AUTO_REDUCE": "Event Allocation Auto-Reduced",
     "SHOW_AND_SELL_FINALIZATION_VARIANCE": "Show & Sell Finalization Variance",
@@ -85,6 +88,7 @@ _MOVEMENT_LABELS: dict[str, str] = {
 }
 _SOURCE_LABELS: dict[str, str] = {
     "KERNEL_STOCK": "Kernel Stock",
+    "RESERVED_KERNEL": "Reserved Kernel Stock",
     "COUNCIL_DIRECT": "Council Direct",
     "EXTERNAL_COUNCIL": "Council Direct",
     "SCOUT_CUSTODY": "Scout Custody",

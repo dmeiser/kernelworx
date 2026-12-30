@@ -77,6 +77,9 @@ def test_inventory_module_has_zero_boto_imports_and_constants() -> None:
             "ORDER_FULFILLMENT_COUNCIL_DIRECT",
             "ORDER_FULFILLMENT_EXTERNAL_COUNCIL",
             "ORDER_FULFILLMENT_REVERSAL",
+            "EVENT_ASSIGN",
+            "EVENT_RELEASE",
+            "EVENT_RETURN_VARIANCE",
             "EVENT_ALLOCATION_RELEASE",
             "EVENT_AUTO_REDUCE",
             "SHOW_AND_SELL_FINALIZATION_VARIANCE",
@@ -428,6 +431,9 @@ def test_validate_manual_fulfillment_source() -> None:
         ("ORDER_FULFILLMENT_EXTERNAL_COUNCIL", 5, None, (0, 0, 0, 0)),
         ("WE_OWE_EXTERNAL_FULFILLMENT", 5, None, (0, 0, 0, 0)),
         ("WE_OWE_CANCEL", 5, None, (0, 0, 0, 0)),
+        ("EVENT_ASSIGN", 5, None, (0, 0, 0, 0)),
+        ("EVENT_RELEASE", -5, None, (0, 0, 0, 0)),
+        ("EVENT_RETURN_VARIANCE", -2, None, (-2, 0, 0, 0)),
         ("EVENT_ALLOCATION_RELEASE", 5, None, (0, 0, 0, 0)),
         ("EVENT_AUTO_REDUCE", 5, None, (0, 0, 0, 0)),
         ("UNKNOWN_TYPE", 5, None, (0, 0, 0, 0)),
@@ -436,6 +442,8 @@ def test_validate_manual_fulfillment_source() -> None:
 def test_derive_movement_bucket_deltas(
     movement_type: str, quantity_delta: int, source: str | None, expected: tuple[int, int, int, int]
 ) -> None:
+    if movement_type != "UNKNOWN_TYPE":
+        assert movement_type in inv.MOVEMENT_TYPES
     assert inv.derive_movement_bucket_deltas(movement_type, quantity_delta, source=source) == expected
 
 
