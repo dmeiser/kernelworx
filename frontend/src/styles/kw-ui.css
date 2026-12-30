@@ -7001,3 +7001,8 @@ kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined:active {
   object-fit: contain;
   margin: 0 auto;
 }
+
+.kw-unit-page .kw-body2,
+.kw-unit-page .kw-text-muted {
+  color: #4d4d4d;
+}

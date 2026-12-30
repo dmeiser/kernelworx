@@ -463,7 +463,9 @@ function isStatusOk(status: number | undefined): boolean {
 }
 
 function isRequestSuccessful(detail: HtmxAfterRequestDetail | undefined): boolean {
-  return detail?.successful === true || isStatusOk(detail?.xhr?.status);
+  const status = detail?.xhr?.status;
+  if (typeof status === 'number') return isStatusOk(status);
+  return detail?.successful === true;
 }
 
 function closeCatalogDeleteDialog(target: Element): void {

@@ -2229,6 +2229,14 @@ describe('shell/formInteractions', () => {
     expect(openForm.querySelector<HTMLInputElement>('input')!.value).toBe('7');
 
     openForm.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true, xhr: { status: 422 } } }),
+    );
+    openForm.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true, xhr: { status: 409 } } }),
+    );
+    expect(closeOpen).toHaveBeenCalledTimes(1);
+
+    openForm.dispatchEvent(
       new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: false, xhr: { status: 500 } } }),
     );
     expect(closeOpen).toHaveBeenCalledTimes(1);

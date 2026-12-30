@@ -241,7 +241,7 @@
             </div>
             <button type="button" id="kw-order-payment-qr-btn" class="kw-icon-btn" aria-label="View QR code" data-open-order-payment-qr{% if not selected_qr_url %} hidden{% endif %}>{{ icon('QrCode2', class_name='kw-icon') }}</button>
           </div>
-          <dialog id="kw-order-payment-qr-dialog" class="kw-dialog"><div class="kw-dialog-header"><h2 id="kw-order-payment-qr-title" class="kw-h6">QR Code</h2></div><div class="kw-dialog-body"><img id="kw-order-payment-qr-img" class="kw-order-qr-preview-img" src="" alt=""></div><div class="kw-dialog-actions"><button type="button" class="kw-btn kw-btn--text" data-dialog-close>Close</button></div></dialog>
+          <dialog id="kw-order-payment-qr-dialog" class="kw-dialog"><div class="kw-dialog-header"><h2 id="kw-order-payment-qr-title" class="kw-h6">QR Code</h2></div><div class="kw-dialog-body"><img id="kw-order-payment-qr-img" class="kw-order-qr-preview-img" src="" alt=""></div><div class="kw-dialog-actions"><button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-order-payment-qr-dialog">Close</button></div></dialog>
           <div class="kw-field kw-field--floating{% if order_notes %} kw-field--filled{% endif %}">
             <div class="kw-input-box kw-input-box--multiline">
               <textarea id="kw-order-notes" class="kw-textarea" name="notes" rows="3">{{ order_notes }}</textarea>

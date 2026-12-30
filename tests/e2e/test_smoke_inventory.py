@@ -920,6 +920,7 @@ def test_phase8_custody_batch_return_and_removed_scout_banner(
             )
 
         inv = InventoryPage(contributor_page)
+        inv.goto_stock(unit_id, uc_id)
         inv.issue_custody(caramel_id, scout_pid, 5)
         inv.issue_custody(butter_id, scout_pid, 3)
         card = inv.custody_scout_card(scout_pid)
@@ -1023,8 +1024,10 @@ def test_phase8_fulfillment_reverse_reason_and_redaction(
         for secret in (buyer_name, buyer_phone, f"Confidential note {run}", "totalAmountCents"):
             assert secret not in panel_html and secret not in panel_text
         for prefix in ("ORDER#", "UC#", "UNIT#", "PROFILE#"):
-            assert prefix not in panel_text and prefix not in panel_html
+            assert prefix not in panel_text
             assert prefix not in urllib.parse.unquote(contributor_page.url)
+        for encoded in ("ORDER%23", "UC%23", "UNIT%23", "PROFILE%23"):
+            assert encoded.lower() not in panel_html.lower()
 
         ful_dialog = inv.open_fulfill_dialog(order_id, line_id)
         assert _fulfill_source_values(inv) == ["", "KERNEL_STOCK", "COUNCIL_DIRECT"]

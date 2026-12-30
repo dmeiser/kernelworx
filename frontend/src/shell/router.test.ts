@@ -1665,6 +1665,27 @@ describe('shell/router', () => {
     );
   });
 
+  it('re-fetches shell when target tab is absent from the mounted tablist', async () => {
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
+    main.innerHTML =
+      '<div data-kw-shell-key="UNIT#u1|UC#uc1">' +
+      '<div role="tablist">' +
+      '<button id="kw-uc-tab-stock" type="button" role="tab" data-kw-tab="stock" aria-selected="true"></button>' +
+      '</div>' +
+      '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
+      '</div>';
+    document.getElementById('app')!.appendChild(frame);
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+
+    await renderCurrentRoute('/units/u1/campaigns/uc1/we-owe');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      expect.stringContaining('/shell?tab=we-owe'),
+      expect.objectContaining({ target: main }),
+    );
+  });
+
   it('marks settings and new sidebar links active on exact and slash sub-paths only', () => {
     const navPaths = ['/settings', '/units', '/show-sells', '/campaign-reports', '/accept-invite'];
     for (const nav of navPaths) {

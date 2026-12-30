@@ -848,12 +848,27 @@ function findMountedShell(mainEl: HTMLElement, shellKey: string | undefined): El
   return shellRoot && shellKeyMatches(shellRoot, shellKey) ? shellRoot : null;
 }
 
-async function tryReuseMountedShell(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<boolean> {
+function shellHasTargetTab(shellRoot: Element, activeTab: string | undefined): boolean {
+  if (!activeTab) return true;
+  const tabs = Array.from(queryMountedTabs(shellRoot));
+  return tabs.length === 0 || tabs.some((tab) => readTabKeyAttr(tab) === activeTab);
+}
+
+function resolveReusableShell(
+  mainEl: HTMLElement,
+  route: ShellAuthedRoute,
+): { shellRoot: Element; bodySlot: HTMLElement } | null {
   const shellRoot = findMountedShell(mainEl, route.shellKey);
-  const bodySlot = shellRoot ? findMountedPanelSlot(mainEl, route.panelId) : null;
-  if (!shellRoot || !bodySlot) return false;
-  syncMountedShellTabs(shellRoot, route.activeTab, bodySlot);
-  await loadPanelIntoSlot(bodySlot, route, seq);
+  if (!shellRoot || !shellHasTargetTab(shellRoot, route.activeTab)) return null;
+  const bodySlot = findMountedPanelSlot(mainEl, route.panelId);
+  return bodySlot ? { shellRoot, bodySlot } : null;
+}
+
+async function tryReuseMountedShell(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<boolean> {
+  const reusable = resolveReusableShell(mainEl, route);
+  if (!reusable) return false;
+  syncMountedShellTabs(reusable.shellRoot, route.activeTab, reusable.bodySlot);
+  await loadPanelIntoSlot(reusable.bodySlot, route, seq);
   return true;
 }
 

@@ -187,7 +187,7 @@
       </div>
       <div class="kw-field">
         <label class="kw-label" for="kw-fulfill-reason">Reason (optional)</label>
-        <div class="kw-input-box">
+        <div class="kw-input-box kw-input-box--multiline">
           <textarea id="kw-fulfill-reason" class="kw-textarea" name="reason" rows="3" maxlength="500"></textarea>
         </div>
       </div>
@@ -219,7 +219,7 @@
       <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
       <div class="kw-field">
         <label class="kw-label" for="kw-reverse-reason">Reason</label>
-        <div class="kw-input-box">
+        <div class="kw-input-box kw-input-box--multiline">
           <textarea id="kw-reverse-reason" class="kw-textarea" name="reason" rows="3" maxlength="500" required></textarea>
         </div>
       </div>
