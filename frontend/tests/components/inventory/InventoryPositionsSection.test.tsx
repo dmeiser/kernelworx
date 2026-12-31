@@ -14,6 +14,14 @@
  * the onChanged refresh callback on success. Every write carries the
  * position's current version as expectedVersion and reuses one idempotency
  * key per dialog open/payload.
+ *
+ * The header's batch "Receive Inventory" dialog is covered too: the button
+ * renders only when positions exist, the per-position quantity fields (found
+ * by their "Quantity to receive for ..." labels) and the shared optional
+ * reason feed a live unit/product summary, submission sends the exact items
+ * array to RECORD_INVENTORY_RECEIPTS, and validation/mutation-error paths
+ * (empty batch, malformed quantity, over-long reason, failed write with key
+ * reuse on retry) behave without losing the entered draft.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -24,6 +32,7 @@ import type { MockedResponse } from '@apollo/client/testing';
 import { InventoryPositionsSection } from '../../../src/components/inventory/InventoryPositionsSection';
 import {
   RECORD_INVENTORY_RECEIPT,
+  RECORD_INVENTORY_RECEIPTS,
   ADJUST_INVENTORY,
   ADJUST_COUNCIL_ON_ORDER,
 } from '../../../src/lib/inventoryGraphql';
@@ -68,6 +77,7 @@ const makePosition = (
 let capturedReceiptInput: Record<string, unknown> | undefined;
 let capturedAdjustInput: Record<string, unknown> | undefined;
 let capturedOnOrderInput: Record<string, unknown> | undefined;
+let capturedBatchInputs: Record<string, unknown>[] = [];
 
 const receiptMock = (): MockedResponse => ({
   request: {
@@ -112,6 +122,29 @@ const adjustErrorMock: MockedResponse = {
   error: new Error('adjustment refused'),
 };
 
+/** One batch-receipt mock: captures every submitted input, in call order. */
+const batchReceiptMock = (options: { error?: Error; delay?: number } = {}): MockedResponse => ({
+  ...(options.delay !== undefined ? { delay: options.delay } : {}),
+  request: {
+    query: RECORD_INVENTORY_RECEIPTS,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedBatchInputs.push(vars.input);
+      return true;
+    },
+  },
+  ...(options.error !== undefined
+    ? { error: options.error }
+    : { result: { data: { recordInventoryReceipts: [makePosition()] } } }),
+});
+
+/** Four positions for the batch dialog: two filled, one blank, one zero. */
+const batchPositions = (): GqlInventoryPositionFieldsFragment[] => [
+  makePosition({ productId: 'prod-1', productName: 'Popcorn' }),
+  makePosition({ productId: 'prod-2', productName: 'Nacho Cheese' }),
+  makePosition({ productId: 'prod-3', productName: 'Candy Apple' }),
+  makePosition({ productId: 'prod-4', productName: 'Pretzel' }),
+];
+
 function renderSection(
   positions: GqlInventoryPositionFieldsFragment[] = [makePosition()],
   mocks: MockedResponse[] = [],
@@ -138,6 +171,14 @@ const openActionDialog = async (actionName: RegExp) => {
   return { user, dialog };
 };
 
+/** Opens the header's batch receipt dialog. */
+const openBatchDialog = async () => {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: /^receive inventory$/i }));
+  const dialog = await screen.findByRole('dialog');
+  return { user, dialog };
+};
+
 describe('InventoryPositionsSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -146,6 +187,7 @@ describe('InventoryPositionsSection', () => {
     capturedReceiptInput = undefined;
     capturedAdjustInput = undefined;
     capturedOnOrderInput = undefined;
+    capturedBatchInputs = [];
   });
 
   test('shows the empty state when there are no positions', () => {
@@ -613,5 +655,137 @@ describe('InventoryPositionsSection', () => {
 
     await waitFor(() => expect(inputs).toHaveLength(3));
     expect(inputs[2]?.idempotencyKey).toBe('key-open-2');
+  });
+
+  test('the header renders the batch Receive Inventory button beside the column toggle', () => {
+    renderSection(batchPositions());
+
+    expect(screen.getByRole('button', { name: /^receive inventory$/i })).toBeEnabled();
+    expect(screen.getByRole('switch', { name: /show all columns/i })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  test('omits the batch Receive Inventory button in the empty state', () => {
+    renderSection([]);
+
+    // Neither the batch entry nor the column toggle floats over the empty state.
+    expect(screen.queryByRole('button', { name: /^receive inventory$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /show all columns/i })).not.toBeInTheDocument();
+  });
+
+  test('records a multi-product batch receipt with a live summary, exact items, reason, and refresh', async () => {
+    const onChanged = vi.fn();
+    renderSection(batchPositions(), [batchReceiptMock()], onChanged);
+
+    const { user, dialog } = await openBatchDialog();
+
+    // The compact table lists every position with its on-hand reading; the
+    // quantity fields are found by their per-product labels (the same labels
+    // Playwright's get_by_label resolves).
+    const batchTable = screen.getByRole('table', { name: 'Receive inventory items' });
+    expect(within(batchTable).getByText('Nacho Cheese')).toBeInTheDocument();
+
+    // Two products filled, one left blank, one typed as "0": only the filled
+    // rows count, and the summary follows the draft live.
+    await user.type(screen.getByLabelText('Quantity to receive for Popcorn'), '30');
+    expect(screen.getByText('30 units across 1 product')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Quantity to receive for Candy Apple'), '20');
+    await user.type(screen.getByLabelText('Quantity to receive for Pretzel'), '0');
+    expect(screen.getByText('50 units across 2 products')).toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'Council delivery');
+    await user.click(within(dialog).getByRole('button', { name: /^receive inventory$/i }));
+
+    await waitFor(() => expect(capturedBatchInputs).toHaveLength(1));
+    expect(capturedBatchInputs[0]).toEqual({
+      unitCampaignId: 'uc-1',
+      items: [
+        { productId: 'prod-1', quantity: 30 },
+        { productId: 'prod-3', quantity: 20 },
+      ],
+      reason: 'Council delivery',
+      idempotencyKey: 'test-idempotency-key',
+    });
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  test('rejects an empty batch, a malformed quantity, and an over-long reason', async () => {
+    renderSection(batchPositions(), [batchReceiptMock()]);
+
+    const { user, dialog } = await openBatchDialog();
+    const submitButton = within(dialog).getByRole('button', { name: /^receive inventory$/i });
+
+    // Empty submission: no quantities at all.
+    await user.click(submitButton);
+    await waitFor(() => {
+      expect(screen.getByText('Enter a quantity for at least one product.')).toBeInTheDocument();
+    });
+    expect(capturedBatchInputs).toHaveLength(0);
+
+    // A negative quantity names the offending product.
+    await user.type(screen.getByLabelText('Quantity to receive for Popcorn'), '-5');
+    await user.click(submitButton);
+    await waitFor(() => {
+      expect(screen.getByText('Enter a whole number for Popcorn.')).toBeInTheDocument();
+    });
+
+    // Dismiss the alert, then a decimal quantity raises the same product-named error.
+    await user.click(within(screen.getByRole('alert')).getByRole('button', { name: /close/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Enter a whole number for Popcorn.')).not.toBeInTheDocument();
+    });
+    await user.clear(screen.getByLabelText('Quantity to receive for Popcorn'));
+    await user.type(screen.getByLabelText('Quantity to receive for Popcorn'), '1.5');
+    await user.click(submitButton);
+    await waitFor(() => {
+      expect(screen.getByText('Enter a whole number for Popcorn.')).toBeInTheDocument();
+    });
+    expect(capturedBatchInputs).toHaveLength(0);
+
+    // A valid quantity plus an over-long reason trips the reason cap.
+    await user.clear(screen.getByLabelText('Quantity to receive for Popcorn'));
+    await user.type(screen.getByLabelText('Quantity to receive for Popcorn'), '5');
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), {
+      target: { value: 'x'.repeat(301) },
+    });
+    await user.click(submitButton);
+    await waitFor(() => {
+      expect(screen.getByText('Reason must be at most 300 characters.')).toBeInTheDocument();
+    });
+    expect(capturedBatchInputs).toHaveLength(0);
+  });
+
+  test('keeps the batch dialog open on a mutation error, preserves quantities, and reuses the idempotency key on retry', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('key-batch-1').mockReturnValueOnce('key-batch-2');
+    const onChanged = vi.fn();
+    renderSection(
+      batchPositions(),
+      [batchReceiptMock({ error: new Error('batch refused') }), batchReceiptMock()],
+      onChanged,
+    );
+
+    const { user, dialog } = await openBatchDialog();
+    await user.type(screen.getByLabelText('Quantity to receive for Popcorn'), '30');
+    await user.type(screen.getByLabelText('Quantity to receive for Candy Apple'), '20');
+    const submitButton = within(dialog).getByRole('button', { name: /^receive inventory$/i });
+    await user.click(submitButton);
+
+    // The error surfaces inside the dialog; the dialog stays open with the
+    // entered quantities intact and nothing refreshed.
+    await waitFor(() => expect(within(dialog).getByText('batch refused')).toBeInTheDocument());
+    expect(screen.getByRole('heading', { name: 'Receive Inventory' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Quantity to receive for Popcorn')).toHaveValue('30');
+    expect(screen.getByLabelText('Quantity to receive for Candy Apple')).toHaveValue('20');
+    expect(onChanged).not.toHaveBeenCalled();
+
+    // Retry the identical batch: the fingerprint is unchanged, so the SAME
+    // idempotency key replays (a re-mint would have taken 'key-batch-2').
+    await user.click(submitButton);
+    await waitFor(() => expect(capturedBatchInputs).toHaveLength(2));
+    expect(capturedBatchInputs[0]?.idempotencyKey).toBe('key-batch-1');
+    expect(capturedBatchInputs[1]?.idempotencyKey).toBe('key-batch-1');
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 });

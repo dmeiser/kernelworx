@@ -201,6 +201,16 @@ export const RECORD_INVENTORY_RECEIPT = gql`
   }
 `;
 
+/** Records stock received for multiple products in one atomic batch; returns the updated positions. */
+export const RECORD_INVENTORY_RECEIPTS = gql`
+  ${INVENTORY_POSITION_FRAGMENT}
+  mutation RecordInventoryReceipts($input: RecordInventoryReceiptsInput!) {
+    recordInventoryReceipts(input: $input) {
+      ...InventoryPositionFields
+    }
+  }
+`;
+
 /** Applies a signed correction to the kernel physical stock; returns the updated position. */
 export const ADJUST_INVENTORY = gql`
   ${INVENTORY_POSITION_FRAGMENT}
@@ -227,6 +237,22 @@ export const ISSUE_STOCK_TO_SCOUT = gql`
   mutation IssueStockToScout($input: IssueStockToScoutInput!) {
     issueStockToScout(input: $input) {
       ...ScoutCustodyBalanceFields
+    }
+  }
+`;
+
+/** Moves multiple products from kernel stock into one scout's custody atomically. */
+export const ISSUE_STOCK_BATCH_TO_SCOUT = gql`
+  ${INVENTORY_POSITION_FRAGMENT}
+  ${SCOUT_CUSTODY_BALANCE_FRAGMENT}
+  mutation IssueStockBatchToScout($input: IssueStockBatchToScoutInput!) {
+    issueStockBatchToScout(input: $input) {
+      positions {
+        ...InventoryPositionFields
+      }
+      custodyBalances {
+        ...ScoutCustodyBalanceFields
+      }
     }
   }
 `;

@@ -2,10 +2,11 @@
 
 The inventory-operations Lambda serves the unit-campaign inventory surface:
 three reads (the campaign snapshot, the movement history, the PII-redacted
-order list) and seven replay-guarded mutations. The ledger primitives live in
+order list) and nine replay-guarded mutations. The ledger primitives live in
 ``inventory_ledger_ops``; the three fulfillment mutations live in
-``inventory_fulfillment_ops`` and are delegated here. This module's dependency
-chain is one-way: operations -> fulfillment -> ledger.
+``inventory_fulfillment_ops`` and the two atomic batch mutations in
+``inventory_batch_ops``, both delegated here. This module's dependency chain
+is one-way: operations -> fulfillment/batch -> ledger.
 """
 
 import uuid
@@ -16,6 +17,7 @@ try:  # pragma: no cover
     from domain import inventory as inventory_rules
     from domain import orders as order_rules
     from domain.units import validate_idempotency_key
+    from handlers import inventory_batch_ops as batch_ops
     from handlers import inventory_fulfillment_ops as fulfillment
     from handlers import inventory_ledger_ops as ledger
     from handlers import unit_payment_ops as payment
@@ -26,6 +28,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..domain import inventory as inventory_rules
     from ..domain import orders as order_rules
     from ..domain.units import validate_idempotency_key
+    from ..handlers import inventory_batch_ops as batch_ops
     from ..handlers import inventory_fulfillment_ops as fulfillment
     from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import unit_payment_ops as payment
@@ -37,7 +40,7 @@ get_caller_id, tables = appsync_types.get_caller_id, dynamodb.tables
 AppError, ErrorCode = errors.AppError, errors.ErrorCode
 ensure_campaign_id, ensure_profile_id = ids.ensure_campaign_id, ids.ensure_profile_id
 
-# The three read fields take their arguments directly; the seven mutations
+# The three read fields take their arguments directly; the nine mutations
 # unwrap them from a nested ``input`` object.
 _QUERY_FIELDS = frozenset({"unitCampaignInventory", "inventoryMovements", "unitScoutCampaignOrders"})
 
@@ -349,9 +352,11 @@ _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "inventoryMovements": inventory_movements,
     "unitScoutCampaignOrders": unit_scout_campaign_orders,
     "recordInventoryReceipt": record_inventory_receipt,
+    "recordInventoryReceipts": batch_ops.record_inventory_receipts,
     "adjustInventory": adjust_inventory,
     "adjustCouncilOnOrder": adjust_council_on_order,
     "issueStockToScout": issue_stock_to_scout,
+    "issueStockBatchToScout": batch_ops.issue_stock_batch_to_scout,
     "returnStockFromScout": fulfillment.return_stock_from_scout,
     "fulfillIndividualOrderLine": fulfillment.fulfill_individual_order_line,
     "reverseIndividualOrderFulfillment": fulfillment.reverse_individual_order_fulfillment,

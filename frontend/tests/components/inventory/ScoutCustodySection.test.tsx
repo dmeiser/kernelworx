@@ -2,15 +2,17 @@
  * Tests for ScoutCustodySection (Show & Sell, slice 3).
  *
  * Covers the empty state, the per-scout custody cards (display-name fallback,
- * per-product breakdown, grouped totals), the issue-stock dialog (scout/product
- * selection validation, quantity validation, cancel, mutation-error alert with
- * the dialog staying open), and the per-scout inline return form (empty-batch
- * and per-line rejection messages, a successful batch with and without a
- * reason, draft retention on mutation error, in-flight disabling). Zero-balance
- * rows are filtered out before grouping. Issue and return each carry the
- * roster member's campaign, the custody balance versions, and one reused
- * idempotency key per logical submission. Errors call onChanged so OCC
- * conflicts recover; issue errors render inside the issue dialog.
+ * per-product breakdown, grouped totals), the issue-stock dialog (the
+ * multi-product batch table: available-quantity display and over-issuance
+ * rejection, live unit/product summary, scout/quantity/reason validation,
+ * cancel, mutation-error alert with the dialog staying open and the draft
+ * preserved for a same-key retry), and the per-scout inline return form
+ * (empty-batch and per-line rejection messages, a successful batch with and
+ * without a reason, draft retention on mutation error, in-flight disabling).
+ * Zero-balance rows are filtered out before grouping. Issue and return each
+ * carry the roster member's campaign and one reused idempotency key per
+ * logical submission. Errors call onChanged so OCC conflicts recover; issue
+ * errors render inside the issue dialog.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -20,7 +22,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { ScoutCustodySection } from '../../../src/components/inventory/ScoutCustodySection';
 import {
-  ISSUE_STOCK_TO_SCOUT,
+  ISSUE_STOCK_BATCH_TO_SCOUT,
   RETURN_STOCK_FROM_SCOUT,
 } from '../../../src/lib/inventoryGraphql';
 import type {
@@ -92,8 +94,10 @@ const DEFAULT_CUSTODY: GqlScoutCustodyBalanceFieldsFragment[] = [
 ];
 
 const DEFAULT_PRODUCTS: ProductOption[] = [
-  { productId: 'prod-1', productName: 'Popcorn' },
-  { productId: 'prod-2', productName: 'Cookies' },
+  { productId: 'prod-1', productName: 'Popcorn', availableQty: 10 },
+  { productId: 'prod-2', productName: 'Cookies', availableQty: 0 },
+  { productId: 'prod-3', productName: 'Nuts' },
+  { productId: 'prod-4', productName: 'Lemonade', availableQty: 5 },
 ];
 
 const DEFAULT_ROSTER: RosterMember[] = [
@@ -107,13 +111,20 @@ let capturedReturnInput: Record<string, unknown> | undefined;
 
 const issueMock = (): MockedResponse => ({
   request: {
-    query: ISSUE_STOCK_TO_SCOUT,
+    query: ISSUE_STOCK_BATCH_TO_SCOUT,
     variables: (vars: { input: Record<string, unknown> }) => {
       capturedIssueInput = vars.input;
       return true;
     },
   },
-  result: { data: { issueStockToScout: makeCustody() } },
+  result: {
+    data: {
+      issueStockBatchToScout: {
+        positions: [makePosition()],
+        custodyBalances: [makeCustody()],
+      },
+    },
+  },
 });
 
 const returnMock = (): MockedResponse => ({
@@ -135,7 +146,7 @@ const returnMock = (): MockedResponse => ({
 });
 
 const issueErrorMock: MockedResponse = {
-  request: { query: ISSUE_STOCK_TO_SCOUT, variables: () => true },
+  request: { query: ISSUE_STOCK_BATCH_TO_SCOUT, variables: () => true },
   error: new Error('issue refused'),
 };
 
@@ -182,6 +193,10 @@ const pickOption = async (
   await user.click(option);
 };
 
+/** The issue dialog's quantity field for one product (matched by its aria-label). */
+const quantityField = (dialog: HTMLElement, productName: string): HTMLElement =>
+  within(dialog).getByLabelText(`Quantity to issue for ${productName}`);
+
 describe('ScoutCustodySection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -227,11 +242,15 @@ describe('ScoutCustodySection', () => {
     expect(screen.getByText('prod-3: 4')).toBeInTheDocument();
   });
 
-  test('validates the issue dialog selections and quantity', async () => {
+  test('validates the issue dialog: scout, quantities, and batch shape', async () => {
     const onChanged = vi.fn();
     renderSection(DEFAULT_CUSTODY, [issueMock()], onChanged);
 
     const { user, dialog } = await openIssueDialog();
+
+    // The batch table renders one row per product with its available stock.
+    expect(within(dialog).getByRole('table', { name: 'Issue stock items' })).toBeInTheDocument();
+    expect(within(dialog).getByText('Enter quantities for the products to issue.')).toBeInTheDocument();
 
     // No scout selected yet.
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
@@ -242,28 +261,23 @@ describe('ScoutCustodySection', () => {
     await pickOption(user, dialog, /^scout$/i, 'Alice Seller');
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
     await waitFor(() => {
-      expect(screen.getByText('Select a product to issue.')).toBeInTheDocument();
+      expect(screen.getByText('Enter a quantity for at least one product.')).toBeInTheDocument();
     });
 
-    await pickOption(user, dialog, /^product$/i, 'Popcorn');
-    await user.type(within(dialog).getByLabelText(/^Quantity/), 'abc');
+    await user.type(quantityField(dialog, 'Popcorn'), 'abc');
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
     await waitFor(() => {
-      expect(screen.getByText('Enter a positive whole-number quantity.')).toBeInTheDocument();
+      expect(screen.getByText('Enter a whole number for Popcorn.')).toBeInTheDocument();
     });
     expect(capturedIssueInput).toBeUndefined();
 
-    // Dismiss the dialog's validation alert; the dialog stays open.
+    // A negative quantity is rejected the same way; dismissing the alert keeps the dialog open.
     await user.click(within(screen.getByRole('alert')).getByRole('button'));
-    await waitFor(() => {
-      expect(screen.queryByText('Enter a positive whole-number quantity.')).not.toBeInTheDocument();
-    });
-
-    await user.clear(within(dialog).getByLabelText(/^Quantity/));
-    await user.type(within(dialog).getByLabelText(/^Quantity/), '0');
+    await user.clear(quantityField(dialog, 'Popcorn'));
+    await user.type(quantityField(dialog, 'Popcorn'), '-2');
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
     await waitFor(() => {
-      expect(screen.getByText('Enter a positive whole-number quantity.')).toBeInTheDocument();
+      expect(screen.getByText('Enter a whole number for Popcorn.')).toBeInTheDocument();
     });
     expect(capturedIssueInput).toBeUndefined();
 
@@ -272,29 +286,47 @@ describe('ScoutCustodySection', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     expect(capturedIssueInput).toBeUndefined();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
-  test('issues stock to a non-first roster member with a trimmed reason', async () => {
+  test('issues a multi-product batch: zero and blank rows are skipped, reason trimmed', async () => {
     const onChanged = vi.fn();
     renderSection(DEFAULT_CUSTODY, [issueMock()], onChanged);
 
     const { user, dialog } = await openIssueDialog();
     await pickOption(user, dialog, /^scout$/i, 'Profile profile-2');
-    await pickOption(user, dialog, /^product$/i, 'Popcorn');
-    await user.type(within(dialog).getByLabelText(/^Quantity/), '3');
-    await user.type(within(dialog).getByLabelText(/^Reason/), ' extra camp ');
+
+    await user.type(quantityField(dialog, 'Popcorn'), '4');
+    await waitFor(() => {
+      expect(screen.getByText('4 units across 1 product')).toBeInTheDocument();
+    });
+
+    await user.type(quantityField(dialog, 'Nuts'), '3');
+    await waitFor(() => {
+      expect(screen.getByText('7 units across 2 products')).toBeInTheDocument();
+    });
+
+    // An explicit zero and a blank row are both skipped by the live summary.
+    await user.type(quantityField(dialog, 'Cookies'), '0');
+    await waitFor(() => {
+      expect(screen.getByText('7 units across 2 products')).toBeInTheDocument();
+    });
+
+    await user.type(within(dialog).getByLabelText(/^Reason$/), ' weekend wagon sale ');
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
 
     await waitFor(() => {
       expect(capturedIssueInput).toBeDefined();
     });
-    expect(capturedIssueInput).toMatchObject({
+    expect(capturedIssueInput).toEqual({
       unitCampaignId: 'uc-1',
       profileId: 'profile-2',
       campaignId: 'campaign-1',
-      productId: 'prod-1',
-      quantity: 3,
-      reason: 'extra camp',
+      items: [
+        { productId: 'prod-1', quantity: 4 },
+        { productId: 'prod-3', quantity: 3 },
+      ],
+      reason: 'weekend wagon sale',
       idempotencyKey: 'test-idempotency-key',
     });
     await waitFor(() => {
@@ -305,24 +337,25 @@ describe('ScoutCustodySection', () => {
     });
   });
 
-  test('issues stock without a reason', async () => {
+  test('issues a single-product batch without a reason', async () => {
     renderSection(DEFAULT_CUSTODY, [issueMock()]);
 
     const { user, dialog } = await openIssueDialog();
     await pickOption(user, dialog, /^scout$/i, 'Alice Seller');
-    await pickOption(user, dialog, /^product$/i, 'Cookies');
-    await user.type(within(dialog).getByLabelText(/^Quantity/), '2');
+    await user.type(quantityField(dialog, 'Popcorn'), '2');
+    await waitFor(() => {
+      expect(screen.getByText('2 units across 1 product')).toBeInTheDocument();
+    });
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
 
     await waitFor(() => {
       expect(capturedIssueInput).toBeDefined();
     });
-    expect(capturedIssueInput).toMatchObject({
+    expect(capturedIssueInput).toEqual({
       unitCampaignId: 'uc-1',
       profileId: 'profile-1',
       campaignId: 'campaign-1',
-      productId: 'prod-2',
-      quantity: 2,
+      items: [{ productId: 'prod-1', quantity: 2 }],
       idempotencyKey: 'test-idempotency-key',
     });
     expect(capturedIssueInput?.reason).toBeUndefined();
@@ -340,14 +373,79 @@ describe('ScoutCustodySection', () => {
     expect(capturedIssueInput).toBeUndefined();
   });
 
-  test('surfaces an issue mutation error inside the dialog, recovers via onChanged, and dismisses the alert', async () => {
+  test('shows available quantities, rejects over-issuance, and accepts unknown availability', async () => {
+    renderSection(DEFAULT_CUSTODY, [issueMock()]);
+
+    const { user, dialog } = await openIssueDialog();
+
+    // The Available column: known counts, zero stock, and an em dash when unknown.
+    expect(within(dialog).getByText('10')).toBeInTheDocument();
+    expect(within(dialog).getByText('0')).toBeInTheDocument();
+    expect(within(dialog).getByText('—')).toBeInTheDocument();
+    expect(within(dialog).getByText('5')).toBeInTheDocument();
+
+    await pickOption(user, dialog, /^scout$/i, 'Alice Seller');
+    await user.type(quantityField(dialog, 'Popcorn'), '11');
+    await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Cannot issue 11 of Popcorn: only 10 available.')).toBeInTheDocument();
+    });
+    expect(capturedIssueInput).toBeUndefined();
+
+    // Zero-availability stock rejects any quantity.
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await user.clear(quantityField(dialog, 'Popcorn'));
+    await user.type(quantityField(dialog, 'Cookies'), '1');
+    await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Cannot issue 1 of Cookies: only 0 available.')).toBeInTheDocument();
+    });
+    expect(capturedIssueInput).toBeUndefined();
+
+    // A product without availableQty carries no client-side cap.
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await user.clear(quantityField(dialog, 'Cookies'));
+    await user.type(quantityField(dialog, 'Nuts'), '999');
+    await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
+    await waitFor(() => {
+      expect(capturedIssueInput).toBeDefined();
+    });
+    expect(capturedIssueInput).toMatchObject({
+      items: [{ productId: 'prod-3', quantity: 999 }],
+    });
+  });
+
+  test('rejects a reason longer than 300 characters', async () => {
+    renderSection(DEFAULT_CUSTODY, [issueMock()]);
+
+    const { user, dialog } = await openIssueDialog();
+    await pickOption(user, dialog, /^scout$/i, 'Alice Seller');
+    await user.type(quantityField(dialog, 'Popcorn'), '1');
+
+    const reasonField = within(dialog).getByLabelText(/^Reason$/);
+    fireEvent.change(reasonField, { target: { value: 'a'.repeat(301) } });
+    await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Reason must be at most 300 characters.')).toBeInTheDocument();
+    });
+    expect(capturedIssueInput).toBeUndefined();
+
+    // Exactly 300 trimmed characters is accepted and sent trimmed.
+    fireEvent.change(reasonField, { target: { value: ` ${'a'.repeat(300)} ` } });
+    await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
+    await waitFor(() => {
+      expect(capturedIssueInput).toBeDefined();
+    });
+    expect(capturedIssueInput?.reason).toBe('a'.repeat(300));
+  });
+
+  test('surfaces a batch mutation error inside the dialog, dismisses the alert, and refreshes via onChanged', async () => {
     const onChanged = vi.fn();
     renderSection(DEFAULT_CUSTODY, [issueErrorMock], onChanged);
 
     const { user, dialog } = await openIssueDialog();
     await pickOption(user, dialog, /^scout$/i, 'Alice Seller');
-    await pickOption(user, dialog, /^product$/i, 'Popcorn');
-    await user.type(within(dialog).getByLabelText(/^Quantity/), '3');
+    await user.type(quantityField(dialog, 'Popcorn'), '3');
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
 
     await waitFor(() => {
@@ -374,8 +472,7 @@ describe('ScoutCustodySection', () => {
     await user.click(screen.getByRole('button', { name: /^issue stock to scout$/i }));
     const dialog2 = await screen.findByRole('dialog');
     await pickOption(user, dialog2, /^scout$/i, 'Alice Seller');
-    await pickOption(user, dialog2, /^product$/i, 'Popcorn');
-    await user.type(within(dialog2).getByLabelText(/^Quantity/), '3');
+    await user.type(quantityField(dialog2, 'Popcorn'), '3');
     await user.click(within(dialog2).getByRole('button', { name: /^issue stock$/i }));
 
     const submitButton = await within(dialog2).findByRole('button', { name: /^issue stock$/i });
@@ -389,38 +486,40 @@ describe('ScoutCustodySection', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
-  test('reuses one issue idempotency key for an unchanged retry and clears the error on resubmit', async () => {
+  test('keeps the draft on a mutation error and retries with the same idempotency key', async () => {
     mockCreateIdempotencyKey
       .mockReturnValueOnce('issue-key-1')
       .mockReturnValueOnce('issue-key-2');
     const inputs: Record<string, unknown>[] = [];
-    const captureIssue = (error?: Error, delay?: number): MockedResponse => ({
+    const captureIssueError = (delay?: number): MockedResponse => ({
       ...(delay !== undefined ? { delay } : {}),
       request: {
-        query: ISSUE_STOCK_TO_SCOUT,
+        query: ISSUE_STOCK_BATCH_TO_SCOUT,
         variables: (vars: { input: Record<string, unknown> }) => {
           inputs.push(vars.input);
           return true;
         },
       },
-      ...(error !== undefined
-        ? { error }
-        : { result: { data: { issueStockToScout: makeCustody() } } }),
+      error: new Error('occ conflict'),
     });
-    renderSection(DEFAULT_CUSTODY, [
-      captureIssue(new Error('occ conflict')),
-      captureIssue(new Error('occ conflict'), 1500),
-    ]);
+    // The retry's error is delayed so the "cleared on resubmit" assertion below
+    // is deterministic; the request matcher still captures the input at once.
+    renderSection(DEFAULT_CUSTODY, [captureIssueError(), captureIssueError(300)]);
 
     const { user, dialog } = await openIssueDialog();
     await pickOption(user, dialog, /^scout$/i, 'Alice Seller');
-    await pickOption(user, dialog, /^product$/i, 'Popcorn');
-    await user.type(within(dialog).getByLabelText(/^Quantity/), '3');
+    await user.type(quantityField(dialog, 'Popcorn'), '3');
     const submit = within(dialog).getByRole('button', { name: /^issue stock$/i });
 
     await user.click(submit);
     await waitFor(() => expect(within(dialog).getByText('occ conflict')).toBeInTheDocument());
 
+    // The dialog stays open with the draft and the scout selection intact.
+    expect(screen.getByRole('heading', { name: 'Issue Stock to Scout' })).toBeInTheDocument();
+    expect(quantityField(dialog, 'Popcorn')).toHaveValue('3');
+    expect(within(dialog).getByText('Alice Seller')).toBeInTheDocument();
+
+    // Identical retry reuses issue-key-1 and does not mint a new key.
     await user.click(submit);
     expect(within(dialog).queryByText('occ conflict')).toBeNull();
     await waitFor(() => expect(inputs).toHaveLength(2));

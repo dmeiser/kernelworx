@@ -19,7 +19,8 @@
  * event, an inventory position's We Owe activity — the backstop that holds
  * while the event list loads or fails — or a directly-opened /we-owe path
  * segment), the We Owe section's inventory refetch, the ACTIVE-only
- * roster handed to the custody section, the Show & Sells tab's unit/campaign
+ * roster and the per-product availableQty handed to the custody section,
+ * the Show & Sells tab's unit/campaign
  * context props (the reconstructed UC# database id),
  * and the inventory refetch triggered by a section's onChanged. The sections
  * are stubbed here; each has its own test file.
@@ -79,9 +80,9 @@ vi.mock('react-router-dom', async () => {
 
 // Stub the inventory and Show & Sell sections: each renders a testid; the
 // ones that receive a refetch callback also expose it as a "Changed" button,
-// and the custody stub renders the roster it is handed. The stubs are inlined
-// per factory because vi.mock factories are hoisted above the imports and
-// cannot reference outer consts.
+// and the custody stub renders the roster and products it is handed. The
+// stubs are inlined per factory because vi.mock factories are hoisted above
+// the imports and cannot reference outer consts.
 vi.mock('../src/components/inventory/InventoryPositionsSection', () => ({
   InventoryPositionsSection: ({ onChanged }: { onChanged: () => void }) => (
     <div data-testid="positions-section">
@@ -95,14 +96,21 @@ vi.mock('../src/components/inventory/InventoryPositionsSection', () => ({
 vi.mock('../src/components/inventory/ScoutCustodySection', () => ({
   ScoutCustodySection: ({
     roster,
+    products,
     onChanged,
   }: {
     roster: Array<{ profileId: string; sellerName?: string | null }>;
+    products: Array<{ productId: string; productName: string; availableQty?: number }>;
     onChanged: () => void;
   }) => (
     <div data-testid="custody-section">
       {roster.map((member) => (
         <span key={member.profileId}>{member.sellerName ?? member.profileId}</span>
+      ))}
+      {products.map((product) => (
+        <span key={product.productId} data-testid={`custody-product-${product.productId}`}>
+          {`${product.productName}:${product.availableQty ?? 'unknown'}`}
+        </span>
       ))}
       <button data-testid="custody-section-changed" onClick={onChanged}>
         Changed
@@ -628,6 +636,8 @@ describe('UnitCampaignDetailPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('custody-section')).toBeInTheDocument();
     });
+    // The custody section receives each position's unassigned kernel stock as availableQty.
+    expect(screen.getByTestId('custody-product-prod-1')).toHaveTextContent('Popcorn:10');
     expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
   });
 

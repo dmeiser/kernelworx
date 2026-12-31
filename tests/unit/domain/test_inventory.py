@@ -54,6 +54,8 @@ class TestConstants:
         assert inventory.MAX_RECEIPT_QTY == 100_000
         assert inventory.MAX_REASON_LENGTH == 300
         assert inventory.MAX_RETURN_PRODUCTS == 29
+        assert inventory.MAX_RECEIPT_PRODUCTS == 45
+        assert inventory.MAX_ISSUE_PRODUCTS == 29
 
     def test_paging_guard_rails(self) -> None:
         assert inventory.DEFAULT_PAGE_LIMIT == 50
@@ -437,6 +439,11 @@ def _return_item(product_id: str, quantity: int, **extra: Any) -> dict[str, Any]
     return item
 
 
+def _batch_item(product_id: Any, quantity: Any) -> dict[str, Any]:
+    """One receipt/issue-batch entry: a product id and a quantity (both untyped on purpose)."""
+    return {"productId": product_id, "quantity": quantity}
+
+
 class TestValidateReturnBatch:
     def test_accepts_a_single_item_within_custody(self) -> None:
         assert inventory.validate_return_batch([_return_item("P1", 2)], {"P1": 5}) == [("P1", 2, None)]
@@ -526,6 +533,131 @@ class TestValidateReturnBatch:
     def test_rejects_duplicate_products(self) -> None:
         items = [_return_item("P1", 1), _return_item("P1", 2)]
         _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_return_batch(items, {"P1": 5}))
+
+
+class TestValidateReceiptBatch:
+    def test_accepts_a_single_item(self) -> None:
+        assert inventory.validate_receipt_batch([_batch_item("P1", 2)]) == [("P1", 2)]
+
+    def test_accepts_a_multi_product_batch_and_trims_ids(self) -> None:
+        items = [_batch_item(" P1 ", 2), _batch_item("P2", 1)]
+        assert inventory.validate_receipt_batch(items) == [("P1", 2), ("P2", 1)]
+
+    def test_accepts_the_quantity_range_boundaries(self) -> None:
+        assert inventory.validate_receipt_batch(
+            [_batch_item("P1", 1), _batch_item("P2", inventory.MAX_RECEIPT_QTY)]
+        ) == [
+            ("P1", 1),
+            ("P2", inventory.MAX_RECEIPT_QTY),
+        ]
+
+    def test_accepts_exactly_the_product_cap(self) -> None:
+        items = [_batch_item(f"P{i}", 1) for i in range(inventory.MAX_RECEIPT_PRODUCTS)]
+        assert len(inventory.validate_receipt_batch(items)) == inventory.MAX_RECEIPT_PRODUCTS
+
+    def test_rejects_more_than_the_product_cap(self) -> None:
+        items = [_batch_item(f"P{i}", 1) for i in range(inventory.MAX_RECEIPT_PRODUCTS + 1)]
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch(items))
+        assert f"limited to {inventory.MAX_RECEIPT_PRODUCTS} products" in error.message
+
+    def test_rejects_empty_and_non_list_batches(self) -> None:
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch("P1"))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch(None))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch({"productId": "P1"}))
+
+    def test_rejects_non_object_items(self) -> None:
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch(["P1"]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([None]))
+
+    def test_rejects_missing_blank_and_non_string_product_ids(self) -> None:
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([{"quantity": 1}]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([_batch_item("  ", 1)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([_batch_item(5, 1)]))
+
+    def test_rejects_bad_quantities(self) -> None:
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([_batch_item("P1", 0)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([_batch_item("P1", -1)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([_batch_item("P1", True)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch([_batch_item("P1", 1.5)]))
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: inventory.validate_receipt_batch([_batch_item("P1", inventory.MAX_RECEIPT_QTY + 1)]),
+        )
+
+    def test_rejects_duplicate_products(self) -> None:
+        items = [_batch_item("P1", 1), _batch_item("P1", 2)]
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_receipt_batch(items))
+        assert "Receipt batch contains duplicate product: P1" == error.message
+
+
+class TestValidateIssueBatch:
+    def test_accepts_a_single_item_within_balance(self) -> None:
+        assert inventory.validate_issue_batch([_batch_item("P1", 2)], {"P1": 5}) == [("P1", 2)]
+
+    def test_accepts_a_multi_product_batch_and_trims_ids(self) -> None:
+        items = [_batch_item(" P1 ", 2), _batch_item("P2", 1)]
+        assert inventory.validate_issue_batch(items, {"P1": 5, "P2": 1}) == [("P1", 2), ("P2", 1)]
+
+    def test_accepts_a_quantity_exhausting_the_balance_exactly(self) -> None:
+        assert inventory.validate_issue_batch([_batch_item("P1", 5)], {"P1": 5}) == [("P1", 5)]
+
+    def test_accepts_exactly_the_product_cap(self) -> None:
+        items = [_batch_item(f"P{i}", 1) for i in range(inventory.MAX_ISSUE_PRODUCTS)]
+        balance = {f"P{i}": 1 for i in range(inventory.MAX_ISSUE_PRODUCTS)}
+        assert len(inventory.validate_issue_batch(items, balance)) == inventory.MAX_ISSUE_PRODUCTS
+
+    def test_rejects_more_than_the_product_cap(self) -> None:
+        items = [_batch_item(f"P{i}", 1) for i in range(inventory.MAX_ISSUE_PRODUCTS + 1)]
+        balance = {f"P{i}": 1 for i in range(inventory.MAX_ISSUE_PRODUCTS + 1)}
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch(items, balance))
+        assert f"limited to {inventory.MAX_ISSUE_PRODUCTS} products" in error.message
+
+    def test_rejects_empty_and_non_list_batches(self) -> None:
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([], {}))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch("P1", {}))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch(None, {}))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch({"productId": "P1"}, {}))
+
+    def test_rejects_non_object_items(self) -> None:
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch(["P1"], {"P1": 5}))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([None], {"P1": 5}))
+
+    def test_rejects_missing_blank_and_non_string_product_ids(self) -> None:
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([{"quantity": 1}], {"P1": 5}))
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([_batch_item("  ", 1)], {"P1": 5})
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([_batch_item(5, 1)], {"P1": 5})
+        )
+
+    def test_rejects_bad_quantities(self) -> None:
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([_batch_item("P1", 0)], {"P1": 5})
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([_batch_item("P1", -1)], {"P1": 5})
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([_batch_item("P1", True)], {"P1": 5})
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch([_batch_item("P1", 1.5)], {"P1": 5})
+        )
+
+    def test_one_line_over_balance_rejects_the_entire_batch(self) -> None:
+        items = [_batch_item("P1", 2), _batch_item("P2", 5)]
+        error = _expect_app_error(ErrorCode.CONFLICT, lambda: inventory.validate_issue_batch(items, {"P1": 5, "P2": 4}))
+        assert error.message == "Issue quantity for product P2 exceeds the unassigned kernel balance"
+
+    def test_a_product_without_a_balance_row_conflicts(self) -> None:
+        _expect_app_error(ErrorCode.CONFLICT, lambda: inventory.validate_issue_batch([_batch_item("P9", 1)], {"P1": 5}))
+
+    def test_rejects_duplicate_products(self) -> None:
+        items = [_batch_item("P1", 1), _batch_item("P1", 2)]
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: inventory.validate_issue_batch(items, {"P1": 5}))
+        assert "Issue batch contains duplicate product: P1" == error.message
 
 
 class TestValidateFulfillment:

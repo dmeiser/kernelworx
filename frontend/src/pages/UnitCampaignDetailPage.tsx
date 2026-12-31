@@ -400,6 +400,8 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
   const products = inventory.positions.map((position) => ({
     productId: position.productId,
     productName: position.productName,
+    // The issue dialog caps client-side issuance at each product's unassigned kernel stock.
+    availableQty: position.unassignedKernelQty,
   }));
   const roster = campaign.memberships
     .filter((membership) => membership.status === 'ACTIVE')

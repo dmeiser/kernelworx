@@ -103,7 +103,7 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     }
 )
 
-# The 75 root Mutation fields with no @aws_api_key directive.
+# The 77 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -159,9 +159,11 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "removeUnitCampaignMembership",
         # Inventory & fulfillment (rebuild slice 3).
         "recordInventoryReceipt",
+        "recordInventoryReceipts",
         "adjustInventory",
         "adjustCouncilOnOrder",
         "issueStockToScout",
+        "issueStockBatchToScout",
         "returnStockFromScout",
         "fulfillIndividualOrderLine",
         "reverseIndividualOrderFulfillment",
@@ -370,7 +372,7 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# Every one of the 116 root operations mapped to the contract(s) whose security
+# Every one of the 119 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -467,9 +469,11 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "inventoryMovements": ("SEC-INVENTORY-CUSTODY-OCC",),
     "unitScoutCampaignOrders": ("SEC-INVENTORY-CUSTODY-OCC",),
     "recordInventoryReceipt": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "recordInventoryReceipts": ("SEC-INVENTORY-CUSTODY-OCC",),
     "adjustInventory": ("SEC-INVENTORY-CUSTODY-OCC",),
     "adjustCouncilOnOrder": ("SEC-INVENTORY-CUSTODY-OCC",),
     "issueStockToScout": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "issueStockBatchToScout": ("SEC-INVENTORY-CUSTODY-OCC",),
     "returnStockFromScout": ("SEC-INVENTORY-CUSTODY-OCC",),
     "fulfillIndividualOrderLine": ("SEC-INVENTORY-CUSTODY-OCC",),
     "reverseIndividualOrderFulfillment": ("SEC-INVENTORY-CUSTODY-OCC",),

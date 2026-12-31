@@ -1,14 +1,16 @@
 """Unit tests for the inventory-operations router and its ledger primitives (Show & Sell slice 3D).
 
 The router serves three reads -- the campaign snapshot, the movement history,
-and the PII-redacted order list -- plus seven replay-guarded mutations over
-the unit-campaign ledger. These tests ride moto's in-memory DynamoDB through
-the conftest ``dynamodb_table`` fixture (the same plain-client transaction
-path the order/unit-operation suites use) and drive every branch of
-``inventory_operations`` and ``inventory_ledger_ops``: the date-window,
-filter, and pagination arcs of the movement history, the order-list cursor,
-the optimistic-lock and idempotency guards of every mutation, and the pure
-ledger folds and queue builders.
+and the PII-redacted order list -- plus nine replay-guarded mutations over
+the unit-campaign ledger (the two atomic batch mutations live in
+``inventory_batch_ops`` and are dispatched from here). These tests ride moto's
+in-memory DynamoDB through the conftest ``dynamodb_table`` fixture (the same
+plain-client transaction path the order/unit-operation suites use) and drive
+every branch of ``inventory_operations``, ``inventory_batch_ops``, and
+``inventory_ledger_ops``: the date-window, filter, and pagination arcs of the
+movement history, the order-list cursor, the optimistic-lock and idempotency
+guards of every mutation, the batch atomicity arcs, and the pure ledger folds
+and queue builders.
 """
 
 import re
@@ -17,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
+from src.handlers import inventory_batch_ops as batch_ops
 from src.handlers import inventory_ledger_ops as ledger
 from src.handlers import inventory_operations as ops
 from src.storage import uow
@@ -159,13 +162,15 @@ def _seed_full_stack() -> None:
     _seed_profile()
 
 
-def _seed_balance(*, kernel: int = 0, sold: int = 0, council: int = 0, version: int = 0) -> None:
+def _seed_balance(
+    *, kernel: int = 0, sold: int = 0, council: int = 0, version: int = 0, product_id: str = PRODUCT
+) -> None:
     """Seed the product's balance row in the ledger."""
     tables.unit_campaign_ledger.put_item(
         Item={
             "pk": LEDGER_PK,
-            "sk": f"BAL#{PRODUCT}",
-            "productId": PRODUCT,
+            "sk": f"BAL#{product_id}",
+            "productId": product_id,
             "kernelPhysicalQty": kernel,
             "soldInPossessionQty": sold,
             "councilOnOrderQty": council,
@@ -332,6 +337,28 @@ def _issue_input(
         "campaignId": "camp-1",
         "productId": product_id,
         "quantity": quantity,
+        "idempotencyKey": key,
+    }
+    if reason is not None:
+        args["reason"] = reason
+    return args
+
+
+def _receipts_input(*, items: List[Dict[str, Any]], key: str, reason: Optional[str] = None) -> Dict[str, Any]:
+    """A recordInventoryReceipts batch payload with the given overrides applied."""
+    args: Dict[str, Any] = {"unitCampaignId": UC_ID, "items": items, "idempotencyKey": key}
+    if reason is not None:
+        args["reason"] = reason
+    return args
+
+
+def _batch_issue_input(*, items: List[Dict[str, Any]], key: str, reason: Optional[str] = None) -> Dict[str, Any]:
+    """An issueStockBatchToScout batch payload with the given overrides applied."""
+    args: Dict[str, Any] = {
+        "unitCampaignId": UC_ID,
+        "profileId": "p1",
+        "campaignId": "camp-1",
+        "items": items,
         "idempotencyKey": key,
     }
     if reason is not None:
@@ -1361,6 +1388,389 @@ class TestIssueStockToScout:
         assert _idem_marker("issueStockToScout", "issue-race") is None
 
 
+class TestRecordInventoryReceipts:
+    """recordInventoryReceipts: the atomic multi-product receipt batch and its guards."""
+
+    def test_multi_product_batch_lands_every_line(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_balance(kernel=4, version=2)
+        result = batch_ops.record_inventory_receipts(
+            _receipts_input(
+                items=[{"productId": PRODUCT, "quantity": 3}, {"productId": OTHER_PRODUCT, "quantity": 5}],
+                key="receipts-1",
+                reason="  bulk drop  ",
+            ),
+            SUB,
+        )
+        assert [position["productId"] for position in result] == [PRODUCT, OTHER_PRODUCT]
+        assert result[0]["productName"] == "Widget"
+        assert result[0]["kernelPhysicalQty"] == 7
+        assert result[1]["productName"] == "Gadget"
+        assert result[1]["kernelPhysicalQty"] == 5
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 7
+        assert row["version"] == 3
+        other = _ledger_row(f"BAL#{OTHER_PRODUCT}")
+        assert other is not None
+        assert other["kernelPhysicalQty"] == 5
+        assert other["version"] == 1
+        movements = _movement_rows()
+        assert len(movements) == 2
+        assert {movement["productId"] for movement in movements} == {PRODUCT, OTHER_PRODUCT}
+        assert all(movement["movementType"] == "RECEIPT" for movement in movements)
+        assert all(movement["physicalDelta"] > 0 for movement in movements)
+        assert all(movement["reason"] == "bulk drop" for movement in movements)
+
+    def test_position_reflects_the_prefetched_demand_sums(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_balance(kernel=10, version=1)
+        _seed_alloc(product_id=PRODUCT, remaining=4)
+        result = batch_ops.record_inventory_receipts(
+            _receipts_input(items=[{"productId": PRODUCT, "quantity": 2}], key="receipts-2"), SUB
+        )
+        position = result[0]
+        assert position["kernelPhysicalQty"] == 12
+        assert position["assignedOpenQty"] == 4
+        assert position["sellableKernelQty"] == 12
+        assert position["unassignedKernelQty"] == 8
+        assert position["version"] == 2
+
+    def test_replay_returns_the_stored_positions(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        args = _receipts_input(items=[{"productId": PRODUCT, "quantity": 3}], key="receipts-3")
+        first = batch_ops.record_inventory_receipts(args, SUB)
+        second = batch_ops.record_inventory_receipts(dict(args), SUB)
+        assert second == first
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 3  # applied exactly once
+        marker = _idem_marker("recordInventoryReceipts", "receipts-3")
+        assert marker is not None
+        assert marker["resultPayload"]["positions"][0]["kernelPhysicalQty"] == 3
+
+    def test_replay_conflict_on_different_payload(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        batch_ops.record_inventory_receipts(
+            _receipts_input(items=[{"productId": PRODUCT, "quantity": 3}], key="receipts-4"), SUB
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: batch_ops.record_inventory_receipts(
+                _receipts_input(items=[{"productId": PRODUCT, "quantity": 4}], key="receipts-4"), SUB
+            ),
+        )
+        assert "Idempotency key reused with different parameters" in error.message
+
+    def test_empty_items_is_invalid_input(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.record_inventory_receipts(_receipts_input(items=[], key="receipts-5"), SUB),
+        )
+        assert "non-empty list" in error.message
+
+    def test_over_cap_items_is_invalid_input(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        items = [{"productId": PRODUCT, "quantity": 1}] * 46
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.record_inventory_receipts(_receipts_input(items=items, key="receipts-6"), SUB),
+        )
+        assert "limited to 45 products" in error.message
+
+    def test_unknown_catalog_product_is_invalid_input(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.record_inventory_receipts(
+                _receipts_input(items=[{"productId": GHOST_PRODUCT, "quantity": 1}], key="receipts-7"), SUB
+            ),
+        )
+        assert f"Product {GHOST_PRODUCT} not found in catalog" == error.message
+
+    def test_duplicate_products_is_invalid_input(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        items = [{"productId": PRODUCT, "quantity": 1}, {"productId": PRODUCT, "quantity": 2}]
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.record_inventory_receipts(_receipts_input(items=items, key="receipts-8"), SUB),
+        )
+        assert "duplicate product" in error.message
+
+    def test_invalid_quantity_is_invalid_input(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.record_inventory_receipts(
+                _receipts_input(items=[{"productId": PRODUCT, "quantity": 0}], key="receipts-9"), SUB
+            ),
+        )
+        assert "Receipt quantity" in error.message
+
+
+class TestIssueStockBatchToScout:
+    """issueStockBatchToScout: the all-or-nothing multi-product custody issue and its guards."""
+
+    def test_multi_product_issue_moves_every_line(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        _seed_balance(kernel=6, version=3, product_id=OTHER_PRODUCT)
+        result = batch_ops.issue_stock_batch_to_scout(
+            _batch_issue_input(
+                items=[{"productId": PRODUCT, "quantity": 2}, {"productId": OTHER_PRODUCT, "quantity": 1}],
+                key="batch-issue-1",
+                reason="  field kit  ",
+            ),
+            SUB,
+        )
+        positions = result["positions"]
+        custody = result["custodyBalances"]
+        assert [position["productId"] for position in positions] == [PRODUCT, OTHER_PRODUCT]
+        assert positions[0]["kernelPhysicalQty"] == 8
+        assert positions[0]["withScoutQty"] == 2
+        assert positions[0]["productName"] == "Widget"
+        assert positions[1]["kernelPhysicalQty"] == 5
+        assert positions[1]["withScoutQty"] == 1
+        assert [balance["productId"] for balance in custody] == [PRODUCT, OTHER_PRODUCT]
+        assert custody[0]["withScoutQty"] == 2
+        assert custody[0]["sellerName"] == "Sam Seller"
+        assert custody[0]["productName"] == "Widget"
+        assert custody[0]["version"] == 1
+        assert custody[1]["version"] == 1
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 8
+        assert row["version"] == 2
+        other = _ledger_row(f"BAL#{OTHER_PRODUCT}")
+        assert other is not None
+        assert other["kernelPhysicalQty"] == 5
+        assert other["version"] == 4
+        stored = _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}")
+        assert stored is not None
+        assert stored["withScoutQty"] == 2
+        assert stored["version"] == 1
+        movements = _movement_rows()
+        assert len(movements) == 2
+        assert all(movement["movementType"] == "SCOUT_ISSUE" for movement in movements)
+        assert all(movement["profileId"] == PROFILE_ID for movement in movements)
+        assert {movement["physicalDelta"] for movement in movements} == {-2, -1}
+        assert {movement["custodyDelta"] for movement in movements} == {2, 1}
+        assert all(movement["reason"] == "field kit" for movement in movements)
+
+    def test_replay_returns_the_stored_result(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        args = _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 2}], key="batch-issue-2")
+        first = batch_ops.issue_stock_batch_to_scout(args, SUB)
+        second = batch_ops.issue_stock_batch_to_scout(dict(args), SUB)
+        assert second == first
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 8  # applied exactly once
+
+    def test_replay_conflict_on_different_payload(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        batch_ops.issue_stock_batch_to_scout(
+            _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 2}], key="batch-issue-3"), SUB
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 3}], key="batch-issue-3"), SUB
+            ),
+        )
+        assert "Idempotency key reused with different parameters" in error.message
+
+    def test_empty_items_is_invalid_input(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.issue_stock_batch_to_scout(_batch_issue_input(items=[], key="batch-issue-4"), SUB),
+        )
+        assert "non-empty list" in error.message
+
+    def test_non_list_items_is_invalid_input(self, dynamodb_table: Any) -> None:
+        # A non-list items never reaches the catalog gate; the batch validator refuses it.
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        args = _batch_issue_input(items=[], key="batch-issue-5")
+        args["items"] = "P1"  # type: ignore[assignment]
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: batch_ops.issue_stock_batch_to_scout(args, SUB))
+        assert "non-empty list" in error.message
+
+    def test_over_cap_items_is_invalid_input(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        items = [{"productId": PRODUCT, "quantity": 1}] * 30
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.issue_stock_batch_to_scout(_batch_issue_input(items=items, key="batch-issue-6"), SUB),
+        )
+        assert "limited to 29 products" in error.message
+
+    def test_unknown_catalog_product_is_invalid_input_not_conflict(self, dynamodb_table: Any) -> None:
+        # GHOST carries no balance row, so the balance rule would CONFLICT (1 > 0);
+        # the catalog gate must answer INVALID_INPUT first.
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(items=[{"productId": GHOST_PRODUCT, "quantity": 1}], key="batch-issue-7"), SUB
+            ),
+        )
+        assert f"Product {GHOST_PRODUCT} not found in catalog" == error.message
+
+    def test_malformed_items_skip_the_catalog_gate_and_get_their_own_error(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        for item, message in (
+            ("not-a-dict", "Each issue item must be an object"),
+            ({"productId": "  ", "quantity": 1}, "must be a non-empty string"),
+            ({"productId": 5, "quantity": 1}, "must be a non-empty string"),
+        ):
+            error = _expect_app_error(
+                ErrorCode.INVALID_INPUT,
+                lambda: batch_ops.issue_stock_batch_to_scout(
+                    _batch_issue_input(items=[item], key="batch-issue-8"),
+                    SUB,  # type: ignore[list-item]
+                ),
+            )
+            assert message in error.message
+
+    def test_non_member_is_not_found(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_balance(kernel=10, version=1)
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 1}], key="batch-issue-9"), SUB
+            ),
+        )
+        assert "not a member" in error.message
+
+    def test_removed_member_is_not_found(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member(status="REMOVED")
+        _seed_balance(kernel=10, version=1)
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 1}], key="batch-issue-10"), SUB
+            ),
+        )
+        assert "not a member" in error.message
+
+    def test_over_unassigned_conflicts_and_nothing_lands(self, dynamodb_table: Any) -> None:
+        # PRODUCT has 10 unassigned; OTHER_PRODUCT has no balance row (0 unassigned).
+        # The second line's over-issue must reject the ENTIRE batch: no partial write.
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(
+                    items=[{"productId": PRODUCT, "quantity": 2}, {"productId": OTHER_PRODUCT, "quantity": 1}],
+                    key="batch-issue-11",
+                ),
+                SUB,
+            ),
+        )
+        assert error.message == f"Issue quantity for product {OTHER_PRODUCT} exceeds the unassigned kernel balance"
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 10  # the rejected issue never landed
+        assert row["version"] == 1
+        assert _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}") is None
+        assert _movement_rows() == []
+        assert _idem_marker("issueStockBatchToScout", "batch-issue-11") is None
+
+    def test_open_assignments_reduce_the_unassigned_balance(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, version=1)
+        _seed_alloc(product_id=PRODUCT, remaining=8)  # 2 unassigned
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 3}], key="batch-issue-12"), SUB
+            ),
+        )
+        assert "exceeds the unassigned kernel balance" in error.message
+
+    def test_atomic_sold_floor_refuses_a_concurrent_draw(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The domain check sees room (an inflated unassigned count), but the
+        # balance snapshot's sold floor still binds at commit time.
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, sold=8, version=1)
+        monkeypatch.setattr(batch_ops, "_unassigned_by_product", lambda balances, alloc: {PRODUCT: 100})
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 5}], key="batch-issue-13"), SUB
+            ),
+        )
+        assert error.message == "Concurrent modification conflict"
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 10
+        assert _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}") is None
+        assert _movement_rows() == []
+        assert _idem_marker("issueStockBatchToScout", "batch-issue-13") is None
+
+    def test_concurrent_version_bump_between_read_and_commit_conflicts(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A writer that bumps BAL#<pid>.version after the batch's balance fold must
+        reject the issue with CONFLICT, leaving the balance and custody rows untouched."""
+        _seed_full_stack()
+        _seed_member()
+        _seed_balance(kernel=10, sold=0, version=1)
+        real_prefix_rows = ledger._prefix_rows
+
+        def prefix_then_bump(pk: str, prefix: str) -> List[Dict[str, Any]]:
+            rows = real_prefix_rows(pk, prefix)
+            if prefix == ledger._BAL_PREFIX:
+                tables.unit_campaign_ledger.update_item(  # a concurrent writer lands mid-flight
+                    Key={"pk": pk, "sk": f"BAL#{PRODUCT}"},
+                    UpdateExpression="SET #v = #v + :one",
+                    ExpressionAttributeNames={"#v": "version"},
+                    ExpressionAttributeValues={":one": 1},
+                )
+            return rows
+
+        monkeypatch.setattr(ledger, "_prefix_rows", prefix_then_bump)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: batch_ops.issue_stock_batch_to_scout(
+                _batch_issue_input(items=[{"productId": PRODUCT, "quantity": 3}], key="batch-issue-race"), SUB
+            ),
+        )
+        assert error.message == "Concurrent modification conflict"
+        row = _ledger_row(f"BAL#{PRODUCT}")
+        assert row is not None
+        assert row["kernelPhysicalQty"] == 10  # the rejected issue never landed
+        assert row["version"] == 2  # only the concurrent bump landed
+        assert _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}") is None  # custody untouched
+        assert _movement_rows() == []
+        assert _idem_marker("issueStockBatchToScout", "batch-issue-race") is None
+
+
 class TestLambdaHandlerRouter:
     """The router envelope: caller enforcement, argument shape, field dispatch, and the error contract."""
 
@@ -1437,3 +1847,20 @@ class TestLambdaHandlerRouter:
             result = _call(field, {"orderId": "ORDER#camp-1#o1", "quantity": 2})
             assert result == {"delegated": True}
         assert seen == [({"orderId": "ORDER#camp-1#o1", "quantity": 2}, SUB)] * 3
+
+    def test_batch_fields_route_to_their_module(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The two atomic batch fields live in inventory_batch_ops; same map-entry
+        # patching trick as the fulfillment routing test above.
+        seen: List[Tuple[Dict[str, Any], str]] = []
+
+        def fake(arguments: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+            seen.append((arguments, caller_id))
+            return {"delegated": True}
+
+        fields = ("recordInventoryReceipts", "issueStockBatchToScout")
+        for field in fields:
+            monkeypatch.setitem(ops._FIELD_HANDLERS, field, fake)
+        for field in fields:
+            result = _call(field, {"unitCampaignId": UC_ID, "items": []})
+            assert result == {"delegated": True}
+        assert seen == [({"unitCampaignId": UC_ID, "items": []}, SUB)] * 2
