@@ -13,6 +13,7 @@ import {
   buildUnitWeOweTabReport,
   buildWeOweReport,
   councilNeedBasisLabel,
+  formatReportDate,
   formatReportTitle,
 } from './reportBuilders';
 import { formatCents } from './reportExport';
@@ -1263,7 +1264,8 @@ describe('Phase 10 report builders', () => {
       'right',
       'right',
     ]);
-    expect(model.orderDetailsTable.rows.map((r) => r[0])).toEqual(['#1', '#1', '#2', '#2']);
+    expect(model.orderDetailsTable.rows.map((r) => r[0])).toEqual(['#2', '#2', '#3', '#3']);
+    expect(model.orderDetailsTable.rows.every((r) => r[1] === 'Jul 1, 2026')).toBe(true);
     expect(model.orderDetailsTable.emptyNote).toBe('No order details recorded yet.');
     expect(model.xlsxTables.map((t) => t.sheetName)).toEqual([
       'Seller Summary',
@@ -1853,5 +1855,86 @@ describe('Phase 10 report builders', () => {
       'No return lines recorded yet.',
       'No active sales recorded yet.',
     ]);
+  });
+});
+
+describe('Phase-Polish-R3 report builders', () => {
+  it('formatReportDate formats YYYY-MM-DD and ISO date strings to short US dates with safe fallbacks', () => {
+    expect(formatReportDate('2026-12-31')).toBe('Dec 31, 2026');
+    expect(formatReportDate('2026-12-31T23:45:00Z')).toBe('Dec 31, 2026');
+    expect(formatReportDate(' 2027-01-05 ')).toBe('Jan 5, 2027');
+    expect(formatReportDate('December 31, 2026')).toBe('Dec 31, 2026');
+    expect(formatReportDate('2026-13-01')).toBe('2026-13-01');
+    expect(formatReportDate('not-a-date')).toBe('not-a-date');
+    expect(formatReportDate('')).toBe('');
+    expect(formatReportDate('   ')).toBe('');
+    expect(formatReportDate(null)).toBe('');
+    expect(formatReportDate(undefined)).toBe('');
+  });
+
+  it('buildUnitShowSellTabReport emphasizes Approved Pool instead of Recorded Sales', () => {
+    const model = buildUnitShowSellTabReport(makeUnitDataset());
+    expect(model.summary[0]).toEqual({ label: 'Approved Pool', value: '$0.00', emphasis: true });
+    expect(model.summary[1].label).toBe('Recorded Sales');
+    expect(model.summary[1].emphasis).toBeUndefined();
+  });
+
+  it('buildOrderDetailRows sorts newest-first by sortKey/date then orderId desc before numbering', () => {
+    const orderLines: UnitCampaignOrderLine[] = [
+      makeUcOrder({
+        orderId: 'o-old',
+        orderDate: '2026-07-01',
+        orderSortKey: '2026-07-01T00:00:00.000000Z#o-old',
+        lineItems: [orderLineItem({ productName: 'Old Item' })],
+      }),
+      makeUcOrder({
+        orderId: 'o-new-a',
+        orderDate: '2026-12-31T15:00:00Z',
+        orderSortKey: '2026-12-31T15:00:00.000000Z#shared',
+        lineItems: [orderLineItem({ productName: 'A Item' })],
+      }),
+      makeUcOrder({
+        orderId: 'o-new-b',
+        orderDate: '2026-12-31T15:00:00Z',
+        orderSortKey: '2026-12-31T15:00:00.000000Z#shared',
+        lineItems: [
+          orderLineItem({ productName: 'B1 Item' }),
+          orderLineItem({ productName: 'B2 Item' }),
+        ],
+      }),
+      makeUcOrder({
+        orderId: 'o-date-only',
+        orderDate: '2026-07-01',
+        orderSortKey: '',
+        lineItems: [orderLineItem({ productName: 'Date Only Item' })],
+      }),
+      makeUcOrder({
+        orderId: '',
+        orderDate: '',
+        orderSortKey: '',
+        lineItems: [orderLineItem({ productName: 'No Date Item' })],
+      }),
+      makeUcOrder({
+        orderId: undefined as unknown as string,
+        orderDate: undefined as unknown as string,
+        orderSortKey: undefined as unknown as string,
+        lineItems: [orderLineItem({ productName: 'No Key Item' })],
+      }),
+    ];
+    const model = buildUnitSellerTabReport(makeUnitDataset(), orderLines);
+    const rows = model.orderDetailsTable.rows;
+    expect(rows.map((r) => r[3])).toEqual([
+      'B1 Item',
+      'B2 Item',
+      'A Item',
+      'Old Item',
+      'Date Only Item',
+      'No Date Item',
+      'No Key Item',
+    ]);
+    expect(rows.map((r) => r[0])).toEqual(['#1', '#1', '#2', '#3', '#4', '#5', '#6']);
+    expect(rows[0][1]).toBe('Dec 31, 2026');
+    expect(rows[4][1]).toBe('Jul 1, 2026');
+    expect(rows[5][1]).toBe('');
   });
 });

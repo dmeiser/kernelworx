@@ -6,6 +6,7 @@ import {
   buildUnitSellerTabReport,
   buildUnitShowSellTabReport,
   buildUnitWeOweTabReport,
+  formatReportDate,
   formatReportTitle,
   titleCaseStatus,
   type ScoutReportTablesModel,
@@ -129,6 +130,19 @@ function renderCells(
   });
 }
 
+function buildReportFooterSection(table: ReportTableModel): HTMLTableSectionElement | null {
+  const footer = table.footer;
+  if (!footer) return null;
+  const cells = renderCells(table, footer, -1).map((cellEl, idx) => {
+    const classes: string[] = [];
+    if (idx === 0) classes.push('kw-report-footer-title');
+    if (cellText(footer[idx]).trim() === '') classes.push('kw-report-footer-empty');
+    if (classes.length > 0) cellEl.classList.add(...classes);
+    return cellEl;
+  });
+  return el('tfoot', { children: [el('tr', { className: 'kw-report-summary-row', children: cells })] });
+}
+
 export function buildReportTableElement(table: ReportTableModel, boldHeader = ''): HTMLDivElement {
   const boldIdx = table.headers.indexOf(boldHeader);
   const isWide = table.headers.length >= 9;
@@ -140,14 +154,12 @@ export function buildReportTableElement(table: ReportTableModel, boldHeader = ''
     }),
   );
   const bodyRows = table.rows.map((row) => el('tr', { children: renderCells(table, row, boldIdx) }));
-  const sections: HTMLTableSectionElement[] = [el('thead', { children: [el('tr', { children: headCells })] })];
-  sections.push(el('tbody', { children: bodyRows }));
-  const tableChildren: HTMLTableSectionElement[] = [];
-  tableChildren.push(sections[0]);
-  if (table.footer) {
-    tableChildren.push(el('tfoot', { children: [el('tr', { children: renderCells(table, table.footer, -1) })] }));
-  }
-  tableChildren.push(sections[1]);
+  const tableChildren: HTMLTableSectionElement[] = [
+    el('thead', { children: [el('tr', { children: headCells })] }),
+    el('tbody', { children: bodyRows }),
+  ];
+  const footerSection = buildReportFooterSection(table);
+  if (footerSection) tableChildren.push(footerSection);
   return el('div', {
     className: isWide ? 'kw-table-wrap kw-table-wrap--wide' : 'kw-table-wrap',
     attrs: { tabindex: '0', role: 'region', 'aria-label': table.title },
@@ -178,8 +190,19 @@ function tableEmptyNoteText(table: ReportTableModel): string {
   return table.emptyNote ?? EMPTY_TABLE_NOTE;
 }
 
-export function tableSection(table: ReportTableModel, boldHeader = '', quietEmpty = false): HTMLElement {
-  const children: Node[] = [el('h6', { className: 'kw-h6', text: table.title })];
+function buildTableSectionHeading(table: ReportTableModel, headerActions?: HTMLElement): Node {
+  const titleEl = el('h6', { className: 'kw-h6', text: table.title });
+  if (!headerActions) return titleEl;
+  return el('div', { className: 'kw-row kw-row--between', children: [titleEl, headerActions] });
+}
+
+export function tableSection(
+  table: ReportTableModel,
+  boldHeader = '',
+  quietEmpty = false,
+  headerActions?: HTMLElement,
+): HTMLElement {
+  const children: Node[] = [buildTableSectionHeading(table, headerActions)];
   if (quietEmpty && table.rows.length === 0) {
     children.push(buildQuietEmptyNote(tableEmptyNoteText(table)));
   } else {
@@ -349,7 +372,111 @@ function buildTableHead(allProducts: string[]): HTMLTableSectionElement {
   });
 }
 
+type StackedOrdersSpec = {
+  showPhone: boolean;
+  showAddress: boolean;
+  allProducts: string[];
+  sortedOrders: NormalizedReportOrder[];
+};
+
+function orderHasPhone(order: NormalizedReportOrder): boolean {
+  return (order.customerPhone || '').trim().length > 0;
+}
+
+function orderHasAddress(order: NormalizedReportOrder): boolean {
+  return order.customerAddress != null && buildAddressLines(order.customerAddress).length > 0;
+}
+
+function compareStackedOrders(a: NormalizedReportOrder, b: NormalizedReportOrder): number {
+  const dateA = textOr(a.orderDate, '');
+  const dateB = textOr(b.orderDate, '');
+  if (dateA !== dateB) return dateA < dateB ? 1 : -1;
+  const nameCmp = a.customerName.localeCompare(b.customerName);
+  if (nameCmp !== 0) return nameCmp;
+  return textOr(a.orderId, '').localeCompare(textOr(b.orderId, ''));
+}
+
+function buildStackedOrdersSpec(orders: NormalizedReportOrder[]): StackedOrdersSpec {
+  return {
+    showPhone: orders.some(orderHasPhone),
+    showAddress: orders.some(orderHasAddress),
+    allProducts: getAllProducts(orders),
+    sortedOrders: [...orders].sort(compareStackedOrders),
+  };
+}
+
+function buildStackedHeaderCell(label: string, extraClass = ''): HTMLTableCellElement {
+  return el('th', {
+    ...(extraClass ? { className: extraClass } : {}),
+    attrs: { scope: 'col' },
+    children: [el('strong', { text: label })],
+  });
+}
+
+function buildStackedOrdersHead(spec: StackedOrdersSpec): HTMLTableSectionElement {
+  const headerCells: HTMLTableCellElement[] = [
+    buildStackedHeaderCell('Name'),
+    buildStackedHeaderCell('Order Date'),
+  ];
+  if (spec.showPhone) headerCells.push(buildStackedHeaderCell('Phone'));
+  if (spec.showAddress) headerCells.push(buildStackedHeaderCell('Address'));
+  for (const product of spec.allProducts) headerCells.push(buildStackedHeaderCell(product, 'kw-text-center'));
+  headerCells.push(buildStackedHeaderCell('Total', 'kw-text-right'));
+  return el('thead', {
+    children: [el('tr', { className: 'kw-table-head-muted', children: headerCells })],
+  });
+}
+
+function buildStackedPhoneCell(order: NormalizedReportOrder): HTMLTableCellElement {
+  const phone = order.customerPhone || '';
+  return el('td', {
+    text: phone.trim() ? formatPhone(phone) : '—',
+    attrs: { 'data-label': 'Phone' },
+  });
+}
+
+function buildStackedAddressCell(order: NormalizedReportOrder): HTMLTableCellElement {
+  return el('td', {
+    children: [orderHasAddress(order) ? buildAddressCellContent(order.customerAddress) : '—'],
+    attrs: { 'data-label': 'Address' },
+  });
+}
+
+function buildStackedOrderRow(order: NormalizedReportOrder, spec: StackedOrdersSpec): HTMLTableRowElement {
+  const cells: HTMLTableCellElement[] = [
+    el('td', { text: order.customerName, attrs: { 'data-label': 'Name' } }),
+    el('td', { text: formatReportDate(order.orderDate), attrs: { 'data-label': 'Order Date' } }),
+  ];
+  if (spec.showPhone) cells.push(buildStackedPhoneCell(order));
+  if (spec.showAddress) cells.push(buildStackedAddressCell(order));
+  for (const product of spec.allProducts) cells.push(buildProductCell(order, product, true));
+  cells.push(
+    el('td', {
+      className: 'kw-text-right kw-font-bold',
+      text: formatCents(order.totalAmountCents),
+      attrs: { 'data-label': 'Total' },
+    }),
+  );
+  return el('tr', { children: cells });
+}
+
+function buildStackedOrdersTable(orders: NormalizedReportOrder[]): HTMLDivElement {
+  const spec = buildStackedOrdersSpec(orders);
+  const rows = spec.sortedOrders.map((order) => buildStackedOrderRow(order, spec));
+  return el('div', {
+    className: 'kw-table-wrap',
+    attrs: { tabindex: '0', role: 'region', 'aria-label': 'Campaign orders table' },
+    children: [
+      el('table', {
+        className: 'kw-table kw-table--compact kw-table--stack-mobile',
+        children: [buildStackedOrdersHead(spec), el('tbody', { children: rows })],
+      }),
+    ],
+  });
+}
+
 function buildOrdersTable(orders: NormalizedReportOrder[], stackMobile: boolean): HTMLDivElement {
+  if (stackMobile) return buildStackedOrdersTable(orders);
   const allProducts = getAllProducts(orders);
   const rows = orders.map((order) => buildOrderRow(order, allProducts, stackMobile));
   return el('div', {
@@ -357,7 +484,7 @@ function buildOrdersTable(orders: NormalizedReportOrder[], stackMobile: boolean)
     attrs: { tabindex: '0', role: 'region', 'aria-label': 'Campaign orders table' },
     children: [
       el('table', {
-        className: stackMobile ? 'kw-table kw-table--compact kw-table--stack-mobile' : 'kw-table kw-table--compact',
+        className: 'kw-table kw-table--compact',
         children: [buildTableHead(allProducts), el('tbody', { children: rows })],
       }),
     ],
@@ -988,7 +1115,7 @@ export class KwReportViewer extends HTMLElement {
     return buildOrdersTable(this.orders, Boolean(this.unitCampaignId));
   }
 
-  private buildTableSection(): HTMLDivElement {
+  private buildTableToggleButton(): HTMLButtonElement {
     const toggleBtn = el('button', {
       className: 'kw-btn kw-btn--text kw-btn--sm kw-reports-toggle',
       attrs: { type: 'button' },
@@ -1001,7 +1128,11 @@ export class KwReportViewer extends HTMLElement {
       this.tableExpanded = !this.tableExpanded;
       this.render();
     });
-    const children: Node[] = [toggleBtn];
+    return toggleBtn;
+  }
+
+  private buildTableSection(): HTMLDivElement {
+    const children: Node[] = [this.buildTableToggleButton()];
     if (this.tableExpanded) {
       const header = el('div', {
         className: 'kw-row kw-row--between kw-reports-table-header',
@@ -1054,9 +1185,6 @@ export class KwReportViewer extends HTMLElement {
     return el('section', {
       className: 'kw-scout-report-section kw-stack',
       children: [
-        el('h5', { className: 'kw-h5', text: 'Show & Sell, Custody & Shifts' }),
-        buildSummaryChips(report.summary),
-        this.buildScoutToolbar(report),
         tableSection(report.approvedCreditsTable, '', true),
         tableSection(report.pendingHoursTable, '', true),
         tableSection(report.custodyTable, '', true),
@@ -1237,8 +1365,7 @@ export class KwReportViewer extends HTMLElement {
         buildSummaryChips(model.summary),
         buildExportToolbar([sellerCsvBtn, sellerXlsxBtn]),
         tableSection(model.summaryTable, '', true),
-        buildExportToolbar([orderCsvBtn]),
-        tableSection(model.orderDetailsTable, '', true),
+        tableSection(model.orderDetailsTable, '', true, orderCsvBtn),
       ],
     });
   }
@@ -1416,13 +1543,67 @@ export class KwReportViewer extends HTMLElement {
     this.appendChild(wrapper);
   }
 
+  private buildJoinedExportsCard(): HTMLElement {
+    const children: Node[] = [el('h6', { className: 'kw-h6', text: 'Reports & Exports' })];
+    if (this.scoutDataset) {
+      const report = buildScoutReportTables({ ...this.scoutDataset, orders: this.orders });
+      children.push(
+        el('p', { className: 'kw-subtitle2 kw-reports-exports-subtitle', text: 'Show & Sell, Custody & Shifts' }),
+        buildSummaryChips(report.summary),
+        this.buildScoutToolbar(report),
+      );
+    }
+    children.push(
+      el('p', {
+        className: 'kw-body2 kw-text-muted kw-reports-format-note',
+        text: 'Combined CSV and XLSX include sales, credits, hours, custody, and shifts; Download Shifts (.ics) saves your shifts to a calendar app.',
+      }),
+    );
+    return el('section', { className: 'kw-paper kw-paper--padded kw-stack kw-reports-exports-card', children });
+  }
+
+  private buildJoinedOrdersCard(): HTMLElement {
+    const downloadButtons = this.buildDownloadButtons();
+    const actionChildren: Node[] = [this.buildTableToggleButton()];
+    if (downloadButtons) actionChildren.push(downloadButtons);
+    const header = el('div', {
+      className: 'kw-row kw-row--between kw-reports-table-header',
+      children: [
+        el('h6', { className: 'kw-h6', text: 'All Orders' }),
+        el('div', { className: 'kw-reports-table-header-actions', children: actionChildren }),
+      ],
+    });
+    const cardChildren: Node[] = [header];
+    if (this.tableExpanded) {
+      cardChildren.push(
+        el('div', { className: 'kw-reports-table-scroll', children: [this.buildTableContent()] }),
+      );
+    }
+    return el('section', {
+      className: 'kw-paper kw-reports-table-paper kw-reports-joined-orders-card',
+      children: cardChildren,
+    });
+  }
+
+  private renderJoinedCampaignMode(): void {
+    this.appendChild(
+      el('div', {
+        className: 'kw-reports-root kw-reports-joined-root kw-stack',
+        children: [this.buildJoinedExportsCard(), this.buildJoinedOrdersCard(), this.buildScoutSection()],
+      }),
+    );
+  }
+
   private renderCampaignMode(): void {
+    if (this.unitCampaignId) {
+      this.renderJoinedCampaignMode();
+      return;
+    }
     const children: Node[] = [buildAboutSection()];
-    if (!this.unitCampaignId && window.innerWidth < DESKTOP_BREAKPOINT) {
+    if (window.innerWidth < DESKTOP_BREAKPOINT) {
       children.push(buildMobileWarning());
     }
     children.push(this.buildTableSection());
-    if (this.unitCampaignId) children.push(this.buildScoutSection());
     this.appendChild(el('div', { className: 'kw-reports-root', children }));
   }
 
