@@ -18,6 +18,7 @@ from src.handlers import show_sell_common as common
 from src.utils import ui_helpers
 from src.utils.errors import AppError, ErrorCode
 from src.utils.http_router import HttpRequest
+from src.utils.jinja import url_id
 from tests.unit.table_schemas import TABLE_NAMES
 
 ADMIN_SUB = "ui-ss-admin"
@@ -44,15 +45,15 @@ TEMPLATES_DIR = REPO_ROOT / "src" / "templates" / "show_and_sell"
 
 _EXPECTED_UI_ROUTES = [
     ("GET", "/api/ui/show-and-sells/hub"),
+    ("GET", "/api/ui/show-and-sells/hub/{showAndSellId}"),
+    ("POST", "/api/ui/show-and-sells/hub/{showAndSellId}/slots/{slotId}/signup"),
+    ("POST", "/api/ui/show-and-sells/hub/{showAndSellId}/slots/{slotId}/cancel"),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}"),
     ("POST", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}"),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}/we-owe"),
     ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/reserve"),
     ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/release"),
     ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/fulfill"),
-    ("GET", "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities"),
-    ("POST", "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/signup"),
-    ("POST", "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/cancel"),
     ("GET", "/api/ui/show-and-sells/{showAndSellId}/shell"),
     ("GET", "/api/ui/show-and-sells/{showAndSellId}/slots"),
     ("POST", "/api/ui/show-and-sells/{showAndSellId}/settings"),
@@ -463,176 +464,671 @@ def test_templates_have_no_unsafe_directives_or_inline_styles() -> None:
     assert "rest_show_and_sell" not in ui_source
 
 
-def test_p5_r2_ui_sec1_participant_only_and_origin_binding() -> None:
-    _seed_base(joined_camp2=False)
-    _table("units").put_item(
+SCOUT_3 = "PROFILE#scout-3"
+SCOUT_4 = "PROFILE#scout-4"
+HUB_NOW = datetime(2026, 3, 1, 14, 0, tzinfo=UTC)
+
+
+def _hub_set_clock(monkeypatch: pytest.MonkeyPatch, iso: str = "2026-03-01T14:00:00Z") -> None:
+    dt = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(UTC)
+    monkeypatch.setattr(common, "now_utc", lambda: dt)
+
+
+def _seed_hub_profiles(*, uc_active: bool = True) -> None:
+    _seed_base(is_active=uc_active)
+    units = _table("units")
+    profiles = _table("profiles")
+    shares = _table("shares")
+    profiles.put_item(
+        Item={"ownerAccountId": f"ACCOUNT#{PARENT_SUB}", "profileId": SCOUT_3, "sellerName": "Blake Scout"}
+    )
+    profiles.put_item(Item={"ownerAccountId": f"ACCOUNT#{ADMIN_SUB}", "profileId": SCOUT_4, "sellerName": "Zed Scout"})
+    # WRITE share on SCOUT_2 (Sam) and READ share on SCOUT_4 (Zed) for PARENT_SUB.
+    shares.put_item(
         Item={
-            "pk": UNIT_PK,
-            "sk": f"GRANT#ACCOUNT#{PARENT_SUB}",
-            "unitId": UNIT_PK,
-            "accountId": f"ACCOUNT#{PARENT_SUB}",
-            "role": "UNIT_ADMIN",
+            "profileId": SCOUT_2,
+            "targetAccountId": f"ACCOUNT#{PARENT_SUB}",
+            "ownerAccountId": f"ACCOUNT#{ADMIN_SUB}",
+            "permissions": ["WRITE"],
         }
     )
-    unit2 = "UNIT#u-other"
-    uc2 = "UC#uc-other"
-    _table("units").put_item(
-        Item={"pk": unit2, "sk": "METADATA", "unitId": unit2, "displayName": "Other", "timezone": "UTC"}
-    )
-    _table("units").put_item(
+    shares.put_item(
         Item={
-            "pk": unit2,
-            "sk": f"GRANT#ACCOUNT#{PARENT_SUB}",
-            "unitId": unit2,
-            "accountId": f"ACCOUNT#{PARENT_SUB}",
-            "role": "UNIT_ADMIN",
+            "profileId": SCOUT_4,
+            "targetAccountId": f"ACCOUNT#{PARENT_SUB}",
+            "ownerAccountId": f"ACCOUNT#{ADMIN_SUB}",
+            "permissions": ["READ"],
         }
     )
-    _table("units").put_item(
+    for pid, cid, name in (
+        (SCOUT_3, CAMP_2, "Blake Scout"),
+        (SCOUT_4, CAMP_2, "Zed Scout"),
+    ):
+        units.put_item(
+            Item={
+                "pk": UC_PK,
+                "sk": f"MEMBER#{pid}",
+                "unitCampaignId": UC_PK,
+                "unitId": UNIT_PK,
+                "profileId": pid,
+                "campaignId": cid,
+                "sellerName": name,
+                "status": "ACTIVE",
+            }
+        )
+
+
+def _hub_admin_signup(eid: str, slot_id: str, pid: str) -> dict[str, Any]:
+    st, body = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{quote(eid, safe='')}/slots/{quote(slot_id, safe='')}/signups",
+        body={"profileId": pid},
+    )
+    assert st == 201, body
+    return body
+
+
+def _hub_urls(eid: str, slot_id: str | None = None, action: str | None = None) -> str:
+    base = f"/api/ui/show-and-sells/hub/{url_id(eid)}"
+    if slot_id is not None:
+        base += f"/slots/{url_id(slot_id)}"
+    if action is not None:
+        base += f"/{action}"
+    return base
+
+
+def test_hub_retired_routes_and_templates_gone() -> None:
+    for fn_name in (
+        "_ui_opportunities",
+        "_ui_opp_signup",
+        "_ui_opp_cancel",
+        "_ui_hub_stub",
+        "_render_opportunities",
+        "_require_opp_campaign_origin",
+        "_decorate_opp_event",
+        "_decorate_opp_slot",
+    ):
+        assert not hasattr(ui_show_and_sell, fn_name)
+    assert not (TEMPLATES_DIR / "hub_stub.html").exists()
+    assert not (TEMPLATES_DIR / "opportunities.html").exists()
+    assert (TEMPLATES_DIR / "hub.html").exists()
+    assert (TEMPLATES_DIR / "hub_detail.html").exists()
+    assert len(list(TEMPLATES_DIR.glob("*.html"))) == 12
+    # Retired opportunity API routes no longer resolve to UI handlers (405/404, never 200).
+    assert (
+        _ui("GET", "/api/ui/show-and-sells/campaigns/CAMPAIGN%23x/opportunities", sub=PARENT_SUB)["statusCode"] != 200
+    )
+
+
+def _put_hub_event(
+    eid: str,
+    *,
+    uc_pk: str = UC_PK,
+    unit_id: str = UNIT_PK,
+    location: str = "Main Market",
+    start_at: str = "2026-03-01T16:00:00Z",
+    end_at: str = "2026-03-01T18:00:00Z",
+    status: str = "SCHEDULED",
+    slots: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    item = {
+        "pk": uc_pk,
+        "sk": eid,
+        "showAndSellId": eid,
+        "unitId": unit_id,
+        "unitCampaignId": uc_pk,
+        "locationName": location,
+        "startAt": start_at,
+        "endAt": end_at,
+        "status": status,
+        "splitMethod": "EQUAL",
+        "weOweEnabled": False,
+        "productIds": [],
+        "slots": slots if slots is not None else [],
+        "version": 1,
+        "createdAt": start_at,
+        "updatedAt": start_at,
+    }
+    _table("unit_campaign_ledger").put_item(Item=item)
+    return item
+
+
+def _hub_slot(
+    sid: str,
+    start: str,
+    end: str,
+    *,
+    cap: int = 2,
+    count: int = 0,
+    label: str | None = None,
+) -> dict[str, Any]:
+    s: dict[str, Any] = {"slotId": sid, "startAt": start, "endAt": end, "capacity": cap, "activeCount": count}
+    if label is not None:
+        s["label"] = label
+    return s
+
+
+def _put_hub_signup(uc_pk: str, eid: str, sid: str, pid: str, *, status: str = "ACTIVE") -> None:
+    _table("unit_campaign_ledger").put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": f"SIGNUP#{eid}#{sid}#{pid}",
+            "showAndSellId": eid,
+            "slotId": sid,
+            "scoutProfileId": pid,
+            "status": status,
+            "actualMinutes": 0,
+            "version": 1,
+        }
+    )
+
+
+def test_hub_aggregation_past_switch_cards_and_sorting(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_hub_profiles()
+    _hub_set_clock(monkeypatch, "2026-03-01T14:00:00Z")  # now = 07:00 MST
+
+    # Second Unit & UC where SCOUT_1 is an ACTIVE member: cross-Unit / cross-UC aggregation.
+    u2, uc2 = "UNIT#u-hub-2", "UC#uc-hub-2"
+    units = _table("units")
+    units.put_item(Item={"pk": u2, "sk": "METADATA", "unitId": u2, "displayName": "Troop 9", "timezone": "UTC"})
+    units.put_item(
         Item={
             "pk": uc2,
             "sk": "METADATA",
-            "unitId": unit2,
+            "unitId": u2,
             "unitCampaignId": uc2,
-            "catalogId": CAT_ID,
-            "campaignName": "Other",
-            "campaignYear": 2026,
+            "campaignName": "Spring",
             "isActive": True,
         }
     )
-    s_f, e_f = _future_window(hours=24, duration=4)
-    st, ev_other_data = _api(
-        "POST",
-        f"/api/v1/show-and-sells/unit-campaigns/{quote(uc2, safe='')}",
-        sub=PARENT_SUB,
-        body={
-            "locationName": "Other Booth",
-            "startAt": s_f,
-            "endAt": e_f,
-            "productIds": [PROD_1],
-            "slots": [{"label": "Shift", "startAt": s_f, "endAt": e_f, "capacity": 2}],
-        },
+    units.put_item(
+        Item={
+            "pk": uc2,
+            "sk": f"MEMBER#{SCOUT_1}",
+            "profileId": SCOUT_1,
+            "unitCampaignId": uc2,
+            "status": "ACTIVE",
+            "campaignId": CAMP_1,
+        }
     )
-    assert st == 201
-    ev_other = ev_other_data["event"]
-
-    ev_fut = _create_event(location="Future Booth")
-    enc_ev_fut = quote(ev_fut["showAndSellId"], safe="")
-    enc_slot_fut = quote(ev_fut["slots"][0]["slotId"], safe="")
-    assert (
-        _ui(
-            "POST",
-            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_2}/opportunities/{enc_ev_fut}/slots/{enc_slot_fut}/signup",
-            sub=ADMIN_SUB,
-        )["statusCode"]
-        == 404
-    )
-    assert (
-        _ui(
-            "POST",
-            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_2}/opportunities/{enc_ev_fut}/slots/{enc_slot_fut}/cancel",
-            sub=ADMIN_SUB,
-        )["statusCode"]
-        == 404
-    )
-    assert (
-        _ui(
-            "POST",
-            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{quote(ev_other['showAndSellId'], safe='')}/slots/{quote(ev_other['slots'][0]['slotId'], safe='')}/signup",
-            sub=PARENT_SUB,
-        )["statusCode"]
-        == 404
+    # A UC membership whose UC METADATA is missing -> skipped in hub aggregation (covers info is None branch).
+    units.put_item(
+        Item={
+            "pk": "UC#missing-meta",
+            "sk": f"MEMBER#{SCOUT_1}",
+            "profileId": SCOUT_1,
+            "unitCampaignId": "UC#missing-meta",
+            "status": "ACTIVE",
+        }
     )
 
-    p_start, p_end = _past_window(hours_ago=1, duration=4)
-    ev_act = _create_event(location="Active Booth", start_at=p_start, end_at=p_end)
-    enc_act = quote(ev_act["showAndSellId"], safe="")
-    enc_act_slot = quote(ev_act["slots"][0]["slotId"], safe="")
-    blocked = _ui(
-        "POST",
-        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_act}/slots/{enc_act_slot}/signup",
-        sub=PARENT_SUB,
+    # ev-alpha: earliest startAt -> sorts first; 2 open slots out of 3 -> "2 slots open"; 3 scout chips sorted by name.
+    alpha_slots = [
+        _hub_slot("SLOT#al-1", "2026-03-01T16:00:00Z", "2026-03-01T17:00:00Z", cap=2, count=2),  # full
+        _hub_slot("SLOT#al-2", "2026-03-01T17:00:00Z", "2026-03-01T18:00:00Z", cap=2, count=0),
+        _hub_slot("SLOT#al-3", "2026-03-01T18:00:00Z", "2026-03-01T19:00:00Z", cap=2, count=1),
+    ]
+    _put_hub_event("EVENT#ev-alpha", location="Alpha Market", slots=alpha_slots)
+    _put_hub_signup(UC_PK, "EVENT#ev-alpha", "SLOT#al-1", SCOUT_1)
+    _put_hub_signup(
+        UC_PK, "EVENT#ev-alpha", "SLOT#al-2", SCOUT_1
+    )  # Alex 2 shifts (even though slot activeCount snapshot 2)
+    _put_hub_signup(UC_PK, "EVENT#ev-alpha", "SLOT#al-3", SCOUT_3)  # Blake 1 shift
+    _put_hub_signup(UC_PK, "EVENT#ev-alpha", "SLOT#al-1", SCOUT_3, status="CANCELLED")  # cancelled ignored
+    _put_hub_signup(UC_PK, "EVENT#ev-alpha", "SLOT#al-3", SCOUT_4)  # READ share Zed included
+    _put_hub_signup(UC_PK, "EVENT#ev-alpha", "SLOT#al-1", "PROFILE#not-accessible")  # stranger excluded
+
+    # ev-beta: 1 open slot of 2 -> "1 slot open".
+    _put_hub_event(
+        "EVENT#ev-beta",
+        location="Beta Market",
+        start_at="2026-03-01T16:00:00Z",
+        end_at="2026-03-01T19:00:00Z",
+        slots=[
+            _hub_slot("SLOT#b-1", "2026-03-01T16:00:00Z", "2026-03-01T17:00:00Z", cap=1, count=1),
+            _hub_slot("SLOT#b-2", "2026-03-01T17:00:00Z", "2026-03-01T18:00:00Z", cap=1, count=0),
+        ],
     )
-    assert blocked["statusCode"] == 409
 
-    assert (
-        _api("POST", f"/api/v1/show-and-sells/{enc_act}/slots/{enc_act_slot}/signups", body={"profileId": SCOUT_1})[0]
-        == 201
+    # ev-noslots: 0 slots -> "No slots yet".
+    _put_hub_event("EVENT#ev-noslots", location="Gamma Booth", slots=[])
+
+    # ev-full: all slots full -> "Full"; stored ACTIVE -> friendly Active.
+    _put_hub_event(
+        "EVENT#ev-full",
+        location="Full Booth",
+        status="ACTIVE",
+        start_at="2026-03-01T11:00:00Z",
+        end_at="2026-03-01T20:00:00Z",  # eff ACTIVE at now 14:00Z
+        slots=[_hub_slot("SLOT#f-1", "2026-03-01T15:00:00Z", "2026-03-01T16:00:00Z", cap=1, count=1)],
     )
-    blocked_cancel = _ui(
-        "POST",
-        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_act}/slots/{enc_act_slot}/cancel",
-        sub=PARENT_SUB,
+
+    # Past / terminal statuses: ENDED (clock-driven), FINALIZED, REOPENED only in past view; CANCELLED never shown.
+    _put_hub_event(
+        "EVENT#ev-ended", location="Ended Booth", start_at="2026-03-01T08:00:00Z", end_at="2026-03-01T10:00:00Z"
     )
-    assert blocked_cancel["statusCode"] == 409
-
-
-def test_opportunities_owner_read_unjoined_and_no_pii_leak() -> None:
-    _seed_base(joined_camp2=False)
-    ev = _create_event(location="Community Plaza")
-    eid = ev["showAndSellId"]
-    enc_ev = quote(eid, safe="")
-    slot_id = ev["slots"][0]["slotId"]
-    enc_slot = quote(slot_id, safe="")
-
-    read_resp = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities", sub=READ_SUB)
-    assert read_resp["statusCode"] == 403
-
-    unjoined = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_2}/opportunities", sub=ADMIN_SUB)
-    assert unjoined["statusCode"] == 200
-    assert "Not joined to a Unit Campaign" in unjoined["body"]
-
-    view = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities", sub=PARENT_SUB)
-    assert view["statusCode"] == 200
-    assert "Community Plaza" in view["body"]
-    join_btn = BeautifulSoup(view["body"], "html.parser").select_one('button[hx-post$="/signup"]')
-    assert join_btn is not None
-    assert join_btn.get("hx-target-422") == "#kw-opp-error"
-    assert join_btn.get("hx-target-error") == "#kw-opp-error"
-    assert "Sam Scout" not in view["body"]
-    assert "buyerName" not in view["body"]
-    assert "cashExpected" not in view["body"]
-
-    joined = _ui(
-        "POST",
-        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_ev}/slots/{enc_slot}/signup",
-        sub=PARENT_SUB,
-        form={"idempotencyKey": "idem-opp-1"},
+    _put_hub_event(
+        "EVENT#ev-fin",
+        location="Final Booth",
+        status="FINALIZED",
+        start_at="2026-02-28T16:00:00Z",
+        end_at="2026-02-28T18:00:00Z",
     )
-    assert joined["statusCode"] == 200
-    assert "Signed up for shift" in joined["body"]
-    assert "<kw-ics-button" in joined["body"]
-    assert "Leave" in joined["body"]
-    leave_btn = BeautifulSoup(joined["body"], "html.parser").select_one('button[hx-post$="/cancel"]')
-    assert leave_btn is not None
-    assert leave_btn.get("hx-target-422") == "#kw-opp-error"
-    assert leave_btn.get("hx-target-error") == "#kw-opp-error"
-
-    left = _ui(
-        "POST",
-        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_ev}/slots/{enc_slot}/cancel",
-        sub=PARENT_SUB,
+    _put_hub_event(
+        "EVENT#ev-reop",
+        location="Reopen Booth",
+        status="REOPENED",
+        start_at="2026-02-28T19:00:00Z",
+        end_at="2026-02-28T20:00:00Z",
     )
-    assert left["statusCode"] == 200
-    assert "Shift signup cancelled" in left["body"]
+    _put_hub_event("EVENT#ev-canc", location="Cancelled Booth", status="CANCELLED")
 
+    # Cross-Unit event in uc2 (location Delta, start 20:00Z -> sorts last).
+    _put_hub_event(
+        "EVENT#ev-uc2",
+        uc_pk=uc2,
+        unit_id=u2,
+        location="Delta Booth",
+        start_at="2026-03-01T20:00:00Z",
+        end_at="2026-03-01T21:00:00Z",
+    )
 
-def test_show_sells_hub_stub_route() -> None:
-    spec = next(r for r in rest_show_and_sell.router.list_routes() if r.pattern == "/api/ui/show-and-sells/hub")
-    assert spec.method == "GET" and spec.cache_control == "no-store"
-    ui_patterns = [r.pattern for r in rest_show_and_sell.router.list_routes() if r.pattern.startswith("/api/ui/")]
-    assert ui_patterns[0] == "/api/ui/show-and-sells/hub"
-    for query, expected_flag in (
-        (None, "false"),
-        ({"past": "1"}, "true"),
-        ({"past": "0"}, "false"),
-        ({"past": "yes"}, "false"),
-    ):
-        resp = _ui("GET", "/api/ui/show-and-sells/hub", query=query)
-        assert resp["statusCode"] == 200
-        root = BeautifulSoup(resp["body"], "html.parser").select_one("#kw-show-sells-hub-stub")
-        assert root is not None and root.get("data-include-past") == expected_flag
+    resp = _ui("GET", "/api/ui/show-and-sells/hub", sub=PARENT_SUB)
+    assert resp["statusCode"] == 200
+    soup = BeautifulSoup(resp["body"], "html.parser")
+    root = soup.select_one("#kw-show-sells-hub")
+    assert root is not None and root.get("data-testid") == "ss-hub-page" and root.get("data-include-past") == "false"
+    assert "Show & Sells" in root.get_text(" ", strip=True)
+    switch = soup.select_one("#kw-hub-include-past")
+    assert switch is not None and switch.get("role") == "switch"
+    assert switch.get("data-testid") == "hub-include-past-switch"
+    assert switch.get("data-nav-checked") == "/show-sells/past" and switch.get("data-nav-unchecked") == "/show-sells"
+    assert switch.get("checked") is None
+    label = soup.select_one('label[for="kw-hub-include-past"]')
+    assert label is not None and "Include past Show & Sells" in label.get_text(" ", strip=True)
+    assert "kw-hub-grid" in resp["body"] and "kw-hub-header" in resp["body"]
+
+    cards = soup.select(".kw-ss-card")
+    testids = [c.get("data-testid") for c in cards]
+    # Chronological order by (startAt, locationName, showAndSellId): full (11:00) -> alpha (16:00 Alpha) -> beta (16:00 Beta) -> noslots -> uc2 (20:00).
+    assert testids == [
+        "hub-event-ev-full",
+        "hub-event-ev-alpha",
+        "hub-event-ev-beta",
+        "hub-event-ev-noslots",
+        "hub-event-ev-uc2",
+    ]
+    by_tid = {c["data-testid"]: c for c in cards}
+    avail = {
+        tid: c.select_one("[data-testid='hub-event-availability']").get_text(strip=True) for tid, c in by_tid.items()
+    }
+    assert avail == {
+        "hub-event-ev-full": "Full",
+        "hub-event-ev-alpha": "2 slots open",
+        "hub-event-ev-beta": "1 slot open",
+        "hub-event-ev-noslots": "No slots yet",
+        "hub-event-ev-uc2": "No slots yet",
+    }
+    alpha_card = by_tid["hub-event-ev-alpha"]
+    chips = alpha_card.select("[data-testid='hub-event-scout-chip']")
+    assert [c.get_text(" ", strip=True) for c in chips] == [
+        "Alex Scout · 2 shifts",
+        "Blake Scout · 1 shift",
+        "Zed Scout · 1 shift",
+    ]
+    assert alpha_card.select_one(".kw-status-chip").get_text(strip=True) == "Scheduled"
+    full_card = by_tid["hub-event-ev-full"]
+    assert full_card.select_one(".kw-status-chip").get_text(strip=True) == "Active"
+    assert full_card.select_one(".kw-status-chip").get("class") == ["kw-status-chip", "kw-status-chip--active"]
+    uc2_card = by_tid["hub-event-ev-uc2"]
+    assert "Troop 9" in uc2_card.get_text(" ", strip=True) and "Spring" in uc2_card.get_text(" ", strip=True)
+    # Clean URL on View Shifts link/button: bare id, no EVENT# prefix, no query string.
+    open_link = alpha_card.select_one('a[href^="/show-sells/"]')
+    assert open_link is not None and open_link["href"] == "/show-sells/ev-alpha"
+    assert open_link["data-nav"] == "/show-sells/ev-alpha"
+    assert "EVENT#" not in str(cards) and "?tab=" not in resp["body"]
+
+    # Past view includes ENDED/FINALIZED/REOPENED but still excludes CANCELLED; switch checked.
+    past_resp = _ui("GET", "/api/ui/show-and-sells/hub", sub=PARENT_SUB, query={"past": "1"})
+    assert past_resp["statusCode"] == 200
+    past_soup = BeautifulSoup(past_resp["body"], "html.parser")
+    assert past_soup.select_one("#kw-show-sells-hub").get("data-include-past") == "true"
+    assert past_soup.select_one("#kw-hub-include-past").get("checked") is not None
+    past_tids = {c["data-testid"] for c in past_soup.select(".kw-ss-card")}
+    assert {
+        "hub-event-ev-ended",
+        "hub-event-ev-fin",
+        "hub-event-ev-reop",
+    }.issubset(past_tids)
+    assert "hub-event-ev-canc" not in past_tids
+    fin_card = past_soup.select_one("[data-testid='hub-event-ev-fin']")
+    assert fin_card.select_one(".kw-status-chip").get_text(strip=True) == "Finalized"
+    reop_card = past_soup.select_one("[data-testid='hub-event-ev-reop']")
+    assert reop_card.select_one(".kw-status-chip").get_text(strip=True) == "Reopened"
+    end_card = past_soup.select_one("[data-testid='hub-event-ev-ended']")
+    assert end_card.select_one(".kw-status-chip").get_text(strip=True) == "Ended"
+
+    for q in ({"past": "0"}, {"past": "yes"}):
+        q_resp = _ui("GET", "/api/ui/show-and-sells/hub", sub=PARENT_SUB, query=q)
+        assert 'data-include-past="false"' in q_resp["body"]
+
+    # Quiet muted empty state for caller with no accessible profiles (no callout banner or role=alert).
+    empty = _ui("GET", "/api/ui/show-and-sells/hub", sub=OUTSIDER_SUB)
+    assert empty["statusCode"] == 200
+    empty_soup = BeautifulSoup(empty["body"], "html.parser")
+    assert empty_soup.select_one("p.kw-report-empty-note") is not None
+    assert not empty_soup.select(".kw-callout--info") and not empty_soup.select("[role='alert']")
+    assert empty_soup.select(".kw-ss-card") == []
+
+    # Unauthenticated rejected.
     assert _ui("GET", "/api/ui/show-and-sells/hub", sub="")["statusCode"] in (401, 403)
+
+
+def _make_active_event_with_four_slots() -> dict[str, Any]:
+    # Event 13:00-20:00Z with clock 14:00Z -> eff ACTIVE; slots mix past, open, full.
+    return _create_event(
+        location="Secret Plaza Booth",
+        start_at="2026-03-01T13:00:00Z",
+        end_at="2026-03-01T20:00:00Z",
+        product_ids=[],
+        slots=[
+            {
+                "slotId": "SLOT#past-slot",
+                "label": "Early",
+                "startAt": "2026-03-01T13:00:00Z",
+                "endAt": "2026-03-01T13:45:00Z",
+                "capacity": 2,
+            },
+            {
+                "slotId": "SLOT#full-slot",
+                "label": "Morning Shift",
+                "startAt": "2026-03-01T16:00:00Z",
+                "endAt": "2026-03-01T17:30:00Z",
+                "capacity": 3,
+            },
+            {
+                "slotId": "SLOT#multi-slot",
+                "startAt": "2026-03-01T17:00:00Z",
+                "endAt": "2026-03-01T18:00:00Z",
+                "capacity": 2,
+            },
+            {
+                "slotId": "SLOT#one-slot",
+                "label": "  ",
+                "startAt": "2026-03-01T18:00:00Z",
+                "endAt": "2026-03-01T19:00:00Z",
+                "capacity": 3,
+            },
+            {
+                "slotId": "SLOT#orphan-src",
+                "startAt": "2026-03-01T19:15:00Z",
+                "endAt": "2026-03-01T19:45:00Z",
+                "capacity": 3,
+            },
+        ],
+    )
+
+
+def test_hub_detail_slots_ics_permissions_and_orphans(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_hub_profiles()
+    _hub_set_clock(monkeypatch)
+    ev = _make_active_event_with_four_slots()
+    eid = ev["showAndSellId"]
+    assert eid.startswith("EVENT#")
+
+    # full-slot: Alex (OWNER), Sam (WRITE share), Zed (READ share) all signed up -> slot Full (3/3).
+    for pid in (SCOUT_1, SCOUT_2, SCOUT_4):
+        _hub_admin_signup(eid, "SLOT#full-slot", pid)
+    _table("unit_campaign_ledger").update_item(
+        Key={"pk": UC_PK, "sk": f"SIGNUP#{eid}#SLOT#full-slot#{SCOUT_1}"},
+        UpdateExpression="SET actualMinutes = :m",
+        ExpressionAttributeValues={":m": 75},
+    )
+    # one-slot: Alex + Blake signed up on cap 3 -> only Sam (WRITE) left as eligible -> 1-click button; 1 of 3 open.
+    _hub_admin_signup(eid, "SLOT#one-slot", SCOUT_1)
+    _hub_admin_signup(eid, "SLOT#one-slot", SCOUT_3)
+    # past-slot: Sam signed up (activeCount 1) -> ICS shown, Cancel hidden (selfServiceOpen False).
+    _hub_admin_signup(eid, "SLOT#past-slot", SCOUT_2)
+    # Orphan source: Alex (OWNER) and Zed (READ) signed up on orphan-src, then slot removed from event.
+    _hub_admin_signup(eid, "SLOT#orphan-src", SCOUT_1)
+    _hub_admin_signup(eid, "SLOT#orphan-src", SCOUT_4)
+    ledger_table = _table("unit_campaign_ledger")
+    ev_row = dict(ledger_table.get_item(Key={"pk": UC_PK, "sk": eid})["Item"])
+    remaining = [dict(s) for s in ev_row["slots"] if s["slotId"] != "SLOT#orphan-src"]
+    ledger_table.put_item(Item={**ev_row, "slots": remaining})
+
+    resp = _ui("GET", _hub_urls(eid), sub=PARENT_SUB)
+    assert resp["statusCode"] == 200
+    soup = BeautifulSoup(resp["body"], "html.parser")
+    root = soup.select_one("#kw-hub-event-detail")
+    assert root is not None and root.get("data-testid") == "ss-hub-detail-page"
+    assert soup.select_one("kw-hub-header, .kw-hub-header") is not None
+    back = soup.select_one('a[data-nav="/show-sells"]')
+    assert back is not None and back["href"] == "/show-sells"
+    assert "Secret Plaza Booth" in soup.get_text(" ", strip=True)
+    assert "Pack 42 Denver" in soup.get_text(" ", strip=True) and "Fall Sale" in soup.get_text(" ", strip=True)
+    assert "100 Main St" in soup.get_text(" ", strip=True)
+    status_chip = soup.select_one(".kw-status-chip")
+    assert status_chip.get_text(strip=True) == "Active" and "kw-status-chip--active" in status_chip.get("class")
+    err_slot = soup.select_one("#kw-hub-error")
+    assert err_slot is not None and "kw-error-slot" in err_slot.get("class")
+
+    # Slot headings: past-slot "1 of 2 open", full-slot "Full", multi-slot "2 of 2 open", one-slot "1 of 2 open".
+    slot_ids = {s["slotId"]: url_id(s["slotId"]) for s in ev["slots"] if s["slotId"] != "SLOT#orphan-src"}
+    heads = {
+        sid: soup.select_one(f'[data-testid="hub-slot-{bare}"] h2').get_text(strip=True)
+        for sid, bare in slot_ids.items()
+    }
+    assert heads["SLOT#full-slot"].endswith("· Full")
+    assert heads["SLOT#multi-slot"].endswith("· 2 of 2 open")
+    assert heads["SLOT#one-slot"].endswith("· 1 of 3 open")
+    assert heads["SLOT#past-slot"].endswith("· 1 of 2 open")
+
+    # Legacy non-blank label rendered; blank/whitespace label omitted.
+    full_card = soup.select_one(f'[data-testid="hub-slot-{slot_ids["SLOT#full-slot"]}"]')
+    assert "Morning Shift" in full_card.get_text(" ", strip=True)
+    one_card = soup.select_one(f'[data-testid="hub-slot-{slot_ids["SLOT#one-slot"]}"]')
+    assert one_card.select_one(".kw-caption") is None
+    assert one_card.select_one("kw-ics-button").get("data-slot-label") == ""
+
+    # mySignups: Alex (75 min confirmed chip), Sam (0 min no chip), Zed (READ -> ICS yes, Cancel no); sorted by name.
+    scout_rows = full_card.select(".kw-hub-scout-row")
+    assert len(scout_rows) == 3
+    assert [r.select_one(".kw-body1").get_text(strip=True) for r in scout_rows] == [
+        "Alex Scout",
+        "Sam Scout",
+        "Zed Scout",
+    ]
+    for row, (pid, can_write, exp_min) in zip(
+        scout_rows, ((SCOUT_1, True, 75), (SCOUT_2, True, 0), (SCOUT_4, False, 0)), strict=True
+    ):
+        ics = row.select_one("kw-ics-button")
+        assert ics is not None
+        attrs = ics.attrs
+        assert attrs["data-label"] == "Download .ics"
+        assert attrs["data-show-and-sell-id"] == eid
+        assert attrs["data-slot-id"] == "SLOT#full-slot"
+        assert attrs["data-profile-id"] == pid
+        assert attrs["data-summary"].startswith("Secret Plaza Booth - ")
+        assert attrs["data-location"] == "Secret Plaza Booth"
+        assert attrs["data-address"] == "100 Main St"
+        assert attrs["data-start-at"] == "2026-03-01T16:00:00Z" and attrs["data-end-at"] == "2026-03-01T17:30:00Z"
+        assert attrs["data-timezone"] == "America/Denver"
+        assert attrs["data-unit-name"] == "Pack 42 Denver"
+        assert attrs["data-campaign-name"] == "Fall Sale"
+        assert attrs["data-slot-label"] == "Morning Shift"
+        assert attrs["data-slot-window"] and attrs["data-slot-window"] in attrs["data-summary"]
+        confirmed = row.select_one(".kw-status-chip--fulfilled")
+        if exp_min > 0:
+            assert confirmed is not None and confirmed.get_text(strip=True) == f"Confirmed: {exp_min} min"
+        else:
+            assert confirmed is None
+        cancel_btns = row.select('button[hx-post$="/cancel"]')
+        if can_write:
+            assert len(cancel_btns) == 1
+            cb = cancel_btns[0]
+            assert cb["hx-post"] == _hub_urls(eid, "SLOT#full-slot", "cancel")
+            assert json.loads(cb["hx-vals"]) == {"profileId": pid}
+            assert cb["hx-target"] == "#kw-hub-event-detail" and cb["hx-swap"] == "outerHTML"
+            for k in (
+                "hx-target-400",
+                "hx-target-403",
+                "hx-target-404",
+                "hx-target-409",
+                "hx-target-422",
+                "hx-target-error",
+            ):
+                assert cb[k] == "#kw-hub-error"
+            assert cb["hx-disabled-elt"] == "this"
+        else:
+            assert cancel_btns == []
+
+    # multi-slot: 3 eligible OWNER/WRITE unsigned Scouts (Alex, Blake, Sam; Zed READ excluded) -> select form.
+    multi_card = soup.select_one(f'[data-testid="hub-slot-{slot_ids["SLOT#multi-slot"]}"]')
+    form = multi_card.select_one(f'form[data-testid="hub-signup-form-{slot_ids["SLOT#multi-slot"]}"]')
+    assert form is not None
+    assert form["hx-post"] == _hub_urls(eid, "SLOT#multi-slot", "signup")
+    assert form["hx-target"] == "#kw-hub-event-detail" and form["hx-swap"] == "outerHTML"
+    assert form["hx-disabled-elt"] == "find button[type='submit']"
+    for k in ("hx-target-400", "hx-target-403", "hx-target-404", "hx-target-409", "hx-target-422", "hx-target-error"):
+        assert form[k] == "#kw-hub-error"
+    hidden = form.select_one('input[type="hidden"][name="idempotencyKey"]')
+    assert hidden is not None and hidden["value"]
+    uuid.UUID(hidden["value"])
+    select_el = form.select_one("select.kw-select")
+    assert select_el.get("name") == "profileId" and select_el.get("aria-label", "").startswith("Choose Scout for ")
+    opts = {o["value"]: o.get_text(strip=True) for o in select_el.select("option")}
+    assert opts == {SCOUT_1: "Alex Scout", SCOUT_3: "Blake Scout", SCOUT_2: "Sam Scout"}
+    assert form.select_one('button[type="submit"]').get_text(strip=True) == "Sign Up"
+
+    # one-slot: 1 eligible Scout -> single-click button with hx-vals JSON idempotencyKey; label blank -> data-slot-label "".
+    one_btns = one_card.select(f'button[data-testid="hub-signup-btn-{slot_ids["SLOT#one-slot"]}"]')
+    assert len(one_btns) == 1
+    ob = one_btns[0]
+    assert ob.get_text(strip=True) == "Sign Up Sam Scout"
+    assert ob["hx-post"] == _hub_urls(eid, "SLOT#one-slot", "signup")
+    vals = json.loads(ob["hx-vals"])
+    assert vals["profileId"] == SCOUT_2
+    uuid.UUID(vals["idempotencyKey"])
+    assert ob["hx-disabled-elt"] == "this"
+
+    # Past slot selfServiceOpen False -> signed-up Sam gets ICS but NO Cancel; NO signup control despite open spots.
+    past_card = soup.select_one(f'[data-testid="hub-slot-{slot_ids["SLOT#past-slot"]}"]')
+    assert past_card.select_one("kw-ics-button") is not None
+    assert past_card.select_one('button[hx-post$="/cancel"]') is None
+    assert past_card.select_one(f'[data-testid="hub-signup-btn-{slot_ids["SLOT#past-slot"]}"]') is None
+    assert past_card.select_one(f'[data-testid="hub-signup-form-{slot_ids["SLOT#past-slot"]}"]') is None
+    # Full slot also suppresses signup control even when open window (already asserted no eligible scouts anyway -> test slot full with remaining eligible? capacity 3 had 3 signups).
+
+    # Orphan Previous Shift rows: 2 rows (Alex with Cancel since OWNER + open eff ACTIVE; Zed READ without Cancel).
+    orphan_rows = soup.select('[data-testid^="hub-orphan-"]')
+    assert len(orphan_rows) == 2
+    alex_orphan = next(r for r in orphan_rows if "Alex Scout" in r.get_text())
+    zed_orphan = next(r for r in orphan_rows if "Zed Scout" in r.get_text())
+    assert "Previous Shift" in alex_orphan.get_text()
+    assert len(alex_orphan.select('button[hx-post$="/cancel"]')) == 1
+    assert alex_orphan.select_one('button[hx-post$="/cancel"]')["hx-post"] == _hub_urls(
+        eid, "SLOT#orphan-src", "cancel"
+    )
+    assert zed_orphan.select('button[hx-post$="/cancel"]') == []
+
+    # READ share caller (READ_SUB) on SCOUT_1's event detail: 200, sees accessible Scout signups only (Alex), ICS yes, no Cancel.
+    read_view = _ui("GET", _hub_urls(eid), sub=READ_SUB)
+    assert read_view["statusCode"] == 200
+    read_soup = BeautifulSoup(read_view["body"], "html.parser")
+    assert read_soup.select("kw-ics-button")  # READ share gets ICS
+    assert "Sam Scout" not in read_soup.get_text(" ", strip=True)
+    assert not read_soup.select('button[hx-post$="/cancel"]')  # no write access anywhere
+
+
+def test_hub_detail_empty_orphans_and_status_gates(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_hub_profiles()
+    _hub_set_clock(monkeypatch, "2026-03-01T23:00:00Z")
+    ev_sched = _create_event(
+        location="Inactive UC Booth",
+        start_at="2026-03-02T16:00:00Z",
+        end_at="2026-03-02T18:00:00Z",
+        product_ids=[],
+        slots=[
+            {"slotId": "SLOT#in-1", "startAt": "2026-03-02T16:00:00Z", "endAt": "2026-03-02T17:00:00Z", "capacity": 2}
+        ],
+    )
+    ev_full_rem = _create_event(
+        location="Full Rem Booth",
+        start_at="2026-03-02T16:00:00Z",
+        end_at="2026-03-02T18:00:00Z",
+        product_ids=[],
+        slots=[
+            {"slotId": "SLOT#fr-1", "startAt": "2026-03-02T16:00:00Z", "endAt": "2026-03-02T17:00:00Z", "capacity": 1}
+        ],
+    )
+    _hub_admin_signup(
+        ev_full_rem["showAndSellId"], "SLOT#fr-1", SCOUT_2
+    )  # Sam signed up -> cap 1 full, Alex still eligible
+    r_fr = _ui("GET", _hub_urls(ev_full_rem["showAndSellId"]), sub=PARENT_SUB)
+    assert r_fr["statusCode"] == 200
+    s_fr = BeautifulSoup(r_fr["body"], "html.parser")
+    assert s_fr.select_one('[data-testid="hub-slot-fr-1"] h2').get_text(strip=True).endswith("· Full")
+    assert (
+        s_fr.select_one('[data-testid^="hub-signup-btn-"]') is None
+        and s_fr.select_one('[data-testid^="hub-signup-form-"]') is None
+    )
+
+    # UC isActive False -> signup controls suppressed even on future SCHEDULED slots with eligible scouts.
+    _table("units").update_item(
+        Key={"pk": UC_PK, "sk": "METADATA"},
+        UpdateExpression="SET isActive = :f",
+        ExpressionAttributeValues={":f": False},
+    )
+    r_in = _ui("GET", _hub_urls(ev_sched["showAndSellId"]), sub=PARENT_SUB)
+    assert r_in["statusCode"] == 200
+    s_in = BeautifulSoup(r_in["body"], "html.parser")
+    assert s_in.select_one('[data-testid^="hub-signup-btn-"]') is None
+    assert s_in.select_one('[data-testid^="hub-signup-form-"]') is None
+
+    _table("units").update_item(
+        Key={"pk": UC_PK, "sk": "METADATA"},
+        UpdateExpression="SET isActive = :t",
+        ExpressionAttributeValues={":t": True},
+    )
+
+    # ENDED event with orphan active signup -> orphan row shown WITHOUT Cancel (eff ENDED) and 0-slot empty note.
+    ev_ended = _create_event(
+        location="Ended Detail Booth",
+        start_at="2026-03-01T01:00:00Z",
+        end_at="2026-03-01T03:00:00Z",
+        product_ids=[],
+        slots=[],
+    )
+    eid_ended = ev_ended["showAndSellId"]
+    _put_hub_signup(UC_PK, eid_ended, "SLOT#gone-slot", SCOUT_1)
+    r_end = _ui("GET", _hub_urls(eid_ended), sub=PARENT_SUB)
+    assert r_end["statusCode"] == 200
+    s_end = BeautifulSoup(r_end["body"], "html.parser")
+    assert s_end.select_one("p.kw-report-empty-note") is not None
+    assert not s_end.select(".kw-callout--info") and not s_end.select("[role='alert']")
+    orphan_rows = s_end.select('[data-testid^="hub-orphan-"]')
+    assert len(orphan_rows) == 1 and "Previous Shift" in orphan_rows[0].get_text()
+    assert orphan_rows[0].select('button[hx-post$="/cancel"]') == []
+
+    # Event without address -> data-address="" and data-slot-label="" (label omitted).
+    ev_no_addr = _create_event(
+        location="No Address Booth",
+        start_at="2026-03-02T16:00:00Z",
+        end_at="2026-03-02T18:00:00Z",
+        product_ids=[],
+        slots=[
+            {"slotId": "SLOT#na-1", "startAt": "2026-03-02T16:00:00Z", "endAt": "2026-03-02T17:00:00Z", "capacity": 1}
+        ],
+    )
+    _table("unit_campaign_ledger").update_item(
+        Key={"pk": UC_PK, "sk": ev_no_addr["showAndSellId"]},
+        UpdateExpression="REMOVE address",
+    )
+    _hub_admin_signup(ev_no_addr["showAndSellId"], "SLOT#na-1", SCOUT_1)
+    r_na = _ui("GET", _hub_urls(ev_no_addr["showAndSellId"]), sub=PARENT_SUB)
+    ics_na = BeautifulSoup(r_na["body"], "html.parser").select_one("kw-ics-button")
+    assert ics_na.get("data-address") == "" and ics_na.get("data-slot-label") == ""
 
 
 def test_unit_list_create_single_day_cards_edit_cancel_and_oob() -> None:
@@ -2556,3 +3052,343 @@ def test_patched_branches_for_ui_handlers(monkeypatch: pytest.MonkeyPatch) -> No
         sales=[{"status": "ACTIVE", "lineItems": [{"productId": "P1", "immediateQty": 2}]}],
     )
     assert rem == {"P1": 3}
+
+
+def _assert_uniform_hub_404(resp: dict[str, Any], leaked_terms: tuple[str, ...] = ()) -> None:
+    assert resp["statusCode"] == 404
+    body = resp["body"]
+    assert (
+        "Show &amp; Sell Not Found" in body or "Show & Sell Not Found" in BeautifulSoup(body, "html.parser").get_text()
+    )
+    assert 'data-nav="/show-sells"' in body and 'href="/show-sells"' in body
+    assert resp["headers"].get("X-KW-Swap-404") == "1" or resp["headers"].get("x-kw-swap-404") == "1"
+    for term in leaked_terms:
+        assert term not in body
+
+
+def test_hub_detail_uniform_404_and_metadata_leak_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_hub_profiles()
+    _hub_set_clock(monkeypatch)
+    ev = _create_event(location="Confidential Market")
+    eid = ev["showAndSellId"]
+    ev_missing = "EVENT#00000000-0000-0000-0000-000000000000"
+
+    _assert_uniform_hub_404(_ui("GET", "/api/ui/show-and-sells/hub/EVENT%23", sub=PARENT_SUB))
+    _assert_uniform_hub_404(_ui("GET", _hub_urls(ev_missing), sub=PARENT_SUB))
+
+    # Caller with zero accessible profiles -> 404 with no metadata leak.
+    _assert_uniform_hub_404(
+        _ui("GET", _hub_urls(eid), sub=OUTSIDER_SUB),
+        ("Confidential Market", "Pack 42 Denver", "Fall Sale", "100 Main St"),
+    )
+
+    # Accessible profile exists but its MEMBER row is REMOVED -> 404 when caller has no other active member profiles.
+    _table("units").update_item(
+        Key={"pk": UC_PK, "sk": f"MEMBER#{SCOUT_1}"},
+        UpdateExpression="SET #st = :r",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={":r": "REMOVED"},
+    )
+    _assert_uniform_hub_404(_ui("GET", _hub_urls(eid), sub=READ_SUB), ("Confidential Market",))
+    # PARENT_SUB still has other active member profiles in UC -> detail still allowed (200); remove all 4 -> uniform 404.
+    assert _ui("GET", _hub_urls(eid), sub=PARENT_SUB)["statusCode"] == 200
+    for pid in (SCOUT_2, SCOUT_3, SCOUT_4):
+        _table("units").update_item(
+            Key={"pk": UC_PK, "sk": f"MEMBER#{pid}"},
+            UpdateExpression="SET #st = :r",
+            ExpressionAttributeNames={"#st": "status"},
+            ExpressionAttributeValues={":r": "REMOVED"},
+        )
+    _assert_uniform_hub_404(_ui("GET", _hub_urls(eid), sub=PARENT_SUB), ("Confidential Market", "Pack 42 Denver"))
+    for pid in (SCOUT_1, SCOUT_2, SCOUT_3, SCOUT_4):
+        _table("units").update_item(
+            Key={"pk": UC_PK, "sk": f"MEMBER#{pid}"},
+            UpdateExpression="SET #st = :a",
+            ExpressionAttributeNames={"#st": "status"},
+            ExpressionAttributeValues={":a": "ACTIVE"},
+        )
+
+    # Cancelled event -> 404 even though Scout is an active member.
+    ev_canc = _create_event(location="Cancelled Secret Booth")
+    st_c, _ = _api(
+        "POST", f"/api/v1/show-and-sells/{quote(ev_canc['showAndSellId'], safe='')}/cancel", body={"expectedVersion": 1}
+    )
+    assert st_c == 200
+    _assert_uniform_hub_404(
+        _ui("GET", _hub_urls(ev_canc["showAndSellId"]), sub=PARENT_SUB), ("Cancelled Secret Booth",)
+    )
+
+    # Non-NOT_FOUND AppError from load_event_context propagates (covers non-404 raise branches).
+    def _raise_forbidden(raw_eid: str) -> Any:
+        raise AppError(ErrorCode.FORBIDDEN, "cross boundary denied")
+
+    monkeypatch.setattr(common, "load_event_context", _raise_forbidden)
+    resp_forb = _ui("GET", _hub_urls(eid), sub=PARENT_SUB)
+    assert resp_forb["statusCode"] == 403
+
+
+def test_hub_signup_and_cancel_flows_and_error_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_hub_profiles()
+    _hub_set_clock(monkeypatch, "2026-03-01T14:00:00Z")
+    ev = _create_event(
+        location="Hub Action Booth",
+        start_at="2026-03-01T13:00:00Z",
+        end_at="2026-03-01T20:00:00Z",
+        product_ids=[],
+        slots=[
+            {
+                "slotId": "SLOT#act-fut",
+                "startAt": "2026-03-01T16:00:00Z",
+                "endAt": "2026-03-01T17:00:00Z",
+                "capacity": 4,
+            },
+            {
+                "slotId": "SLOT#act-past",
+                "startAt": "2026-03-01T13:00:00Z",
+                "endAt": "2026-03-01T14:00:00Z",
+                "capacity": 4,
+            },
+        ],
+    )
+    eid = ev["showAndSellId"]
+    fut_bare = url_id("SLOT#act-fut")
+
+    # Auth-before-parse on both endpoints: unauthenticated + malformed body -> 401/403, never 400/404.
+    su_path = _hub_urls(eid, "SLOT#act-fut", "signup")
+    can_path = _hub_urls(eid, "SLOT#act-fut", "cancel")
+    assert _ui("POST", su_path, sub="", form={"profileId": "bad/id"})["statusCode"] in (401, 403)
+    assert _ui("POST", can_path, sub="", form={"profileId": "bad/id"})["statusCode"] in (401, 403)
+
+    # Form signup with idempotencyKey -> 200 + toast + detail swap container, activeCount 1.
+    r_su1 = _ui("POST", su_path, sub=PARENT_SUB, form={"profileId": SCOUT_1, "idempotencyKey": "hub-su-idem-1"})
+    assert r_su1["statusCode"] == 200 and "Signed up for shift" in r_su1["body"]
+    assert 'id="kw-hub-event-detail"' in r_su1["body"]
+    s_su1 = BeautifulSoup(r_su1["body"], "html.parser")
+    assert s_su1.select_one(f'[data-testid="hub-slot-{fut_bare}"]') is not None
+
+    # Replay same idempotencyKey -> 200 and no double activeCount increment.
+    r_su_replay = _ui("POST", su_path, sub=PARENT_SUB, form={"profileId": SCOUT_1, "idempotencyKey": "hub-su-idem-1"})
+    assert r_su_replay["statusCode"] == 200
+    ledger_t = _table("unit_campaign_ledger")
+    ev_after1 = ledger_t.get_item(Key={"pk": UC_PK, "sk": eid})["Item"]
+    fut_slot_row = next(s for s in ev_after1["slots"] if s["slotId"] == "SLOT#act-fut")
+    assert int(fut_slot_row["activeCount"]) == 1
+
+    # JSON body signup with bare profileId and no idempotencyKey -> 200.
+    r_su_json = _ui("POST", su_path, sub=PARENT_SUB, json_body={"profileId": SCOUT_3.removeprefix("PROFILE#")})
+    assert r_su_json["statusCode"] == 200
+
+    # Orphan cancel via hub POST: create orphan signup on a nonexistent slot id via ledger seed after real signup+cleanup? Use deleted-slot path:
+    # Remove act-fut? Can't while actives exist. Use separate orphan signup row with matching COMMIT# row directly.
+    orphan_sid = "SLOT#hub-orphan-del"
+    _put_hub_signup(UC_PK, eid, orphan_sid, SCOUT_1)
+    cpk = f"SCOUT_COMMIT#{SCOUT_1}"
+    orphan_csk = f"COMMIT#2026-03-01T17:00:00Z#{eid}#{orphan_sid}"
+    _table("unit_campaign_ledger").put_item(
+        Item={
+            "pk": cpk,
+            "sk": orphan_csk,
+            "showAndSellId": eid,
+            "slotId": orphan_sid,
+            "unitCampaignId": UC_PK,
+            "startAt": "2026-03-01T17:00:00Z",
+            "endAt": "2026-03-01T17:30:00Z",
+            "status": "ACTIVE",
+        }
+    )
+    r_oc = _ui(
+        "POST",
+        _hub_urls(eid, orphan_sid, "cancel"),
+        sub=PARENT_SUB,
+        form={"profileId": SCOUT_1},
+    )
+    assert r_oc["statusCode"] == 200 and "Shift signup cancelled" in r_oc["body"]
+    assert ledger_t.get_item(Key={"pk": cpk, "sk": orphan_csk}).get("Item") is None
+    su_orphan = ledger_t.get_item(Key={"pk": UC_PK, "sk": f"SIGNUP#{eid}#{orphan_sid}#{SCOUT_1}"})["Item"]
+    assert su_orphan["status"] == "CANCELLED"
+
+    # Cancel SCOUT_1 on future slot via form -> 200 + toast; activeCount decremented (Sam? Blake SCOUT_3 still active -> 1 left).
+    r_can = _ui("POST", can_path, sub=PARENT_SUB, form={"profileId": SCOUT_1})
+    assert r_can["statusCode"] == 200 and "Shift signup cancelled" in r_can["body"]
+    ev_after_c = ledger_t.get_item(Key={"pk": UC_PK, "sk": eid})["Item"]
+    fut_row2 = next(s for s in ev_after_c["slots"] if s["slotId"] == "SLOT#act-fut")
+    assert int(fut_row2["activeCount"]) == 1
+    su1_after = ledger_t.get_item(Key={"pk": UC_PK, "sk": f"SIGNUP#{eid}#SLOT#act-fut#{SCOUT_1}"})["Item"]
+    assert su1_after["status"] == "CANCELLED"
+
+    # Error matrix: READ share -> 403 on signup and cancel.
+    assert _ui("POST", su_path, sub=READ_SUB, form={"profileId": SCOUT_1})["statusCode"] == 403
+    # Give READ_SUB an active signup first via admin so cancel reaches READ check cleanly.
+    _hub_admin_signup(eid, "SLOT#act-fut", SCOUT_1)
+    assert _ui("POST", can_path, sub=READ_SUB, form={"profileId": SCOUT_1})["statusCode"] == 403
+    # Cancel via JSON body for SCOUT_3 -> 200; cancel again -> 404 Active signup not found (already CANCELLED).
+    assert _ui("POST", can_path, sub=PARENT_SUB, json_body={"profileId": SCOUT_3})["statusCode"] == 200
+    assert _ui("POST", can_path, sub=PARENT_SUB, form={"profileId": SCOUT_3})["statusCode"] == 404
+
+    # Non-member accessible profile -> 404 on both signup and cancel (non-member MEMBER row absent).
+    non_mem_pid = "PROFILE#non-mem-hub"
+    _table("profiles").put_item(
+        Item={"ownerAccountId": f"ACCOUNT#{PARENT_SUB}", "profileId": non_mem_pid, "sellerName": "NonMem"}
+    )
+    assert _ui("POST", su_path, sub=PARENT_SUB, form={"profileId": non_mem_pid})["statusCode"] == 404
+    assert _ui("POST", can_path, sub=PARENT_SUB, form={"profileId": non_mem_pid})["statusCode"] == 404
+
+    # Profile with NONE access for caller -> 404 in pre-check.
+    assert _ui("POST", su_path, sub=OUTSIDER_SUB, form={"profileId": SCOUT_1})["statusCode"] == 404
+    assert _ui("POST", can_path, sub=OUTSIDER_SUB, form={"profileId": SCOUT_1})["statusCode"] == 404
+
+    # Invalid profileId syntax: signup 422 INVALID_INPUT, cancel 404 NOT_FOUND; missing profileId same.
+    assert _ui("POST", su_path, sub=PARENT_SUB, form={"profileId": "bad/id"})["statusCode"] == 422
+    assert _ui("POST", can_path, sub=PARENT_SUB, form={"profileId": "bad/id"})["statusCode"] == 404
+    assert _ui("POST", su_path, sub=PARENT_SUB, form={})["statusCode"] == 422
+    assert _ui("POST", can_path, sub=PARENT_SUB, form={})["statusCode"] == 404
+
+    # Missing event, invalid event syntax, missing slot -> 404 / 404 / 409 (signup slot None for non-admin).
+    for action in ("signup", "cancel"):
+        missing_url = _hub_urls("EVENT#00000000-0000-0000-0000-000000000000", "SLOT#act-fut", action)
+        assert _ui("POST", missing_url, sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"] == 404
+        bad_id_url = f"/api/ui/show-and-sells/hub/EVENT%23/slots/{fut_bare}/{action}"
+        assert _ui("POST", bad_id_url, sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"] == 404
+    assert (
+        _ui("POST", _hub_urls(eid, "SLOT#no-slot-xyz", "signup"), sub=PARENT_SUB, form={"profileId": SCOUT_1})[
+            "statusCode"
+        ]
+        == 409
+    )
+    assert (
+        _ui("POST", _hub_urls(eid, "SLOT#no-slot-xyz", "cancel"), sub=PARENT_SUB, form={"profileId": SCOUT_1})[
+            "statusCode"
+        ]
+        == 404
+    )
+
+    # Past-started slot -> 409 SLOT_ALREADY_STARTED on signup; 409 EVENT_ALREADY_STARTED on cancel (existing or missing).
+    st_ps_su = _ui("POST", _hub_urls(eid, "SLOT#act-past", "signup"), sub=PARENT_SUB, form={"profileId": SCOUT_1})
+    assert st_ps_su["statusCode"] == 409 and "Signups close once the shift starts." in st_ps_su["body"]
+    _hub_admin_signup(eid, "SLOT#act-past", SCOUT_3)
+    st_ps_can = _ui("POST", _hub_urls(eid, "SLOT#act-past", "cancel"), sub=PARENT_SUB, form={"profileId": SCOUT_3})
+    assert st_ps_can["statusCode"] == 409 and "before the shift starts." in st_ps_can["body"]
+
+
+def test_hub_cancelled_event_post_404_and_non_404_propagation(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_hub_profiles()
+    _hub_set_clock(monkeypatch, "2026-03-01T14:00:00Z")
+    ev = _create_event(
+        location="Cancel Later Booth",
+        start_at="2026-03-01T16:00:00Z",
+        end_at="2026-03-01T20:00:00Z",
+        product_ids=[],
+        slots=[
+            {"slotId": "SLOT#cl-1", "startAt": "2026-03-01T16:00:00Z", "endAt": "2026-03-01T17:00:00Z", "capacity": 2}
+        ],
+    )
+    eid = ev["showAndSellId"]
+    _hub_admin_signup(eid, "SLOT#cl-1", SCOUT_1)
+    # Cancel event as admin (allowed with active signup? Financial guards only block sales/weOwe, cascade cancels signups).
+    st_ce, ce_body = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{quote(eid, safe='')}/cancel",
+        body={"expectedVersion": int(ev["version"]), "reason": "Weather"},
+    )
+    if st_ce != 200:
+        # Direct status flip if OCC version drifted from admin signup.
+        _table("unit_campaign_ledger").update_item(
+            Key={"pk": UC_PK, "sk": eid},
+            UpdateExpression="SET #st = :c",
+            ExpressionAttributeNames={"#st": "status"},
+            ExpressionAttributeValues={":c": "CANCELLED"},
+        )
+    assert (
+        _ui("POST", _hub_urls(eid, "SLOT#cl-1", "signup"), sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"]
+        == 404
+    )
+    assert (
+        _ui("POST", _hub_urls(eid, "SLOT#cl-1", "cancel"), sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"]
+        == 404
+    )
+
+    # Non-NOT_FOUND AppError in _require_hub_participant_access load_event_context propagates -> 403.
+    def _raise_forbidden(raw_eid: str) -> Any:
+        raise AppError(ErrorCode.FORBIDDEN, "boundary")
+
+    monkeypatch.setattr(common, "load_event_context", _raise_forbidden)
+    assert (
+        _ui("POST", _hub_urls(eid, "SLOT#cl-1", "signup"), sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"]
+        == 403
+    )
+    assert (
+        _ui("POST", _hub_urls(eid, "SLOT#cl-1", "cancel"), sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"]
+        == 403
+    )
+
+
+def test_hub_helper_defensive_branch_unit_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 3, 1, 14, 0, tzinfo=UTC)
+    uiss = ui_show_and_sell
+    assert uiss._parse_utc_iso(None) is None
+    assert uiss._parse_utc_iso(99) is None
+    assert uiss._parse_utc_iso("  ") is None
+    assert uiss._parse_utc_iso("bad") is None
+    naive_dt = uiss._parse_utc_iso("2026-03-01T15:00:00")
+    assert naive_dt is not None and naive_dt.tzinfo == UTC
+    aware_dt = uiss._parse_utc_iso("2026-03-01T15:00:00Z")
+    assert aware_dt is not None and aware_dt.hour == 15
+    assert uiss._instant_after(None, now) is False
+    assert uiss._instant_after("2026-03-01T14:00:00Z", now) is False
+    assert uiss._instant_after("2026-03-01T15:00:00Z", now) is True
+
+    assert uiss._hub_tz_name({"timezone": "America/Denver"}) == "America/Denver"
+    assert uiss._hub_tz_name({"timezone": ""}) == "UTC"
+    assert uiss._hub_tz_name({}) == "UTC"
+
+    monkeypatch.setattr(
+        uiss.unit_auth,
+        "list_caller_accessible_profiles",
+        lambda cid: [
+            ({"profileId": "P1", "sellerName": "Zed"}, "OWNER"),
+            ({"profileId": "P2", "sellerName": ""}, "READ"),
+            ({"profileId": "P3"}, "WRITE"),
+            ({}, "OWNER"),
+            ({"profileId": ""}, "READ"),
+        ],
+    )
+    levels, names = uiss._hub_profile_directory("ACCOUNT#x")
+    assert levels == {"P1": "OWNER", "P2": "READ", "P3": "WRITE"}
+    assert names == {"P1": "Zed", "P2": "P2", "P3": "P3"}
+
+    grouped = uiss._group_uc_profile_levels(
+        [
+            {"pk": "", "profileId": "P1"},
+            {"pk": "UC#1", "profileId": "P-missing"},
+            {"pk": "UC#1"},
+            {"pk": "UC#1", "profileId": "P1"},
+        ],
+        {"P1": "OWNER"},
+    )
+    assert grouped == {"UC#1": {"P1": "OWNER"}}
+
+    # _batch_units_by_pk callback skips items without pk.
+    def _fake_batch(table_name: str, keys: Any, on_item: Any, **kw: Any) -> None:
+        on_item({})
+        on_item({"pk": "UC#k1", "sk": "METADATA", "v": 1})
+
+    monkeypatch.setattr(uiss, "batch_get_chunked", _fake_batch)
+    assert set(uiss._batch_units_by_pk([{"pk": "UC#k1", "sk": "METADATA"}])) == {"UC#k1"}
+
+    assert uiss._uc_meta_unit_pk(None) == ""
+    assert uiss._uc_meta_unit_pk({}) == ""
+    assert uiss._uc_meta_unit_pk({"unitId": None}) == ""
+    assert uiss._uc_meta_unit_pk({"unitId": "UNIT#1"}) == "UNIT#1"
+    assert uiss._pair_uc_unit_meta("UC#1", {}, {}) is None
+    assert uiss._pair_uc_unit_meta("UC#1", {"UC#1": {"unitId": "U1"}}, {}) is None
+    assert uiss._pair_uc_unit_meta("UC#1", {"UC#1": {"unitId": "U1"}}, {"U1": {"displayName": "U"}}) is not None
+
+    # _collect_hub_cards skips missing info rows.
+    assert uiss._collect_hub_cards({"UC#1": {"P1": "OWNER"}}, {}, {}, False, now) == []
+
+    # _hub_orphan_row with missing slotId and _hub_orphan_signups slotId fallback.
+    scope = uiss._HubUcScope("UC#1", {}, {}, {"P1": "OWNER"}, {"P1": "Alex"}, now)
+    orow = uiss._hub_orphan_row({"profileId": "P1"}, "SCHEDULED", scope)
+    assert orow["slotId"] == "" and orow["canCancel"] is True
+    olist = uiss._hub_orphan_signups([{"profileId": "P1"}], set(), "SCHEDULED", scope)
+    assert len(olist) == 1

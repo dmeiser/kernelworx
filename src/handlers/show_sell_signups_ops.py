@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from boto3.dynamodb.conditions import Key
@@ -43,6 +43,7 @@ else:  # pragma: no cover
         from ..utils.pagination import query_all_items
 
 _ADMIN_SIGNUP_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"})
+_SELF_SERVICE_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE"})
 _ALLOC_ALLOWED_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"})
 
 
@@ -190,6 +191,85 @@ def _find_slot_idx(slots: Sequence[Mapping[str, Any]], slot_id: str) -> int:
     raise AppError(ErrorCode.NOT_FOUND, "Slot not found")
 
 
+def _find_slot_idx_optional(slots: Sequence[Mapping[str, Any]], slot_id: str) -> int | None:
+    for idx, slot in enumerate(slots):
+        if str(slot.get("slotId")) == slot_id:
+            return idx
+    return None
+
+
+def _parse_utc_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _slot_starts_after_now(slot: Mapping[str, Any] | None, now: datetime) -> bool:
+    if slot is None:
+        return False
+    start_dt = _parse_utc_iso(slot.get("startAt"))
+    return start_dt is not None and start_dt > now
+
+
+def _require_admin_signup_window(eff_status: str, action: str) -> None:
+    if action == "signup":
+        common.require_status_in(
+            eff_status,
+            _ADMIN_SIGNUP_STATUSES,
+            "Signups are closed for this event status",
+            "EVENT_STATUS_DISALLOWS_SIGNUP",
+        )
+        return
+    common.require_status_in(
+        eff_status,
+        _ADMIN_SIGNUP_STATUSES,
+        "Signups cannot be cancelled in the current event status",
+        "EVENT_STATUS_DISALLOWS_CANCEL",
+    )
+
+
+def _require_non_admin_signup_window(eff_status: str, slot: Mapping[str, Any] | None) -> None:
+    common.require_status_in(
+        eff_status,
+        _SELF_SERVICE_STATUSES,
+        "Signups are closed for this event status",
+        "EVENT_STATUS_DISALLOWS_SIGNUP",
+    )
+    if not _slot_starts_after_now(slot, common.now_utc()):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Signups close once the shift starts.",
+            details={"subcode": "SLOT_ALREADY_STARTED"},
+        )
+
+
+def _require_non_admin_cancel_window(eff_status: str, slot: Mapping[str, Any] | None) -> None:
+    msg = "Signups can only be cancelled before the shift starts."
+    common.require_status_in(eff_status, _SELF_SERVICE_STATUSES, msg, "EVENT_ALREADY_STARTED")
+    if slot is not None and not _slot_starts_after_now(slot, common.now_utc()):
+        raise AppError(ErrorCode.CONFLICT, msg, details={"subcode": "EVENT_ALREADY_STARTED"})
+
+
+def _require_self_service_window(
+    event: Mapping[str, Any],
+    slot: Mapping[str, Any] | None,
+    *,
+    is_admin: bool,
+    action: str,
+) -> None:
+    eff_status = common.effective_status(event)
+    if is_admin:
+        _require_admin_signup_window(eff_status, action)
+    elif action == "signup":
+        _require_non_admin_signup_window(eff_status, slot)
+    else:
+        _require_non_admin_cancel_window(eff_status, slot)
+
+
 def _check_cross_unit_overlap(pid: str, slot: Mapping[str, Any], *, unit_id: str) -> None:
     cpk = ledger.scout_commit_pk(pid)
     rows = query_all_items(
@@ -322,14 +402,14 @@ def _prepare_signup_target(
     member = (
         verified_member if verified_member is not None else _enforce_admin_signup_member(str(uc["unitCampaignId"]), pid)
     )
-    allowed = _ADMIN_SIGNUP_STATUSES if is_admin else frozenset({"SCHEDULED"})
-    common.require_status_in(
-        common.effective_status(event),
-        allowed,
-        "Signups are closed for this event status",
-        "EVENT_STATUS_DISALLOWS_SIGNUP",
-    )
     slots = [dict(s) for s in common.as_list(event, "slots")]
+    slot_idx = _find_slot_idx_optional(slots, slot_id)
+    _require_self_service_window(
+        event,
+        slots[slot_idx] if slot_idx is not None else None,
+        is_admin=is_admin,
+        action="signup",
+    )
     idx, slot, existing = _validate_signup_slot(
         str(uc["unitCampaignId"]), uid, str(event["showAndSellId"]), slot_id, pid, slots
     )
@@ -427,20 +507,56 @@ def create_slot_signup(
     )
 
 
-def _check_cancel_status(eff_status: str, *, is_admin: bool) -> None:
-    if not is_admin and eff_status != "SCHEDULED":
-        raise AppError(
-            ErrorCode.CONFLICT,
-            "Signups can only be cancelled before the event starts",
-            details={"subcode": "EVENT_ALREADY_STARTED"},
-        )
-    if is_admin:
-        common.require_status_in(
-            eff_status,
-            _ADMIN_SIGNUP_STATUSES,
-            "Signups cannot be cancelled in the current event status",
-            "EVENT_STATUS_DISALLOWS_CANCEL",
-        )
+def _append_cancel_event_bump(
+    uow: TransactUnitOfWork,
+    event: Mapping[str, Any],
+    slots: list[dict[str, Any]],
+    idx: int | None,
+    caller_id: str,
+    now: str,
+) -> int:
+    extra_clauses: tuple[str, ...] = ()
+    extra_values: dict[str, Any] = {}
+    if idx is not None:
+        slots[idx]["activeCount"] = max(0, ledger.as_int(slots[idx].get("activeCount")) - 1)
+        extra_clauses = ("slots = :s",)
+        extra_values = {":s": slots}
+    return common.append_event_version_bump(
+        uow,
+        str(event["unitCampaignId"]),
+        str(event["showAndSellId"]),
+        ledger.as_int(event.get("version"), 1),
+        caller_id,
+        now,
+        extra_clauses=extra_clauses,
+        extra_values=extra_values,
+    )
+
+
+def _is_matching_commit_row(row: Mapping[str, Any], eid: str, slot_id: str) -> bool:
+    return (
+        bool(row.get("sk")) and str(row.get("showAndSellId") or "") == eid and str(row.get("slotId") or "") == slot_id
+    )
+
+
+def _append_cancel_commit_deletes(
+    uow: TransactUnitOfWork,
+    slot: Mapping[str, Any] | None,
+    eid: str,
+    slot_id: str,
+    pid: str,
+) -> None:
+    cpk = ledger.scout_commit_pk(pid)
+    if slot is not None:
+        common.ledger_delete(uow, cpk, ledger.scout_commit_sk(str(slot["startAt"]), eid, slot_id))
+        return
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {"KeyConditionExpression": Key("pk").eq(cpk) & Key("sk").begins_with("COMMIT#"), "ConsistentRead": True},
+    )
+    for row in rows:
+        if _is_matching_commit_row(row, eid, slot_id):
+            common.ledger_delete(uow, cpk, str(row["sk"]))
 
 
 def _validate_cancel_inputs(req: HttpRequest) -> tuple[str, str, str]:
@@ -467,28 +583,16 @@ def cancel_slot_signup(
     uc_pk, eid = str(uc["unitCampaignId"]), str(event["showAndSellId"])
     _assert_expected_uc(uc_pk, expected_uc_pk)
     is_admin, _ = _auth_signup_actor(caller_id, str(meta["unitId"]), uc_pk, pid, participant_only=participant_only)
-    _check_cancel_status(common.effective_status(event), is_admin=is_admin)
     slots = [dict(s) for s in common.as_list(event, "slots")]
-    idx = _find_slot_idx(slots, slot_id)
-    slot, sk = slots[idx], ledger.signup_sk(eid, slot_id, pid)
+    idx = _find_slot_idx_optional(slots, slot_id)
+    slot = slots[idx] if idx is not None else None
+    _require_self_service_window(event, slot, is_admin=is_admin, action="cancel")
+    sk = ledger.signup_sk(eid, slot_id, pid)
     existing = ledger.get_ledger_item(uc_pk, sk)
     if existing is None or existing.get("status") != "ACTIVE":
         raise AppError(ErrorCode.NOT_FOUND, "Active signup not found")
-    now, uow, slots[idx]["activeCount"] = (
-        common.now_iso(),
-        TransactUnitOfWork(),
-        max(0, ledger.as_int(slot.get("activeCount")) - 1),
-    )
-    next_ver = common.append_event_version_bump(
-        uow,
-        uc_pk,
-        eid,
-        ledger.as_int(event.get("version"), 1),
-        caller_id,
-        now,
-        extra_clauses=("slots = :s",),
-        extra_values={":s": slots},
-    )
+    now, uow = common.now_iso(), TransactUnitOfWork()
+    next_ver = _append_cancel_event_bump(uow, event, slots, idx, caller_id, now)
     cond, vals = expected_version_condition(ledger.as_int(existing.get("version"), 1))
     common.ledger_update(
         uow,
@@ -499,11 +603,7 @@ def cancel_slot_signup(
         names={"#st": "status"},
         vals={**vals, ":c": "CANCELLED", ":a": "ACTIVE", ":z": 0, ":nc": None, ":nba": None, ":o": 1, ":n": now},
     )
-    common.ledger_delete(
-        uow,
-        ledger.scout_commit_pk(pid),
-        ledger.scout_commit_sk(str(slot["startAt"]), eid, slot_id),
-    )
+    _append_cancel_commit_deletes(uow, slot, eid, slot_id, pid)
     common.append_scout_guard_bump(uow, pid, ledger.get_ledger_item(ledger.scout_commit_pk(pid), "GUARD"), now)
     cancelled_item = {
         **existing,

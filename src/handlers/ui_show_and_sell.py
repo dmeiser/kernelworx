@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from . import show_sell_common as common
@@ -22,19 +24,17 @@ from .show_sell_events_ops import (
 )
 from .show_sell_sales_ops import fulfill_we_owe, list_we_owe, release_we_owe, reserve_we_owe
 from .show_sell_signups_ops import (
-    _load_campaign_by_id,
-    _require_profile_write,
     cancel_slot_signup,
     confirm_show_and_sell_work,
     confirm_signup_work,
     create_slot_signup,
-    list_campaign_opportunities,
     set_event_allocations,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.storage import unit_ledger as ledger
     from src.utils import unit_auth
-    from src.utils.dynamodb import tables
+    from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.jinja import url_id
@@ -54,8 +54,9 @@ if TYPE_CHECKING:  # pragma: no cover
     )
 else:  # pragma: no cover
     try:
+        from storage import unit_ledger as ledger
         from utils import unit_auth
-        from utils.dynamodb import tables
+        from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.jinja import url_id
@@ -74,8 +75,9 @@ else:  # pragma: no cover
             with_toast,
         )
     except ModuleNotFoundError:
+        from ..storage import unit_ledger as ledger
         from ..utils import unit_auth
-        from ..utils.dynamodb import tables
+        from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.jinja import url_id
@@ -541,101 +543,429 @@ def _ui_we_owe_fulfill(req: HttpRequest) -> HttpResponse:
     return _ui_we_owe_action(req, fulfill_we_owe, "We Owe fulfilled", include_source=True)
 
 
-def _decorate_opp_slot(slot: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
-    start_local = format_unit_local_datetime(str(slot["startAt"]), tz_name)
-    end_local = format_unit_local_datetime(str(slot["endAt"]), tz_name)
-    return {**dict(slot), "startLocal": start_local, "endLocal": end_local, "dateRange": f"{start_local} - {end_local}"}
+_HUB_UPCOMING_STATUSES = frozenset({"SCHEDULED", "ACTIVE"})
+_HUB_PAST_STATUSES = frozenset({"SCHEDULED", "ACTIVE", "ENDED", "FINALIZED", "REOPENED"})
+_HUB_WRITE_LEVELS = frozenset({"OWNER", "WRITE"})
 
 
-def _decorate_opp_event(ev: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
-    start_local = format_unit_local_datetime(str(ev["startAt"]), tz_name)
-    end_local = format_unit_local_datetime(str(ev["endAt"]), tz_name)
+@dataclass(frozen=True)
+class _HubUcScope:
+    uc_pk: str
+    uc: dict[str, Any]
+    unit: dict[str, Any]
+    levels: dict[str, str]
+    names: dict[str, str]
+    now: datetime
+
+
+def _hub_tz_name(unit: Mapping[str, Any]) -> str:
+    tz = unit.get("timezone")
+    return str(tz) if tz else "UTC"
+
+
+def _parse_utc_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _instant_after(value: Any, now: datetime) -> bool:
+    dt = _parse_utc_iso(value)
+    return dt is not None and dt > now
+
+
+def _hub_profile_directory(caller_id: str) -> tuple[dict[str, str], dict[str, str]]:
+    levels: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for profile, level in unit_auth.list_caller_accessible_profiles(caller_id):
+        pid = str(profile.get("profileId") or "")
+        if not pid:
+            continue
+        levels[pid] = level
+        seller_name = profile.get("sellerName")
+        names[pid] = str(seller_name) if seller_name else pid
+    return levels, names
+
+
+def _membership_level_pair(row: Mapping[str, Any], levels: Mapping[str, str]) -> tuple[str, str, str] | None:
+    uc_pk = str(row.get("pk") or "")
+    pid = str(row.get("profileId") or "")
+    level = levels.get(pid)
+    if not uc_pk or level is None:
+        return None
+    return uc_pk, pid, level
+
+
+def _group_uc_profile_levels(
+    memberships: Sequence[Mapping[str, Any]],
+    levels: Mapping[str, str],
+) -> dict[str, dict[str, str]]:
+    grouped: dict[str, dict[str, str]] = {}
+    for row in memberships:
+        pair = _membership_level_pair(row, levels)
+        if pair is not None:
+            grouped.setdefault(pair[0], {})[pair[1]] = pair[2]
+    return grouped
+
+
+def _batch_units_by_pk(keys: Sequence[dict[str, str]]) -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+
+    def _on_item(item: dict[str, Any]) -> None:
+        if item.get("pk"):
+            found[str(item["pk"])] = dict(item)
+
+    batch_get_chunked(tables.units.table_name, [dict(k) for k in keys], _on_item, consistent_read=True)
+    return found
+
+
+def _unique_sorted_non_empty(values: Sequence[str]) -> list[str]:
+    return sorted({v for v in values if v})
+
+
+def _uc_meta_unit_pk(uc_meta: Mapping[str, Any] | None) -> str:
+    if uc_meta is None:
+        return ""
+    uid = uc_meta.get("unitId")
+    return str(uid) if uid else ""
+
+
+def _pair_uc_unit_meta(
+    uc_pk: str,
+    uc_metas: Mapping[str, dict[str, Any]],
+    unit_metas: Mapping[str, dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    uc_meta = uc_metas.get(uc_pk)
+    unit_meta = unit_metas.get(_uc_meta_unit_pk(uc_meta))
+    if uc_meta is None or unit_meta is None:
+        return None
+    return uc_meta, unit_meta
+
+
+def _assemble_uc_infos(
+    unique_pks: Sequence[str],
+    uc_metas: Mapping[str, dict[str, Any]],
+    unit_metas: Mapping[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    infos: dict[str, dict[str, Any]] = {}
+    for uc_pk in unique_pks:
+        pair = _pair_uc_unit_meta(uc_pk, uc_metas, unit_metas)
+        if pair is not None:
+            infos[uc_pk] = {"uc": pair[0], "unit": pair[1]}
+    return infos
+
+
+def _load_hub_uc_infos(uc_pks: Sequence[str]) -> dict[str, dict[str, Any]]:
+    unique_pks = _unique_sorted_non_empty(uc_pks)
+    uc_metas = _batch_units_by_pk([{"pk": pk, "sk": "METADATA"} for pk in unique_pks])
+    unit_ids = _unique_sorted_non_empty([_uc_meta_unit_pk(m) for m in uc_metas.values()])
+    unit_metas = _batch_units_by_pk([{"pk": uid, "sk": "METADATA"} for uid in unit_ids])
+    return _assemble_uc_infos(unique_pks, uc_metas, unit_metas)
+
+
+def _open_slot_count(slots: Sequence[Mapping[str, Any]]) -> int:
+    count = 0
+    for s in slots:
+        if ledger.as_int(s.get("activeCount")) < ledger.as_int(s.get("capacity")):
+            count += 1
+    return count
+
+
+def _availability_label(slots: Sequence[Mapping[str, Any]]) -> str:
+    if not slots:
+        return "No slots yet"
+    open_count = _open_slot_count(slots)
+    if open_count == 0:
+        return "Full"
+    return "1 slot open" if open_count == 1 else f"{open_count} slots open"
+
+
+def _shift_label(count: int) -> str:
+    return "1 shift" if count == 1 else f"{count} shifts"
+
+
+def _scout_chips(signups: Sequence[Mapping[str, Any]], names: Mapping[str, str]) -> list[dict[str, str]]:
+    counts: Counter[str] = Counter(common.signup_profile_id(r) for r in signups)
+    return [
+        {"sellerName": names.get(pid, pid), "shiftLabel": _shift_label(count)}
+        for pid, count in sorted(counts.items(), key=lambda kv: (names.get(kv[0], kv[0]).casefold(), kv[0]))
+    ]
+
+
+def _is_active_signup_for(row: Mapping[str, Any], allowed_pids: Collection[str]) -> bool:
+    return row.get("status") == "ACTIVE" and common.signup_profile_id(row) in allowed_pids
+
+
+def _active_event_signups(uc_pk: str, eid: str, allowed_pids: Collection[str]) -> list[dict[str, Any]]:
+    rows = ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#")
+    return [dict(r) for r in rows if _is_active_signup_for(r, allowed_pids)]
+
+
+def _hub_event_in_scope(eff: str, include_past: bool) -> bool:
+    allowed = _HUB_PAST_STATUSES if include_past else _HUB_UPCOMING_STATUSES
+    return eff in allowed
+
+
+def _build_hub_card(scope: _HubUcScope, ev: Mapping[str, Any], include_past: bool) -> dict[str, Any] | None:
+    eff = common.effective_status(ev, scope.now)
+    if not _hub_event_in_scope(eff, include_past):
+        return None
+    ev_ctx = _enrich_event_header(common.format_event(ev, scope.now), _hub_tz_name(scope.unit))
+    signups = _active_event_signups(scope.uc_pk, str(ev["showAndSellId"]), set(scope.levels))
     return {
-        **dict(ev),
-        "startLocal": start_local,
-        "endLocal": end_local,
-        "dateRange": f"{start_local} - {end_local}",
-        "statusClass": _status_class(str(ev["status"])),
-        "slots": [_decorate_opp_slot(slot, tz_name) for slot in ev["slots"]],
+        **ev_ctx,
+        "unitDisplayName": str(scope.unit.get("displayName") or ""),
+        "campaignName": str(scope.uc.get("campaignName") or ""),
+        "availabilityLabel": _availability_label(common.as_list(ev, "slots")),
+        "scoutChips": _scout_chips(signups, scope.names),
     }
 
 
-def _require_opp_campaign_origin(caller_id: str, raw_cid: str) -> tuple[str, dict[str, Any], str, str]:
-    cid, camp = _load_campaign_by_id(raw_cid)
-    pid = str(camp["profileId"])
-    _require_profile_write(caller_id, pid)
-    origin, err = unit_auth.resolve_active_unit_origin_status(cid, camp, use_batch_get=False)
-    uc_pk = str(origin.get("unitCampaignId") or "")
-    if err is not None or not uc_pk:
-        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
-    return cid, camp, pid, uc_pk
+def _hub_cards_for_uc(scope: _HubUcScope, include_past: bool) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for ev in ledger.query_ledger_prefix(scope.uc_pk, "EVENT#"):
+        card = _build_hub_card(scope, ev, include_past)
+        if card is not None:
+            out.append(card)
+    return out
 
 
-def _render_opportunities(
-    req: HttpRequest,
-    campaign_id: str,
-    *,
-    verified_campaign: tuple[str, dict[str, Any]] | None = None,
-) -> HttpResponse:
-    data = parse_json_response(
-        list_campaign_opportunities(
-            child_request(req, path_params={"campaignId": campaign_id}),
-            verified_campaign=verified_campaign,
-        )
-    )
-    tz_name = str(data.get("timezone") or "UTC")
-    events = [_decorate_opp_event(ev, tz_name) for ev in data["events"]]
+def _collect_hub_cards(
+    uc_pids_map: Mapping[str, dict[str, str]],
+    uc_infos: Mapping[str, dict[str, Any]],
+    names: Mapping[str, str],
+    include_past: bool,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    cards: list[dict[str, Any]] = []
+    for uc_pk, levels in uc_pids_map.items():
+        info = uc_infos.get(uc_pk)
+        if info is None:
+            continue
+        scope = _HubUcScope(uc_pk, info["uc"], info["unit"], levels, dict(names), now)
+        cards.extend(_hub_cards_for_uc(scope, include_past))
+    cards.sort(key=lambda c: (c["startAt"], c["locationName"], c["showAndSellId"]))
+    return cards
+
+
+def _ui_hub(req: HttpRequest) -> HttpResponse:
+    caller_id = common.require_caller_id(req)
+    include_past = req.query_params.get("past") == "1"
+    now = common.now_utc()
+    levels, names = _hub_profile_directory(caller_id)
+    memberships = unit_auth.list_profile_uc_memberships(list(levels))
+    uc_pids_map = _group_uc_profile_levels(memberships, levels)
+    uc_infos = _load_hub_uc_infos(list(uc_pids_map))
+    events = _collect_hub_cards(uc_pids_map, uc_infos, names, include_past, now)
     return render_ui(
-        "show_and_sell/opportunities.html",
+        "show_and_sell/hub.html",
         cache_control=_NO_STORE,
-        joined=bool(data["joined"]),
-        profile_id=str(data["profileId"]),
-        campaign_id=str(data["campaignId"]),
-        unit_display_name=data.get("unitDisplayName"),
-        timezone=tz_name,
+        include_past=include_past,
         events=events,
+    )
+
+
+def _hub_not_found() -> AppError:
+    return AppError(ErrorCode.NOT_FOUND, "Show & Sell not found")
+
+
+def _load_hub_event_triplet(raw_eid: str, now: datetime) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    try:
+        eid = common.normalize_event_id(raw_eid)
+        meta, uc, event = common.load_event_context(eid)
+    except AppError as exc:
+        if exc.error_code != ErrorCode.NOT_FOUND:
+            raise
+        raise _hub_not_found() from None
+    if common.effective_status(event, now) == "CANCELLED":
+        raise _hub_not_found()
+    return meta, uc, event
+
+
+def _hub_scope_for_event(
+    meta: Mapping[str, Any],
+    uc: Mapping[str, Any],
+    memberships: Sequence[Mapping[str, Any]],
+    levels: Mapping[str, str],
+    names: Mapping[str, str],
+    now: datetime,
+) -> _HubUcScope:
+    uc_pk = str(uc["unitCampaignId"])
+    uc_levels = _group_uc_profile_levels(memberships, levels).get(uc_pk, {})
+    if not uc_levels:
+        raise _hub_not_found()
+    return _HubUcScope(uc_pk, dict(uc), dict(meta), dict(uc_levels), dict(names), now)
+
+
+def _hub_my_signup(su: Mapping[str, Any], scope: _HubUcScope) -> dict[str, Any]:
+    pid = common.signup_profile_id(su)
+    return {
+        "profileId": pid,
+        "sellerName": scope.names.get(pid, pid),
+        "actualMinutes": ledger.as_int(su.get("actualMinutes")),
+        "canWrite": scope.levels.get(pid) in _HUB_WRITE_LEVELS,
+    }
+
+
+def _hub_eligible_scouts(slot_signups: Sequence[Mapping[str, Any]], scope: _HubUcScope) -> list[dict[str, str]]:
+    signed = {common.signup_profile_id(su) for su in slot_signups}
+    scouts = [
+        {"profileId": pid, "sellerName": scope.names.get(pid, pid)}
+        for pid, level in scope.levels.items()
+        if level in _HUB_WRITE_LEVELS and pid not in signed
+    ]
+    scouts.sort(key=lambda s: (s["sellerName"].casefold(), s["profileId"]))
+    return scouts
+
+
+def _decorate_hub_slot(
+    slot: Mapping[str, Any],
+    eff: str,
+    slot_signups: Sequence[dict[str, Any]],
+    scope: _HubUcScope,
+) -> dict[str, Any]:
+    formatted = common.format_slot(slot)
+    start_at, end_at = str(formatted["startAt"]), str(formatted["endAt"])
+    my_signups = [_hub_my_signup(su, scope) for su in slot_signups]
+    my_signups.sort(key=lambda s: (s["sellerName"].casefold(), s["profileId"]))
+    return {
+        **formatted,
+        "label": _opt_text(slot, "label"),
+        "timeRange": format_time_range_in_timezone(start_at, end_at, _hub_tz_name(scope.unit)),
+        "openSpots": max(0, formatted["capacity"] - formatted["activeCount"]),
+        "selfServiceOpen": eff in _HUB_UPCOMING_STATUSES and _instant_after(start_at, scope.now),
+        "mySignups": my_signups,
+        "eligibleScouts": _hub_eligible_scouts(slot_signups, scope),
+        "slot_bare": url_id(str(formatted["slotId"])),
+    }
+
+
+def _hub_orphan_row(su: Mapping[str, Any], eff: str, scope: _HubUcScope) -> dict[str, Any]:
+    base = _hub_my_signup(su, scope)
+    slot_id = str(su.get("slotId") or "")
+    return {
+        **base,
+        "slotId": slot_id,
+        "slot_bare": url_id(slot_id),
+        "canCancel": bool(base["canWrite"]) and eff in _HUB_UPCOMING_STATUSES,
+    }
+
+
+def _hub_orphan_signups(
+    active_signups: Sequence[Mapping[str, Any]],
+    slot_ids: set[str],
+    eff: str,
+    scope: _HubUcScope,
+) -> list[dict[str, Any]]:
+    rows = [_hub_orphan_row(s, eff, scope) for s in active_signups if str(s.get("slotId") or "") not in slot_ids]
+    rows.sort(key=lambda r: (r["sellerName"].casefold(), r["slotId"], r["profileId"]))
+    return rows
+
+
+def _render_hub_detail(req: HttpRequest, raw_eid: str) -> HttpResponse:
+    caller_id = common.require_caller_id(req)
+    now = common.now_utc()
+    meta, uc, event = _load_hub_event_triplet(raw_eid, now)
+    levels, names = _hub_profile_directory(caller_id)
+    memberships = unit_auth.list_profile_uc_memberships(list(levels))
+    scope = _hub_scope_for_event(meta, uc, memberships, levels, names, now)
+    eff = common.effective_status(event, now)
+    eid = str(event["showAndSellId"])
+    active_signups = _active_event_signups(scope.uc_pk, eid, set(scope.levels))
+    by_slot = _active_signups_by_slot(active_signups)
+    raw_slots = common.as_list(event, "slots")
+    slot_ids = {str(s.get("slotId") or "") for s in raw_slots}
+    slots_ctx = [_decorate_hub_slot(s, eff, by_slot.get(str(s.get("slotId") or ""), []), scope) for s in raw_slots]
+    unit_ctx, uc_ctx = _uc_header_ctx(meta, uc, "")
+    ev_ctx = _enrich_event_header(common.format_event(event, now), _hub_tz_name(scope.unit))
+    orphans = _hub_orphan_signups(active_signups, slot_ids, eff, scope)
+    return render_ui(
+        "show_and_sell/hub_detail.html",
+        cache_control=_NO_STORE,
+        unit=unit_ctx,
+        campaign=uc_ctx,
+        uc=uc_ctx,
+        ev=ev_ctx,
+        ev_bare=url_id(eid),
+        slots=slots_ctx,
+        orphan_signups=orphans,
         new_idempotency_key=_new_idempotency_key,
     )
 
 
-def _ui_opportunities(req: HttpRequest) -> HttpResponse:
-    return _render_opportunities(req, req.path_params["campaignId"])
+def _hub_not_found_response() -> HttpResponse:
+    return render_ui(
+        "show_and_sell/not_found.html",
+        status_code=404,
+        cache_control=_NO_STORE,
+        headers={"X-KW-Swap-404": "1", "HX-Retarget": "#kw-main-content", "HX-Reswap": "innerHTML"},
+        back_url="/show-sells",
+    )
 
 
-def _ui_opp_signup(req: HttpRequest) -> HttpResponse:
+def _ui_hub_detail(req: HttpRequest) -> HttpResponse:
+    try:
+        return _render_hub_detail(req, req.path_params["showAndSellId"])
+    except AppError as exc:
+        if exc.error_code != ErrorCode.NOT_FOUND:
+            raise
+        return _hub_not_found_response()
+
+
+def _require_hub_participant_access(caller_id: str, raw_eid: str, pid: str) -> str:
+    try:
+        eid = common.normalize_event_id(raw_eid)
+        _, _, event = common.load_event_context(eid)
+    except AppError as exc:
+        if exc.error_code != ErrorCode.NOT_FOUND:
+            raise
+        raise _hub_not_found() from None
+    if common.effective_status(event) == "CANCELLED":
+        raise _hub_not_found()
+    if common.check_profile_access_level(caller_id, pid) == "NONE":
+        raise _hub_not_found()
+    return eid
+
+
+def _ui_hub_signup(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
-    cid, camp, pid, uc_pk = _require_opp_campaign_origin(caller_id, req.path_params["campaignId"])
     data = parse_request_data(req)
+    pid = common.normalize_profile_id(data.get("profileId"))
+    eid = _require_hub_participant_access(caller_id, req.path_params["showAndSellId"], pid)
     payload: dict[str, Any] = {"profileId": pid}
     _copy_opt_idempotency(payload, data)
     create_slot_signup(
         child_request(
             req,
-            path_params={"showAndSellId": req.path_params["showAndSellId"], "slotId": req.path_params["slotId"]},
+            path_params={"showAndSellId": eid, "slotId": req.path_params["slotId"]},
             body=payload,
         ),
         participant_only=True,
-        expected_uc_pk=uc_pk,
     )
-    return with_toast(_render_opportunities(req, cid, verified_campaign=(cid, camp)), "Signed up for shift")
+    return with_toast(_render_hub_detail(req, eid), "Signed up for shift")
 
 
-def _ui_opp_cancel(req: HttpRequest) -> HttpResponse:
+def _ui_hub_cancel(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
-    cid, camp, pid, uc_pk = _require_opp_campaign_origin(caller_id, req.path_params["campaignId"])
+    data = parse_request_data(req)
+    pid = common.normalize_profile_id(data.get("profileId"), error_code=ErrorCode.NOT_FOUND)
+    eid = _require_hub_participant_access(caller_id, req.path_params["showAndSellId"], pid)
     cancel_slot_signup(
         child_request(
             req,
             path_params={
-                "showAndSellId": req.path_params["showAndSellId"],
+                "showAndSellId": eid,
                 "slotId": req.path_params["slotId"],
                 "profileId": pid,
             },
         ),
         participant_only=True,
-        expected_uc_pk=uc_pk,
     )
-    return with_toast(_render_opportunities(req, cid, verified_campaign=(cid, camp)), "Shift signup cancelled")
+    return with_toast(_render_hub_detail(req, eid), "Shift signup cancelled")
 
 
 def _load_event_detail(
@@ -1456,34 +1786,18 @@ def _ui_event_finalization(req: HttpRequest) -> HttpResponse:
     )
 
 
-def _ui_hub_stub(req: HttpRequest) -> HttpResponse:
-    return render_ui(
-        "show_and_sell/hub_stub.html",
-        cache_control=_NO_STORE,
-        include_past=req.query_params.get("past") == "1",
-    )
-
-
 # Static routes MUST be registered BEFORE /{showAndSellId}; /slots/bulk BEFORE /slots/{slotId}/delete.
 _UI_ROUTE_TABLE = (
-    ("GET", "/api/ui/show-and-sells/hub", _ui_hub_stub),
+    ("GET", "/api/ui/show-and-sells/hub", _ui_hub),
+    ("GET", "/api/ui/show-and-sells/hub/{showAndSellId}", _ui_hub_detail),
+    ("POST", "/api/ui/show-and-sells/hub/{showAndSellId}/slots/{slotId}/signup", _ui_hub_signup),
+    ("POST", "/api/ui/show-and-sells/hub/{showAndSellId}/slots/{slotId}/cancel", _ui_hub_cancel),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}", _ui_unit_list),
     ("POST", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}", _ui_create_event),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}/we-owe", _ui_we_owe),
     ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/reserve", _ui_we_owe_reserve),
     ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/release", _ui_we_owe_release),
     ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/fulfill", _ui_we_owe_fulfill),
-    ("GET", "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities", _ui_opportunities),
-    (
-        "POST",
-        "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/signup",
-        _ui_opp_signup,
-    ),
-    (
-        "POST",
-        "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/cancel",
-        _ui_opp_cancel,
-    ),
     ("GET", "/api/ui/show-and-sells/{showAndSellId}/shell", _ui_event_shell),
     ("GET", "/api/ui/show-and-sells/{showAndSellId}/slots", _ui_event_slots),
     ("POST", "/api/ui/show-and-sells/{showAndSellId}/settings", _ui_update_settings),

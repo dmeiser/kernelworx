@@ -29,16 +29,6 @@
       </div>
     </div>
   </div>
-  {%- if show_opportunities_link %}
-  <div class="kw-row kw-row--right">
-    <a
-      href="/campaigns/{{ campaign.campaignId | url_id }}/opportunities"
-      data-nav="/campaigns/{{ campaign.campaignId | url_id }}/opportunities"
-      class="kw-btn kw-btn--outlined kw-btn--sm"
-      data-testid="show-sell-opportunities-link"
-    >Show &amp; Sell Opportunities</a>
-  </div>
-  {%- endif %}
 
   <div role="tablist" class="kw-tabs" aria-label="Campaign views">
     <button

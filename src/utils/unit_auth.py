@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 from boto3.dynamodb.conditions import Key
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.utils.auth import check_profile_access_level
+    from src.utils.auth import check_profile_access_level, normalize_permissions
     from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.ids import (
@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
-        from utils.auth import check_profile_access_level
+        from utils.auth import check_profile_access_level, normalize_permissions
         from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.ids import (
@@ -47,7 +47,7 @@ else:  # pragma: no cover
         )
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
-        from .auth import check_profile_access_level
+        from .auth import check_profile_access_level, normalize_permissions
         from .dynamodb import batch_get_chunked, tables
         from .errors import AppError, ErrorCode
         from .ids import (
@@ -620,3 +620,153 @@ def assert_no_active_unit_campaign_signups(
                 "Cancel their upcoming shifts first.",
                 details={"subcode": "ACTIVE_SHOW_AND_SELL_SIGNUPS"},
             )
+
+
+_ACCESS_PRECEDENCE = {"OWNER": 3, "WRITE": 2, "READ": 1}
+
+
+def _normalize_db_profile_id(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    pid = ensure_profile_id(raw.strip())
+    return pid if pid and strip_prefix(pid) else None
+
+
+def _share_access_level(share: Mapping[str, Any]) -> str | None:
+    perms = normalize_permissions(share.get("permissions"))
+    if "WRITE" in perms:
+        return "WRITE"
+    if "READ" in perms:
+        return "READ"
+    return None
+
+
+def _is_stronger_level(level: str, prev: str | None) -> bool:
+    return prev is None or _ACCESS_PRECEDENCE[level] > _ACCESS_PRECEDENCE[prev]
+
+
+def _merge_accessible_profile(
+    best: dict[str, tuple[dict[str, Any], str]],
+    profile: Mapping[str, Any],
+    level: str,
+) -> None:
+    if not profile.get("profileId"):
+        return
+    key = str(profile["profileId"])
+    prev = best.get(key)
+    if _is_stronger_level(level, prev[1] if prev else None):
+        best[key] = (dict(profile), level)
+
+
+def _record_shared_profile_level(
+    share: Mapping[str, Any],
+    levels: dict[tuple[str, str], str],
+) -> None:
+    level = _share_access_level(share)
+    pid = _normalize_db_profile_id(share.get("profileId"))
+    owner = share.get("ownerAccountId")
+    if level is None or pid is None or not owner:
+        return
+    pair = (str(owner), pid)
+    prev = levels.get(pair)
+    if _is_stronger_level(level, prev):
+        levels[pair] = level
+
+
+def _list_shared_profile_levels(db_caller_id: str) -> dict[tuple[str, str], str]:
+    rows = query_all_items(
+        tables.shares,
+        {
+            "IndexName": "targetAccountId-index",
+            "KeyConditionExpression": Key("targetAccountId").eq(db_caller_id),
+        },
+    )
+    levels: dict[tuple[str, str], str] = {}
+    for row in rows:
+        _record_shared_profile_level(row, levels)
+    return levels
+
+
+def _merge_batched_shared_item(
+    item: Mapping[str, Any],
+    levels: Mapping[tuple[str, str], str],
+    best: dict[str, tuple[dict[str, Any], str]],
+) -> None:
+    pair = (str(item.get("ownerAccountId") or ""), str(item.get("profileId") or ""))
+    level = levels.get(pair)
+    if level is not None:
+        _merge_accessible_profile(best, item, level)
+
+
+def _merge_shared_accessible_profiles(
+    levels: Mapping[tuple[str, str], str],
+    best: dict[str, tuple[dict[str, Any], str]],
+) -> None:
+    keys = [{"ownerAccountId": owner, "profileId": pid} for owner, pid in sorted(levels)]
+
+    def _on_item(item: dict[str, Any]) -> None:
+        _merge_batched_shared_item(item, levels, best)
+
+    batch_get_chunked(tables.profiles.table_name, keys, _on_item, consistent_read=True)
+
+
+def list_caller_accessible_profiles(caller_account_id: str) -> list[tuple[dict[str, Any], str]]:
+    account_pair = _normalize_non_empty_account_and_grant(caller_account_id)
+    if account_pair is None:
+        return []
+    db_caller_id = account_pair[0]
+    best: dict[str, tuple[dict[str, Any], str]] = {}
+    owned = query_all_items(
+        tables.profiles,
+        {
+            "KeyConditionExpression": Key("ownerAccountId").eq(db_caller_id),
+            "ConsistentRead": True,
+        },
+    )
+    for profile in owned:
+        _merge_accessible_profile(best, profile, "OWNER")
+    shared_levels = _list_shared_profile_levels(db_caller_id)
+    if shared_levels:
+        _merge_shared_accessible_profiles(shared_levels, best)
+    return sorted(
+        best.values(),
+        key=lambda entry: (str(entry[0].get("sellerName", "")).casefold(), str(entry[0]["profileId"])),
+    )
+
+
+def _normalize_membership_profile_ids(profile_ids: Sequence[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in profile_ids:
+        pid = _normalize_db_profile_id(raw)
+        if pid is not None and pid not in seen:
+            seen.add(pid)
+            out.append(pid)
+    return out
+
+
+def _collect_profile_uc_memberships(
+    rows: Sequence[Mapping[str, Any]],
+    seen_keys: set[tuple[str, str]],
+    out: list[dict[str, Any]],
+) -> None:
+    for row in rows:
+        key = (str(row.get("pk", "")), str(row.get("sk", "")))
+        if str(row.get("sk", "")).startswith("MEMBER#") and row.get("status") == "ACTIVE" and key not in seen_keys:
+            seen_keys.add(key)
+            out.append(dict(row))
+
+
+def list_profile_uc_memberships(profile_ids: Sequence[str]) -> list[dict[str, Any]]:
+    memberships: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for pid in _normalize_membership_profile_ids(profile_ids):
+        rows = query_all_items(
+            tables.units,
+            {
+                "IndexName": _PROFILE_UC_INDEX,
+                "KeyConditionExpression": Key("profileId").eq(pid),
+            },
+        )
+        _collect_profile_uc_memberships(rows, seen_keys, memberships)
+    return memberships

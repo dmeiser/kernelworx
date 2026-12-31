@@ -15,6 +15,7 @@ from src.handlers import show_sell_common as common
 from src.handlers import show_sell_events_ops as events_ops
 from src.handlers import show_sell_finalize_ops as finalize_ops
 from src.handlers import show_sell_sales_ops as sales_ops
+from src.handlers import show_sell_signups_ops as signups_ops
 from src.storage import unit_ledger as ledger
 from src.storage.uow import TransactUnitOfWork
 from src.utils.errors import AppError, ErrorCode
@@ -3695,3 +3696,361 @@ def test_we_owe_reserve_unassigned_guard_and_bucket_deltas() -> None:
     assert reserve_mov["soldInPossessionDelta"] == 1
     assert reserve_mov["councilOnOrderDelta"] == 0
     assert reserve_mov["custodyDelta"] == 0
+
+
+def test_p10_self_service_window_helper_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 10, 10, 20, 30, tzinfo=UTC)
+    monkeypatch.setattr(common, "now_utc", lambda: now)
+
+    assert signups_ops._parse_utc_iso(None) is None
+    assert signups_ops._parse_utc_iso(123) is None
+    assert signups_ops._parse_utc_iso("   ") is None
+    assert signups_ops._parse_utc_iso("not-an-iso-date") is None
+    naive = signups_ops._parse_utc_iso("2026-10-10T21:00:00")
+    assert naive is not None and naive.tzinfo == UTC
+    offset = signups_ops._parse_utc_iso("2026-10-10T23:00:00+02:00")
+    assert offset is not None and offset.hour == 21
+
+    sched_ev = {"status": "SCHEDULED", "startAt": "2026-10-10T21:00:00Z", "endAt": "2026-10-10T23:00:00Z"}
+    active_ev = {"status": "SCHEDULED", "startAt": "2026-10-10T20:00:00Z", "endAt": "2026-10-10T23:00:00Z"}
+    ended_ev = {"status": "ACTIVE", "startAt": "2026-10-10T18:00:00Z", "endAt": "2026-10-10T19:00:00Z"}
+    final_ev = {"status": "FINALIZED", "startAt": "2026-10-10T20:00:00Z", "endAt": "2026-10-10T23:00:00Z"}
+    canc_ev = {"status": "CANCELLED", "startAt": "2026-10-10T20:00:00Z", "endAt": "2026-10-10T23:00:00Z"}
+    reop_ev = {"status": "REOPENED", "startAt": "2026-10-10T18:00:00Z", "endAt": "2026-10-10T19:00:00Z"}
+
+    future_slot = {"startAt": "2026-10-10T21:00:00Z"}
+    past_slot = {"startAt": "2026-10-10T20:00:00Z"}
+    equal_slot = {"startAt": "2026-10-10T20:30:00Z"}
+    naive_future_slot = {"startAt": "2026-10-10T21:15:00"}
+    bad_start_slot = {"startAt": "garbage"}
+    missing_start_slot = {"startAt": None}
+
+    assert signups_ops._slot_starts_after_now(None, now) is False
+    assert signups_ops._slot_starts_after_now(bad_start_slot, now) is False
+    assert signups_ops._slot_starts_after_now(missing_start_slot, now) is False
+    assert signups_ops._slot_starts_after_now(future_slot, now) is True
+
+    for admin_ev in (sched_ev, active_ev, ended_ev, reop_ev):
+        signups_ops._require_self_service_window(admin_ev, past_slot, is_admin=True, action="signup")
+        signups_ops._require_self_service_window(admin_ev, past_slot, is_admin=True, action="cancel")
+    for bad_admin_ev, subcode in (
+        (final_ev, "EVENT_STATUS_DISALLOWS_SIGNUP"),
+        (canc_ev, "EVENT_STATUS_DISALLOWS_SIGNUP"),
+    ):
+        with pytest.raises(AppError) as exc_s:
+            signups_ops._require_self_service_window(bad_admin_ev, future_slot, is_admin=True, action="signup")
+        assert exc_s.value.error_code == ErrorCode.CONFLICT and exc_s.value.details["subcode"] == subcode
+    with pytest.raises(AppError) as exc_ac:
+        signups_ops._require_self_service_window(final_ev, None, is_admin=True, action="cancel")
+    assert exc_ac.value.details["subcode"] == "EVENT_STATUS_DISALLOWS_CANCEL"
+    assert exc_ac.value.message == "Signups cannot be cancelled in the current event status"
+
+    # Non-admin signup: SCHEDULED and ACTIVE with future slot startAt pass; past/equal start rejected.
+    signups_ops._require_self_service_window(sched_ev, future_slot, is_admin=False, action="signup")
+    signups_ops._require_self_service_window(active_ev, future_slot, is_admin=False, action="signup")
+    signups_ops._require_self_service_window(sched_ev, naive_future_slot, is_admin=False, action="signup")
+    for closed_ev in (ended_ev, final_ev, canc_ev):
+        with pytest.raises(AppError) as exc_cs:
+            signups_ops._require_self_service_window(closed_ev, future_slot, is_admin=False, action="signup")
+        assert exc_cs.value.details["subcode"] == "EVENT_STATUS_DISALLOWS_SIGNUP"
+    for bad_slot in (past_slot, equal_slot, bad_start_slot, None):
+        with pytest.raises(AppError) as exc_ps:
+            signups_ops._require_self_service_window(active_ev, bad_slot, is_admin=False, action="signup")
+        assert exc_ps.value.error_code == ErrorCode.CONFLICT
+        assert exc_ps.value.details["subcode"] == "SLOT_ALREADY_STARTED"
+        assert exc_ps.value.message == "Signups close once the shift starts."
+
+    # Non-admin cancel: SCHEDULED/ACTIVE allowed with future slot or slot=None (orphan).
+    signups_ops._require_self_service_window(sched_ev, future_slot, is_admin=False, action="cancel")
+    signups_ops._require_self_service_window(active_ev, future_slot, is_admin=False, action="cancel")
+    signups_ops._require_self_service_window(sched_ev, None, is_admin=False, action="cancel")
+    signups_ops._require_self_service_window(active_ev, None, is_admin=False, action="cancel")
+    for past_c_ev, slot_arg in (
+        (sched_ev, past_slot),
+        (active_ev, past_slot),
+        (ended_ev, None),
+        (ended_ev, future_slot),
+    ):
+        with pytest.raises(AppError) as exc_pc:
+            signups_ops._require_self_service_window(past_c_ev, slot_arg, is_admin=False, action="cancel")
+        assert exc_pc.value.details["subcode"] == "EVENT_ALREADY_STARTED"
+        assert "before the shift starts" in str(exc_pc.value)
+
+    # _append_cancel_event_bump clamps activeCount at 0 and skips slots update when idx is None.
+    uow = TransactUnitOfWork()
+    ev_row = {
+        "unitCampaignId": UC_1,
+        "showAndSellId": "EVENT#clamp-test",
+        "version": 3,
+        "slots": [{"slotId": "SLOT#c1", "activeCount": 0}],
+    }
+    slots_copy = [dict(s) for s in ev_row["slots"]]
+    assert (
+        signups_ops._append_cancel_event_bump(uow, ev_row, slots_copy, 0, "ACCOUNT#caller", "2026-10-10T20:30:00Z") == 4
+    )
+    assert slots_copy[0]["activeCount"] == 0
+    uow2 = TransactUnitOfWork()
+    assert signups_ops._append_cancel_event_bump(uow2, ev_row, [], None, "ACCOUNT#caller", "2026-10-10T20:30:00Z") == 4
+    assert not signups_ops._is_matching_commit_row({"sk": ""}, "EVENT#clamp-test", "SLOT#c1")
+
+
+def test_p10_participant_active_window_and_orphan_cancel_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    _set_clock(monkeypatch, "2026-10-10T10:00:00Z")
+    _, created = _create_event(
+        start="2026-10-10T15:00:00Z",
+        end="2026-10-10T18:00:00Z",
+        slots=[
+            {
+                "slotId": "SLOT#s1",
+                "label": "S1",
+                "startAt": "2026-10-10T15:00:00Z",
+                "endAt": "2026-10-10T16:00:00Z",
+                "capacity": 3,
+            },
+            {
+                "slotId": "SLOT#s2",
+                "label": "S2",
+                "startAt": "2026-10-10T16:00:00Z",
+                "endAt": "2026-10-10T17:00:00Z",
+                "capacity": 3,
+            },
+        ],
+    )
+    eid = created["event"]["showAndSellId"]
+    enc_e = quote(eid, safe="")
+    s1_enc = quote("SLOT#s1", safe="")
+    avery_enc = quote(AVERY_PID, safe="")
+
+    # Non-admin cancel by READ share -> 403; unknown slot non-admin signup -> 409 SLOT_ALREADY_STARTED (slot None).
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{s1_enc}/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID},
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "DELETE",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{s1_enc}/signups/{avery_enc}",
+            sub=READ_COLLABORATOR_SUB,
+        )[0]
+        == 403
+    )
+    st_late_su, late_su_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23no-such-slot/signups",
+        sub=AVERY_SUB,
+        body={"profileId": AVERY_PID},
+    )
+    assert st_late_su == 409 and late_su_body["error"]["details"]["subcode"] == "SLOT_ALREADY_STARTED"
+
+    # Move clock inside event window (eff ACTIVE) -> signup on future SLOT#s2 still allowed (201).
+    _set_clock(monkeypatch, "2026-10-10T15:30:00Z")
+    st_act_su, _ = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/slots/{quote('SLOT#s2', safe='')}/signups",
+        sub=BLAKE_SUB,
+        body={"profileId": BLAKE_PID},
+    )
+    assert st_act_su == 201
+
+    # Simulate deleted slot s1 for Avery while keeping real COMMIT# row + extra matching/unrelated commit rows.
+    ev_item = dict(_ledger().get_item(Key={"pk": UC_1, "sk": eid})["Item"])
+    remaining_slots = [dict(s) for s in ev_item["slots"] if s["slotId"] != "SLOT#s1"]
+    _ledger().put_item(Item={**ev_item, "slots": remaining_slots})
+    _ledger().update_item(
+        Key={"pk": UC_1, "sk": f"SIGNUP#{eid}#SLOT#s1#{AVERY_PID}"},
+        UpdateExpression="SET actualMinutes = :m, confirmedAt = :c, confirmedByAccountId = :cb",
+        ExpressionAttributeValues={":m": 25, ":c": "2026-10-10T15:40:00Z", ":cb": f"ACCOUNT#{ADMIN_SUB}"},
+    )
+    cpk = f"SCOUT_COMMIT#{AVERY_PID}"
+    extra_commit_sk = f"COMMIT#2026-10-09T15:00:00Z#{eid}#SLOT#s1"
+    _ledger().put_item(
+        Item={
+            "pk": cpk,
+            "sk": extra_commit_sk,
+            "showAndSellId": eid,
+            "slotId": "SLOT#s1",
+            "startAt": "2026-10-09T15:00:00Z",
+            "endAt": "2026-10-09T16:00:00Z",
+            "unitCampaignId": UC_1,
+            "status": "ACTIVE",
+        }
+    )
+    unrelated_commit_sk = "COMMIT#2026-10-11T15:00:00Z#EVENT#other#SLOT#z9"
+    _ledger().put_item(
+        Item={
+            "pk": cpk,
+            "sk": unrelated_commit_sk,
+            "showAndSellId": "EVENT#other",
+            "slotId": "SLOT#z9",
+            "startAt": "2026-10-11T15:00:00Z",
+            "endAt": "2026-10-11T16:00:00Z",
+            "unitCampaignId": UC_1,
+            "status": "ACTIVE",
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": cpk,
+            "sk": "COMMIT#legacy-no-ids",
+            "startAt": "2026-10-11T17:00:00Z",
+            "endAt": "2026-10-11T18:00:00Z",
+            "status": "CANCELLED",
+        }
+    )
+    guard_v_before = int(_ledger().get_item(Key={"pk": cpk, "sk": "GUARD"})["Item"]["version"])
+    ev_ver_before = int(_ledger().get_item(Key={"pk": UC_1, "sk": eid})["Item"]["version"])
+
+    # Participant orphan cancel (slot None) succeeds in ACTIVE event, leaves slots list alone, deletes matching COMMITs.
+    st_oc, body_oc = _call(
+        "DELETE",
+        f"/api/v1/show-and-sells/{enc_e}/slots/{s1_enc}/signups/{avery_enc}",
+        sub=AVERY_SUB,
+    )
+    assert st_oc == 200
+    assert body_oc["signup"]["status"] == "CANCELLED"
+    assert body_oc["signup"]["actualMinutes"] == 0
+    assert body_oc["signup"]["confirmedAt"] is None
+    assert body_oc["signup"]["confirmedByAccountId"] is None
+    ev_after = _ledger().get_item(Key={"pk": UC_1, "sk": eid})["Item"]
+    assert [s["slotId"] for s in ev_after["slots"]] == ["SLOT#s2"]
+    assert int(ev_after["version"]) == ev_ver_before + 1
+    su_row = _ledger().get_item(Key={"pk": UC_1, "sk": f"SIGNUP#{eid}#SLOT#s1#{AVERY_PID}"})["Item"]
+    assert su_row["status"] == "CANCELLED" and su_row["actualMinutes"] == 0
+    commit_sks = [
+        item["sk"]
+        for item in _ledger().query(KeyConditionExpression=Key("pk").eq(cpk) & Key("sk").begins_with("COMMIT#"))[
+            "Items"
+        ]
+    ]
+    assert extra_commit_sk not in commit_sks
+    assert unrelated_commit_sk in commit_sks and "COMMIT#legacy-no-ids" in commit_sks
+    assert int(_ledger().get_item(Key={"pk": cpk, "sk": "GUARD"})["Item"]["version"]) == guard_v_before + 1
+
+    # Cancel again (SIGNUP# now CANCELLED) -> 404; delete row entirely -> 404 (existing is None orphan branch).
+    assert (
+        _call("DELETE", f"/api/v1/show-and-sells/{enc_e}/slots/{s1_enc}/signups/{avery_enc}", sub=AVERY_SUB)[0] == 404
+    )
+    _ledger().delete_item(Key={"pk": UC_1, "sk": f"SIGNUP#{eid}#SLOT#s1#{AVERY_PID}"})
+    assert (
+        _call("DELETE", f"/api/v1/show-and-sells/{enc_e}/slots/{s1_enc}/signups/{avery_enc}", sub=AVERY_SUB)[0] == 404
+    )
+
+    # Member status and admin/participant edge branches formerly covered by events_slots_work tail.
+    # Remove DEVON's MEMBER row -> participant signup member is None -> 404; admin signup member None -> 409 SCOUT_NOT_ACTIVE.
+    _units().delete_item(Key={"pk": UC_1, "sk": f"MEMBER#{DEVON_PID}"})
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{quote('SLOT#s2', safe='')}/signups",
+            sub=DEVON_SUB,
+            body={"profileId": DEVON_PID},
+        )[0]
+        == 404
+    )
+    st_adm_nm, adm_nm_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/slots/{quote('SLOT#s2', safe='')}/signups",
+        sub=ADMIN_SUB,
+        body={"profileId": DEVON_PID},
+    )
+    assert st_adm_nm == 409 and adm_nm_body["error"]["details"]["subcode"] == "SCOUT_NOT_ACTIVE"
+    _seed_member(UC_1, UNIT_1, DEVON_PID, DEVON_CID, DEVON_SUB, "Devon", status="INACTIVE")
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{quote('SLOT#s2', safe='')}/signups",
+            sub=DEVON_SUB,
+            body={"profileId": DEVON_PID},
+        )[0]
+        == 403
+    )
+    st_adm_in, adm_in_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/slots/{quote('SLOT#s2', safe='')}/signups",
+        sub=ADMIN_SUB,
+        body={"profileId": DEVON_PID},
+    )
+    assert st_adm_in == 409 and adm_in_body["error"]["details"]["subcode"] == "SCOUT_NOT_ACTIVE"
+
+    # Unit admin passing participant_only=True on someone else's profile -> 404 NONE level (direct handler call).
+    req_po = _req(
+        "POST",
+        "/",
+        sub=ADMIN_SUB,
+        path_params={"showAndSellId": eid, "slotId": "SLOT#s2"},
+        body={"profileId": BLAKE_PID},
+    )
+    with pytest.raises(AppError) as exc_po:
+        signups_ops.create_slot_signup(req_po, participant_only=True)
+    assert exc_po.value.error_code == ErrorCode.NOT_FOUND
+
+    # Admin signup allowed on ENDED and REOPENED; disallowed on FINALIZED. Admin cancel disallowed on FINALIZED/CANCELLED.
+    _, ev_ended = _create_event(start="2026-10-10T09:00:00Z", end="2026-10-10T10:30:00Z", location="Ended Booth")
+    # Event create defaults slots from startAt..endAt when slots omitted; ensure ENDED via clock already past end (now 15:30).
+    ended_eid = ev_ended["event"]["showAndSellId"]
+    assert str(ev_ended["event"]["status"]) == "ENDED"
+    ended_slot_sid = str(ev_ended["event"]["slots"][0]["slotId"])
+    _ledger().update_item(
+        Key={"pk": UC_1, "sk": ended_eid},
+        UpdateExpression="SET #st = :s, startAt = :sa, endAt = :ea, slots = :sl",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={
+            ":s": "ACTIVE",
+            ":sa": "2026-10-10T08:00:00Z",
+            ":ea": "2026-10-10T09:00:00Z",
+            ":sl": [
+                {**ev_ended["event"]["slots"][0], "startAt": "2026-10-10T08:00:00Z", "endAt": "2026-10-10T08:30:00Z"}
+            ],
+        },
+    )
+    st_e_adm_su, e_adm_su_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{quote(ended_eid, safe='')}/slots/{quote(ended_slot_sid, safe='')}/signups",
+        sub=ADMIN_SUB,
+        body={"profileId": AVERY_PID},
+    )
+    assert st_e_adm_su == 201, e_adm_su_body
+    _ledger().update_item(
+        Key={"pk": UC_1, "sk": ended_eid},
+        UpdateExpression="SET #st = :s",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={":s": "REOPENED"},
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{quote(ended_eid, safe='')}/slots/{quote(ended_slot_sid, safe='')}/signups",
+            sub=ADMIN_SUB,
+            body={"profileId": CHARLIE_PID},
+        )[0]
+        == 201
+    )
+    for term_st, expected_sub in (
+        ("FINALIZED", "EVENT_STATUS_DISALLOWS_SIGNUP"),
+        ("CANCELLED", "EVENT_STATUS_DISALLOWS_SIGNUP"),
+    ):
+        _ledger().update_item(
+            Key={"pk": UC_1, "sk": ended_eid},
+            UpdateExpression="SET #st = :s",
+            ExpressionAttributeNames={"#st": "status"},
+            ExpressionAttributeValues={":s": term_st},
+        )
+        st_ts, ts_body = _call(
+            "POST",
+            f"/api/v1/show-and-sells/{quote(ended_eid, safe='')}/slots/{quote(ended_slot_sid, safe='')}/signups",
+            sub=ADMIN_SUB,
+            body={"profileId": BLAKE_PID},
+        )
+        assert st_ts == 409 and ts_body["error"]["details"]["subcode"] == expected_sub
+        st_tc, tc_body = _call(
+            "DELETE",
+            f"/api/v1/show-and-sells/{quote(ended_eid, safe='')}/slots/{quote(ended_slot_sid, safe='')}/signups/{quote(AVERY_PID, safe='')}",
+            sub=ADMIN_SUB,
+        )
+        assert st_tc == 409 and tc_body["error"]["details"]["subcode"] == "EVENT_STATUS_DISALLOWS_CANCEL"

@@ -10,7 +10,7 @@ from moto import mock_aws
 from src.utils import auth, unit_auth
 from src.utils.dynamodb import reset_dynamodb_resource, tables
 from src.utils.errors import AppError, ErrorCode
-from tests.unit.table_schemas import get_all_table_schemas
+from tests.unit.table_schemas import TABLE_NAMES, get_all_table_schemas
 
 UNITS_TABLE = "kernelworx-units-ue1-dev"
 
@@ -857,3 +857,216 @@ def test_assert_no_active_signups_query_uses_consistent_read(ddb: Any, monkeypat
     monkeypatch.setattr(unit_auth, "query_all_items", _spy)
     unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
     assert captured and captured[0].get("ConsistentRead") is True
+
+
+def test_normalize_db_profile_id_and_is_stronger_level() -> None:
+    assert unit_auth._normalize_db_profile_id(None) is None
+    assert unit_auth._normalize_db_profile_id("") is None
+    assert unit_auth._normalize_db_profile_id("   ") is None
+    assert unit_auth._normalize_db_profile_id("PROFILE#") is None
+    assert unit_auth._normalize_db_profile_id("  p1  ") == "PROFILE#p1"
+    assert unit_auth._normalize_db_profile_id("PROFILE#p2") == "PROFILE#p2"
+    assert unit_auth._normalize_db_profile_id(123) is None
+
+    assert unit_auth._is_stronger_level("READ", None) is True
+    assert unit_auth._is_stronger_level("WRITE", "READ") is True
+    assert unit_auth._is_stronger_level("READ", "WRITE") is False
+
+    levels: dict[tuple[str, str], str] = {}
+    unit_auth._record_shared_profile_level(
+        {"profileId": "p1", "ownerAccountId": "ACCOUNT#o1", "permissions": ["read"]}, levels
+    )
+    unit_auth._record_shared_profile_level(
+        {"profileId": "PROFILE#p1", "ownerAccountId": "ACCOUNT#o1", "permissions": ["WRITE"]}, levels
+    )
+    unit_auth._record_shared_profile_level(
+        {"profileId": "p1", "ownerAccountId": "ACCOUNT#o1", "permissions": ["READ"]}, levels
+    )
+    assert levels == {("ACCOUNT#o1", "PROFILE#p1"): "WRITE"}
+
+    unit_auth._record_shared_profile_level({"ownerAccountId": "ACCOUNT#o1", "permissions": ["READ"]}, levels)
+    unit_auth._record_shared_profile_level(
+        {"profileId": "p2", "ownerAccountId": "ACCOUNT#o1", "permissions": ["NONE"]}, levels
+    )
+    unit_auth._record_shared_profile_level({"profileId": "p3", "permissions": ["READ"]}, levels)
+    unit_auth._record_shared_profile_level({"profileId": "p4", "ownerAccountId": "", "permissions": ["READ"]}, levels)
+    assert len(levels) == 1
+
+    assert unit_auth._share_access_level({"permissions": ["WRITE", "READ"]}) == "WRITE"
+    assert unit_auth._share_access_level({"permissions": ["read"]}) == "READ"
+    assert unit_auth._share_access_level({"permissions": None}) is None
+
+
+def test_list_caller_accessible_profiles_owned_shares_precedence_and_sort(ddb: Any) -> None:
+    for bad in ("", "   ", "ACCOUNT#", None):
+        assert unit_auth.list_caller_accessible_profiles(bad) == []  # type: ignore[arg-type]
+
+    owner_acct = "ACCOUNT#p10-owner"
+    other_acct = "ACCOUNT#p10-other"
+    caller_sub = "p10-owner"
+    profiles_t = ddb.Table(TABLE_NAMES["profiles"])
+    shares_t = ddb.Table(TABLE_NAMES["shares"])
+
+    for pid, name in (("PROFILE#p-b", "blake"), ("PROFILE#p-a1", "Avery"), ("PROFILE#p-a2", "avery")):
+        profiles_t.put_item(Item={"ownerAccountId": owner_acct, "profileId": pid, "sellerName": name})
+    profiles_t.put_item(Item={"ownerAccountId": owner_acct, "profileId": "PROFILE#no-name"})
+
+    # Shared profiles with WRITE (lowercase), READ (dict format), and OWNER overlap.
+    profiles_t.put_item(Item={"ownerAccountId": other_acct, "profileId": "PROFILE#sh-w", "sellerName": "Aaron"})
+    profiles_t.put_item(Item={"ownerAccountId": other_acct, "profileId": "PROFILE#sh-r", "sellerName": "Zoe"})
+    shares_t.put_item(
+        Item={
+            "profileId": "PROFILE#sh-w",
+            "targetAccountId": owner_acct,
+            "ownerAccountId": other_acct,
+            "permissions": ["write"],
+        }
+    )
+    shares_t.put_item(
+        Item={
+            "profileId": "PROFILE#sh-r",
+            "targetAccountId": owner_acct,
+            "ownerAccountId": other_acct,
+            "permissions": [{"S": "read"}],
+        }
+    )
+    # A share row pointing back to a profile we also own: OWNER must win over READ.
+    shares_t.put_item(
+        Item={
+            "profileId": "PROFILE#p-b",
+            "targetAccountId": owner_acct,
+            "ownerAccountId": owner_acct,
+            "permissions": ["READ"],
+        }
+    )
+    # Distinct target profile rows for each invalid share variant so PK (profileId, targetAccountId) is unique.
+    invalid_variants = [
+        {"profileId": "PROFILE#inv1", "ownerAccountId": other_acct},
+        {"profileId": "PROFILE#inv2", "ownerAccountId": other_acct, "permissions": "READ"},
+        {"profileId": "PROFILE#inv3", "ownerAccountId": other_acct, "permissions": ["NONE"]},
+        {"profileId": "PROFILE#inv4", "permissions": ["READ"]},
+        {"profileId": "PROFILE#inv5", "ownerAccountId": "", "permissions": ["READ"]},
+        {"profileId": "PROFILE#", "ownerAccountId": other_acct, "permissions": ["READ"]},
+    ]
+    for item in invalid_variants:
+        row = {**item, "targetAccountId": owner_acct}
+        shares_t.put_item(Item=row)
+    # Stale share referencing a previous ownerAccountId: batch-get by (owner, pid) misses current profile row.
+    profiles_t.put_item(
+        Item={"ownerAccountId": "ACCOUNT#p10-new-owner", "profileId": "PROFILE#moved", "sellerName": "Moved"}
+    )
+    shares_t.put_item(
+        Item={
+            "profileId": "PROFILE#moved",
+            "targetAccountId": owner_acct,
+            "ownerAccountId": "ACCOUNT#p10-old-owner",
+            "permissions": ["WRITE"],
+        }
+    )
+
+    result = unit_auth.list_caller_accessible_profiles(caller_sub)
+    assert [str(p["profileId"]) for p, _ in result] == [
+        "PROFILE#no-name",
+        "PROFILE#sh-w",
+        "PROFILE#p-a1",
+        "PROFILE#p-a2",
+        "PROFILE#p-b",
+        "PROFILE#sh-r",
+    ]
+    levels_by_pid = {str(p["profileId"]): lvl for p, lvl in result}
+    assert levels_by_pid["PROFILE#sh-w"] == "WRITE"
+    assert levels_by_pid["PROFILE#sh-r"] == "READ"
+    assert levels_by_pid["PROFILE#p-b"] == "OWNER"
+    assert levels_by_pid["PROFILE#p-a1"] == "OWNER"
+
+    # Bare caller sub works identically to ACCOUNT#-prefixed spelling.
+    bare_result = unit_auth.list_caller_accessible_profiles(caller_sub)
+    assert bare_result == result
+
+    # Caller with only owned profiles and zero shares skips shared batch-get entirely.
+    profiles_t.put_item(Item={"ownerAccountId": "ACCOUNT#p10-solo", "profileId": "PROFILE#solo", "sellerName": "Solo"})
+    solo = unit_auth.list_caller_accessible_profiles("p10-solo")
+    assert [(str(p["profileId"]), lvl) for p, lvl in solo] == [("PROFILE#solo", "OWNER")]
+
+    # Merge helper defensive branches (profile missing profileId, batched item outside levels map).
+    best: dict[str, tuple[dict[str, Any], str]] = {}
+    unit_auth._merge_accessible_profile(best, {}, "OWNER")
+    assert best == {}
+    unit_auth._merge_batched_shared_item({"ownerAccountId": other_acct, "profileId": "PROFILE#unknown"}, {}, best)
+    assert best == {}
+
+
+def test_list_profile_uc_memberships_guards_dedup_and_gsi(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    units_t = ddb.Table(TABLE_NAMES["units"])
+    queries: list[dict[str, Any]] = []
+    orig_query = unit_auth.query_all_items
+
+    def _spy_query(table: Any, kwargs: dict[str, Any], *args: Any, **kw: Any) -> Any:
+        queries.append(kwargs)
+        return orig_query(table, kwargs, *args, **kw)
+
+    monkeypatch.setattr(unit_auth, "query_all_items", _spy_query)
+    assert unit_auth.list_profile_uc_memberships([]) == []
+    assert unit_auth.list_profile_uc_memberships(["", "   ", "PROFILE#"]) == []
+    assert queries == []
+
+    units_t.put_item(
+        Item={
+            "pk": "UC#uc-m1",
+            "sk": "MEMBER#PROFILE#p-m1",
+            "profileId": "PROFILE#p-m1",
+            "unitCampaignId": "UC#uc-m1",
+            "status": "ACTIVE",
+        }
+    )
+    units_t.put_item(
+        Item={
+            "pk": "UC#uc-m3",
+            "sk": "MEMBER#PROFILE#p-m1",
+            "profileId": "PROFILE#p-m1",
+            "unitCampaignId": "UC#uc-m3",
+            "status": "REMOVED",
+        }
+    )
+    units_t.put_item(
+        Item={
+            "pk": "UC#uc-m2",
+            "sk": "NOTE#row",
+            "profileId": "PROFILE#p-m1",
+            "unitCampaignId": "UC#uc-m2",
+            "status": "ACTIVE",
+        }
+    )
+    units_t.put_item(
+        Item={
+            "pk": "UC#uc-m1",
+            "sk": "MEMBER#PROFILE#p-other",
+            "profileId": "PROFILE#p-other",
+            "unitCampaignId": "UC#uc-m1",
+            "status": "ACTIVE",
+        }
+    )
+
+    queries.clear()
+    rows = unit_auth.list_profile_uc_memberships(["p-m1", "PROFILE#p-m1", "p-m1"])
+    assert len(queries) == 1
+    assert queries[0]["IndexName"] == "profileId-unitCampaignId-index"
+    assert {(r["pk"], r["sk"]) for r in rows} == {
+        ("UC#uc-m1", "MEMBER#PROFILE#p-m1"),
+    }
+
+    # Non-active and non-MEMBER rows and duplicate (pk, sk) dedup inside collection helper.
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    dup_row = {"pk": "UC#1", "sk": "MEMBER#P#1", "status": "ACTIVE"}
+    unit_auth._collect_profile_uc_memberships(
+        [
+            dup_row,
+            dict(dup_row),
+            {"pk": "UC#1", "sk": "OTHER#1", "status": "ACTIVE"},
+            {"pk": "UC#1", "sk": "MEMBER#P#2", "status": "REMOVED"},
+        ],
+        seen,
+        out,
+    )
+    assert out == [dup_row]

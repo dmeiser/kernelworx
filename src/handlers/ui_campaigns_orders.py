@@ -863,9 +863,6 @@ def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
     profile_id = str(campaign["profileId"])
     profile = _load_profile_row(profile_id)
     has_write_permission = role in ("OWNER", "WRITE")
-    show_opportunities_link = has_write_permission and bool(
-        resolve_active_unit_origin(str(campaign["campaignId"]), campaign).get("unitCampaignId")
-    )
     return render_ui(
         "campaigns/shell.html",
         cache_control=NO_STORE,
@@ -875,7 +872,6 @@ def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
         date_range=_format_date_range(campaign.get("startDate"), campaign.get("endDate")),
         active_tab=_active_campaign_tab(req.query_params.get("tab", "orders")),
         has_write_permission=has_write_permission,
-        show_opportunities_link=show_opportunities_link,
     )
 
 

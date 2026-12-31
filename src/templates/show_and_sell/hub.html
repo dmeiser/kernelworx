@@ -1,0 +1,45 @@
+<div class="kw-stack kw-stack--lg" id="kw-show-sells-hub" data-testid="ss-hub-page" data-include-past="{{ 'true' if include_past else 'false' }}">
+  <div class="kw-hub-header kw-page-header__row">
+    <div class="kw-page-header__main">
+      <h1 class="kw-h4 kw-page-header__title">Show &amp; Sells</h1>
+    </div>
+    <label class="kw-check-label" for="kw-hub-include-past">
+      <span class="kw-switch kw-switch--md">
+        <input type="checkbox" role="switch" id="kw-hub-include-past" data-testid="hub-include-past-switch" data-nav-checked="/show-sells/past" data-nav-unchecked="/show-sells"{% if include_past %} checked{% endif %}>
+        <span class="kw-switch-track"><span class="kw-switch-thumb"></span></span>
+      </span>
+      <span class="kw-body1">Include past Show &amp; Sells</span>
+    </label>
+  </div>
+
+  {% if events %}
+  <div class="kw-hub-grid kw-stack kw-stack--md">
+    {% for ev in events %}
+    {% set ev_bare = ev.showAndSellId | url_id %}
+    <article class="kw-ss-card" data-testid="hub-event-{{ ev_bare }}">
+      <div class="kw-ss-card__header kw-page-header__row">
+        <h2 class="kw-h6">{{ ev.locationName }}</h2>
+        <span class="kw-status-chip kw-status-chip--{{ ev.statusClass }}">{{ ev.friendlyStatus }}</span>
+      </div>
+      <div class="kw-ss-card__meta kw-stack kw-stack--xs">
+        <span class="kw-body2">{{ ev.unitDisplayName }} · {{ ev.campaignName }}</span>
+        <span class="kw-body2 kw-text-muted">{{ ev.windowDisplay }}</span>
+        <span data-testid="hub-event-availability">{{ ev.availabilityLabel }}</span>
+      </div>
+      {% if ev.scoutChips %}
+      <div class="kw-ss-card__chips kw-row">
+        {% for chip in ev.scoutChips %}
+        <span class="kw-chip kw-chip--default" data-testid="hub-event-scout-chip"><span class="kw-chip__label">{{ chip.sellerName }} · {{ chip.shiftLabel }}</span></span>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <div class="kw-ss-card__actions">
+        <a class="kw-btn kw-btn--primary kw-btn--sm" href="/show-sells/{{ ev_bare }}" data-nav="/show-sells/{{ ev_bare }}">View Shifts</a>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="kw-report-empty-note">No Show &amp; Sells match this view right now.</p>
+  {% endif %}
+</div>

@@ -1,0 +1,156 @@
+<div id="kw-hub-event-detail" class="kw-stack kw-stack--lg" data-testid="ss-hub-detail-page">
+  <div class="kw-breadcrumbs">
+    <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/show-sells" data-nav="/show-sells">Back to Show &amp; Sells</a>
+  </div>
+
+  <div class="kw-hub-header kw-card kw-page-header-card">
+    <div class="kw-card-content kw-page-header-content">
+      <div class="kw-page-header__row">
+        <div class="kw-page-header__main">
+          <h1 class="kw-h4 kw-page-header__title">{{ ev.locationName }}</h1>
+          <p class="kw-body1 kw-page-header__subtitle">{{ unit.displayName }} · {{ campaign.campaignName }}</p>
+          <p class="kw-body2 kw-text-muted">{{ ev.windowDisplay }}{% if ev.get('address') %} · {{ ev.get('address') }}{% endif %}</p>
+        </div>
+        <span class="kw-status-chip kw-status-chip--{{ ev.statusClass }}">{{ ev.friendlyStatus }}</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="kw-hub-error" class="kw-error-slot"></div>
+
+  {% if slots %}
+  <div class="kw-hub-grid kw-stack kw-stack--md">
+    {% for slot in slots %}
+    <div class="kw-slot-card kw-hub-slot-row" data-testid="hub-slot-{{ slot.slotId | url_id }}">
+      <div class="kw-slot-card__header">
+        <h2 class="kw-h6">{{ slot.timeRange }}{% if slot.openSpots == 0 %} · Full{% else %} · {{ slot.openSpots }} of {{ slot.capacity }} open{% endif %}</h2>
+      </div>
+      {% if slot.label %}
+      <p class="kw-caption kw-text-muted">{{ slot.label }}</p>
+      {% endif %}
+
+      {% if slot.mySignups %}
+      <div class="kw-hub-signups kw-stack kw-stack--sm">
+        {% for su in slot.mySignups %}
+        <div class="kw-hub-scout-row kw-row" data-testid="hub-slot-scout-{{ slot.slotId | url_id }}">
+          <span class="kw-body1">{{ su.sellerName }}</span>
+          {% if su.actualMinutes > 0 %}
+          <span class="kw-status-chip kw-status-chip--fulfilled">Confirmed: {{ su.actualMinutes }} min</span>
+          {% endif %}
+          <kw-ics-button
+            data-label="Download .ics"
+            data-show-and-sell-id="{{ ev.showAndSellId }}"
+            data-slot-id="{{ slot.slotId }}"
+            data-profile-id="{{ su.profileId }}"
+            data-summary="{{ ev.locationName }} - {{ slot.timeRange }}"
+            data-location="{{ ev.locationName }}"
+            data-address="{{ ev.get('address') or '' }}"
+            data-start-at="{{ slot.startAt }}"
+            data-end-at="{{ slot.endAt }}"
+            data-timezone="{{ unit.timezone }}"
+            data-unit-name="{{ unit.displayName }}"
+            data-campaign-name="{{ campaign.campaignName }}"
+            data-slot-label="{{ slot.label or '' }}"
+            data-slot-window="{{ slot.timeRange }}"
+          ></kw-ics-button>
+          {% if su.canWrite and slot.selfServiceOpen %}
+          <button
+            type="button"
+            class="kw-btn kw-btn--danger kw-btn--sm"
+            hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ slot.slot_bare }}/cancel"
+            hx-vals='{"profileId": "{{ su.profileId }}"}'
+            hx-target="#kw-hub-event-detail"
+            hx-swap="outerHTML"
+            hx-target-400="#kw-hub-error"
+            hx-target-403="#kw-hub-error"
+            hx-target-404="#kw-hub-error"
+            hx-target-409="#kw-hub-error"
+            hx-target-422="#kw-hub-error"
+            hx-target-error="#kw-hub-error"
+            hx-disabled-elt="this"
+          >Cancel</button>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if slot.selfServiceOpen and not slot.isFull and uc.isActive and slot.eligibleScouts %}
+      <div class="kw-hub-signup-control">
+        {% if slot.eligibleScouts | length == 1 %}
+        {% set scout = slot.eligibleScouts[0] %}
+        <button
+          type="button"
+          class="kw-btn kw-btn--primary kw-btn--sm"
+          data-testid="hub-signup-btn-{{ slot.slotId | url_id }}"
+          hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ slot.slot_bare }}/signup"
+          hx-vals='{"profileId": "{{ scout.profileId }}", "idempotencyKey": "{{ new_idempotency_key() }}"}'
+          hx-target="#kw-hub-event-detail"
+          hx-swap="outerHTML"
+          hx-target-400="#kw-hub-error"
+          hx-target-403="#kw-hub-error"
+          hx-target-404="#kw-hub-error"
+          hx-target-409="#kw-hub-error"
+          hx-target-422="#kw-hub-error"
+          hx-target-error="#kw-hub-error"
+          hx-disabled-elt="this"
+        >Sign Up {{ scout.sellerName }}</button>
+        {% else %}
+        <form
+          data-testid="hub-signup-form-{{ slot.slotId | url_id }}"
+          hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ slot.slot_bare }}/signup"
+          hx-target="#kw-hub-event-detail"
+          hx-swap="outerHTML"
+          hx-target-400="#kw-hub-error"
+          hx-target-403="#kw-hub-error"
+          hx-target-404="#kw-hub-error"
+          hx-target-409="#kw-hub-error"
+          hx-target-422="#kw-hub-error"
+          hx-target-error="#kw-hub-error"
+          hx-disabled-elt="find button[type='submit']"
+        >
+          <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+          <select class="kw-select" name="profileId" aria-label="Choose Scout for {{ slot.timeRange }}">
+            {% for scout in slot.eligibleScouts %}
+            <option value="{{ scout.profileId }}">{{ scout.sellerName }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Sign Up</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="kw-report-empty-note">No shifts have been added to this Show &amp; Sell yet.</p>
+  {% endif %}
+
+  {% if orphan_signups %}
+  <section class="kw-hub-orphans kw-stack kw-stack--sm" aria-label="Previous shifts">
+    {% for orphan in orphan_signups %}
+    <div class="kw-slot-card kw-hub-slot-row" data-testid="hub-orphan-{{ orphan.slotId | url_id }}">
+      <span class="kw-body1">Previous Shift · {{ orphan.sellerName }}</span>
+      {% if orphan.canCancel %}
+      <button
+        type="button"
+        class="kw-btn kw-btn--danger kw-btn--sm"
+        hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ orphan.slot_bare }}/cancel"
+        hx-vals='{"profileId": "{{ orphan.profileId }}"}'
+        hx-target="#kw-hub-event-detail"
+        hx-swap="outerHTML"
+        hx-target-400="#kw-hub-error"
+        hx-target-403="#kw-hub-error"
+        hx-target-404="#kw-hub-error"
+        hx-target-409="#kw-hub-error"
+        hx-target-422="#kw-hub-error"
+        hx-target-error="#kw-hub-error"
+        hx-disabled-elt="this"
+      >Cancel</button>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+</div>
