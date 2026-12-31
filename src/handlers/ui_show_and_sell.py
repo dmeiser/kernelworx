@@ -32,6 +32,7 @@ from .show_sell_signups_ops import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.domain import inventory as inv_d
     from src.storage import unit_ledger as ledger
     from src.utils import unit_auth
     from src.utils.dynamodb import batch_get_chunked, tables
@@ -54,6 +55,7 @@ if TYPE_CHECKING:  # pragma: no cover
     )
 else:  # pragma: no cover
     try:
+        from domain import inventory as inv_d
         from storage import unit_ledger as ledger
         from utils import unit_auth
         from utils.dynamodb import batch_get_chunked, tables
@@ -75,6 +77,7 @@ else:  # pragma: no cover
             with_toast,
         )
     except ModuleNotFoundError:
+        from ..domain import inventory as inv_d
         from ..storage import unit_ledger as ledger
         from ..utils import unit_auth
         from ..utils.dynamodb import batch_get_chunked, tables
@@ -770,7 +773,7 @@ def _ui_hub(req: HttpRequest) -> HttpResponse:
 
 
 def _hub_not_found() -> AppError:
-    return AppError(ErrorCode.NOT_FOUND, "Show & Sell not found")
+    return AppError(ErrorCode.NOT_FOUND, "Show & Sell event not found")
 
 
 def _load_hub_event_triplet(raw_eid: str, now: datetime) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -916,17 +919,25 @@ def _ui_hub_detail(req: HttpRequest) -> HttpResponse:
         return _hub_not_found_response()
 
 
-def _require_hub_participant_access(caller_id: str, raw_eid: str, pid: str) -> str:
+def _load_hub_event_context_or_404(raw_eid: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
     try:
         eid = common.normalize_event_id(raw_eid)
-        _, _, event = common.load_event_context(eid)
+        _, uc, event = common.load_event_context(eid)
     except AppError as exc:
         if exc.error_code != ErrorCode.NOT_FOUND:
             raise
         raise _hub_not_found() from None
-    if common.effective_status(event) == "CANCELLED":
-        raise _hub_not_found()
+    return eid, uc, event
+
+
+def _require_hub_participant_access(caller_id: str, raw_eid: str, pid: str) -> str:
     if common.check_profile_access_level(caller_id, pid) == "NONE":
+        raise _hub_not_found()
+    eid, uc, event = _load_hub_event_context_or_404(raw_eid)
+    uc_pk = str(uc["unitCampaignId"])
+    if common.get_unit_item(uc_pk, f"MEMBER#{pid}") is None:
+        raise _hub_not_found()
+    if common.effective_status(event) == "CANCELLED":
         raise _hub_not_found()
     return eid
 
@@ -935,13 +946,16 @@ def _ui_hub_signup(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     data = parse_request_data(req)
     pid = common.normalize_profile_id(data.get("profileId"))
+    slot_id = common.normalize_slot_id_param(req.path_params["slotId"])
+    idem_key = inv_d.validate_optional_idempotency_key(data.get("idempotencyKey"))
     eid = _require_hub_participant_access(caller_id, req.path_params["showAndSellId"], pid)
     payload: dict[str, Any] = {"profileId": pid}
-    _copy_opt_idempotency(payload, data)
+    if idem_key is not None:
+        payload["idempotencyKey"] = idem_key
     create_slot_signup(
         child_request(
             req,
-            path_params={"showAndSellId": eid, "slotId": req.path_params["slotId"]},
+            path_params={"showAndSellId": eid, "slotId": slot_id},
             body=payload,
         ),
         participant_only=True,
@@ -953,13 +967,14 @@ def _ui_hub_cancel(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     data = parse_request_data(req)
     pid = common.normalize_profile_id(data.get("profileId"), error_code=ErrorCode.NOT_FOUND)
+    slot_id = common.normalize_slot_id_param(req.path_params["slotId"])
     eid = _require_hub_participant_access(caller_id, req.path_params["showAndSellId"], pid)
     cancel_slot_signup(
         child_request(
             req,
             path_params={
                 "showAndSellId": eid,
-                "slotId": req.path_params["slotId"],
+                "slotId": slot_id,
                 "profileId": pid,
             },
         ),

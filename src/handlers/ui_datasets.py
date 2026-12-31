@@ -9,8 +9,8 @@ from . import show_sell_common as common
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.storage import unit_ledger as ledger
-    from src.utils import auth, ids, unit_auth
-    from src.utils.dynamodb import batch_get_chunked, tables
+    from src.utils import ids, unit_auth
+    from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
     from src.utils.jinja import url_id
@@ -19,8 +19,8 @@ if TYPE_CHECKING:  # pragma: no cover
 else:  # pragma: no cover
     try:
         from storage import unit_ledger as ledger
-        from utils import auth, ids, unit_auth
-        from utils.dynamodb import batch_get_chunked, tables
+        from utils import ids, unit_auth
+        from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from utils.jinja import url_id
@@ -28,8 +28,8 @@ else:  # pragma: no cover
         from utils.ui_helpers import render_ui
     except ModuleNotFoundError:
         from ..storage import unit_ledger as ledger
-        from ..utils import auth, ids, unit_auth
-        from ..utils.dynamodb import batch_get_chunked, tables
+        from ..utils import ids, unit_auth
+        from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from ..utils.jinja import url_id
@@ -112,7 +112,6 @@ def _show_and_sell_report_ui(req: HttpRequest) -> HttpResponse:
 
 
 _HUB_MODES = frozenset({"unit", "scout"})
-_PROFILE_LEVEL_RANK = {"": 0, "READ": 1, "WRITE": 2, "OWNER": 3}
 _HUB_NOT_FOUND_HTML = (
     '<div class="kw-stack kw-stack--lg" id="kw-campaign-reports-not-found">'
     '<div class="kw-card kw-paper--padded kw-stack">'
@@ -212,59 +211,15 @@ def _unit_options(caller_id: str) -> list[dict[str, Any]]:
     return out
 
 
-def _share_access_level(share: Mapping[str, Any]) -> str:
-    perms = set(auth.normalize_permissions(share.get("permissions", [])))
-    if "WRITE" in perms:
-        return "WRITE"
-    return "READ" if "READ" in perms else ""
-
-
-def _shared_profile_entries(
-    shares: Sequence[Mapping[str, Any]],
-) -> list[tuple[str, str, dict[str, str]]]:
-    entries: list[tuple[str, str, dict[str, str]]] = []
-    for share in shares:
-        level = _share_access_level(share)
-        owner_id, pid = _opt_str(share.get("ownerAccountId")), _opt_str(share.get("profileId"))
-        if not level or not owner_id or not pid:
-            continue
-        entries.append((pid, level, {"ownerAccountId": owner_id, "profileId": pid}))
-    return entries
-
-
 def _accessible_profiles(caller_id: str) -> list[dict[str, Any]]:
-    owned = query_all_items(
-        tables.profiles,
-        {"KeyConditionExpression": Key("ownerAccountId").eq(caller_id), "ConsistentRead": True},
-    )
-    shares = query_all_items(
-        tables.shares,
-        {"IndexName": "targetAccountId-index", "KeyConditionExpression": Key("targetAccountId").eq(caller_id)},
-    )
-    entries = _shared_profile_entries(shares)
-    fetched: dict[str, dict[str, Any]] = {}
-    merged: dict[str, tuple[str, dict[str, Any]]] = {}
-
-    def _on_profile(item: dict[str, Any]) -> None:
-        fetched[str(item["profileId"])] = item
-
-    for item in owned:
-        pid = str(item["profileId"])
-        fetched[pid] = item
-        merged[pid] = ("OWNER", item)
-
-    batch_get_chunked(tables.profiles.table_name, [entry[2] for entry in entries], _on_profile, consistent_read=True)
-    for pid, level, _key in entries:
-        cur_level = merged[pid][0] if pid in merged else ""
-        if pid in fetched and _PROFILE_LEVEL_RANK[level] > _PROFILE_LEVEL_RANK[cur_level]:
-            merged[pid] = (level, fetched[pid])
-
-    out = [
-        {"profileId": pid, "sellerName": _opt_str(item.get("sellerName")), "permission": level}
-        for pid, (level, item) in merged.items()
+    return [
+        {
+            "profileId": str(profile["profileId"]),
+            "sellerName": _opt_str(profile.get("sellerName")),
+            "permission": level,
+        }
+        for profile, level in unit_auth.list_caller_accessible_profiles(caller_id)
     ]
-    out.sort(key=lambda p: (str(p["sellerName"]).casefold(), str(p["profileId"])))
-    return out
 
 
 def _profile_campaigns(pid: str) -> list[dict[str, Any]]:
@@ -304,19 +259,27 @@ def _norm_query_id(raw: Any, ensure_fn: Callable[[str | None], str | None]) -> s
     return ensure_fn(text) if text else None
 
 
+def _resolve_explicit_option(
+    options: Sequence[dict[str, Any]],
+    id_key: str,
+    raw_id: Any,
+    ensure_fn: Callable[[str | None], str | None],
+) -> dict[str, Any]:
+    explicit = _norm_query_id(raw_id, ensure_fn)
+    chosen = {str(o[id_key]): o for o in options}.get(explicit) if explicit is not None else None
+    if chosen is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Report not found")
+    return chosen
+
+
 def _select_option(
     options: Sequence[dict[str, Any]],
     id_key: str,
     raw_id: Any,
     ensure_fn: Callable[[str | None], str | None],
 ) -> tuple[dict[str, Any] | None, bool]:
-    explicit = _norm_query_id(raw_id, ensure_fn)
-    by_id = {str(o[id_key]): o for o in options}
-    if explicit is not None:
-        chosen = by_id.get(explicit)
-        if chosen is None:
-            raise AppError(ErrorCode.NOT_FOUND, "Report not found")
-        return chosen, False
+    if raw_id is not None:
+        return _resolve_explicit_option(options, id_key, raw_id, ensure_fn), False
     if not options:
         return None, False
     return options[0], True

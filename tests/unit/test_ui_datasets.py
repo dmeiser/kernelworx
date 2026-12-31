@@ -552,44 +552,23 @@ def test_hub_helper_edge_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ui_datasets._is_unit_uc_row({"unitId": "u1"}, "UNIT#u1") is True
     assert ui_datasets._is_unit_uc_row({"unitId": "UNIT#u2"}, "UNIT#u1") is False
 
-    assert ui_datasets._share_access_level({"permissions": ["WRITE"]}) == "WRITE"
-    assert ui_datasets._share_access_level({"permissions": ["read"]}) == "READ"
-    assert ui_datasets._share_access_level({"permissions": ["ADMIN"]}) == ""
-    assert ui_datasets._share_access_level({"permissions": None}) == ""
-
-    assert ui_datasets._shared_profile_entries(
-        [
-            {"permissions": ["ADMIN"], "ownerAccountId": "a", "profileId": "p"},
-            {"permissions": ["READ"], "ownerAccountId": "", "profileId": "p"},
-            {"permissions": ["READ"], "ownerAccountId": "a", "profileId": ""},
-            {"permissions": ["WRITE"], "ownerAccountId": "a", "profileId": "p"},
-        ]
-    ) == [("p", "WRITE", {"ownerAccountId": "a", "profileId": "p"})]
-    assert ui_datasets._shared_profile_entries([]) == []
-
-    # Precedence WRITE > READ upgrade path for the same profile in duplicate share entries.
-    def _fake_query(table: Any, _kwargs: dict[str, Any]) -> list[dict[str, Any]]:
-        if table is ui_datasets.tables.profiles:
-            return []
-        return [
-            {"profileId": "PROFILE#dup", "ownerAccountId": "ACCOUNT#o", "permissions": ["READ"]},
-            {"profileId": "PROFILE#dup", "ownerAccountId": "ACCOUNT#o", "permissions": ["WRITE"]},
-        ]
-
-    def _fake_batch(_tname: str, _keys: Any, on_item: Any, *, consistent_read: bool = True) -> None:
-        assert consistent_read is True
-        on_item({"profileId": "PROFILE#dup", "sellerName": "Dup"})
-
+    # _accessible_profiles delegates cleanly to unit_auth.list_caller_accessible_profiles.
     with monkeypatch.context() as mp:
-        mp.setattr(ui_datasets, "query_all_items", _fake_query)
-        mp.setattr(ui_datasets, "batch_get_chunked", _fake_batch)
+        mp.setattr(
+            ui_datasets.unit_auth,
+            "list_caller_accessible_profiles",
+            lambda caller_id: [
+                ({"profileId": "PROFILE#dup", "sellerName": "Dup"}, "WRITE"),
+                ({"profileId": "PROFILE#blank", "sellerName": None}, "READ"),
+            ],
+        )
         merged = ui_datasets._accessible_profiles(ADMIN_ACCOUNT)
-        assert merged == [{"profileId": "PROFILE#dup", "sellerName": "Dup", "permission": "WRITE"}]
+        assert merged == [
+            {"profileId": "PROFILE#dup", "sellerName": "Dup", "permission": "WRITE"},
+            {"profileId": "PROFILE#blank", "sellerName": "", "permission": "READ"},
+        ]
 
-        def _empty_batch(_tname: str, _keys: Any, _on: Any, *, consistent_read: bool = True) -> None:
-            assert consistent_read is True
-
-        mp.setattr(ui_datasets, "batch_get_chunked", _empty_batch)
+        mp.setattr(ui_datasets.unit_auth, "list_caller_accessible_profiles", lambda _cid: [])
         assert ui_datasets._accessible_profiles(ADMIN_ACCOUNT) == []
 
     # _unit_uc_options filters rows lacking valid uc_id via monkeypatched row query.
@@ -666,6 +645,18 @@ def test_unit_campaign_and_show_and_sell_report_ui_coverage() -> None:
 
     stranger = _get(uc_path, sub="someone-else")
     assert stranger["statusCode"] == 404
+
+    # Whitespace-only explicit report IDs return 404 HTML instead of falling back to options[0].
+    for mode, key, val in (
+        ("unit", "unitId", " "),
+        ("unit", "unitCampaignId", "  "),
+        ("scout", "profileId", " "),
+        ("scout", "campaignId", "  "),
+    ):
+        resp_ws = _get("/api/ui/datasets/campaign-reports", query={"mode": mode, key: val})
+        assert resp_ws["statusCode"] == 404, (mode, key, resp_ws)
+        assert resp_ws["headers"].get("X-KW-Swap-404") == "1"
+        assert "Campaign Report Not Found" in resp_ws["body"]
 
 
 def test_campaign_report_template_has_no_inline_styles_or_unsafe_filters() -> None:

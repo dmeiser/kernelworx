@@ -441,7 +441,9 @@ function collectDoorTotals(orderLines: UnitCampaignOrderLine[]): Map<string, Sel
 
 function collectCustodyTotals(custody: UnitCampaignDataset['custody']): Map<string, number> {
   const map = new Map<string, number>();
-  for (const row of custody) addToMap(map, row.profileId, row.withScoutQty);
+  for (const row of custody) {
+    if (row.withScoutQty > 0) addToMap(map, row.profileId, row.withScoutQty);
+  }
   return map;
 }
 
@@ -564,7 +566,9 @@ function buildAssignedOpenMap(allocations: UnitCampaignDataset['allocations']): 
 
 function buildCustodyQtyMap(custody: UnitCampaignDataset['custody']): Map<string, number> {
   const map = new Map<string, number>();
-  for (const row of custody) addToMap(map, row.productId, row.withScoutQty);
+  for (const row of custody) {
+    if (row.withScoutQty > 0) addToMap(map, row.productId, row.withScoutQty);
+  }
   return map;
 }
 
@@ -845,7 +849,7 @@ export function buildScoutCampaignReport(scoutDataset: ScoutCampaignDataset): {
     sheetName: 'Credits',
   };
 
-  const custody = scoutDataset.custody;
+  const custody = scoutDataset.custody.filter((row) => row.withScoutQty > 0);
   const productNames = productNameMap(scoutDataset.products);
   const custodyTable: ReportTableModel = {
     id: 'scout-custody',
@@ -960,7 +964,7 @@ export interface UnitWeOweTabModel {
 
 export interface ShiftScreenRow {
   cells: ReportCell[];
-  icsAttrs: Record<string, string>;
+  icsAttrs: Record<string, string> | null;
 }
 
 export interface ScoutReportTablesModel {
@@ -994,9 +998,12 @@ function titleCaseStatus(raw: string): string {
     .join(' ');
 }
 
-function finalizationForEvent(finals: ReportFinalization[], eventId: string): ReportFinalization | undefined {
-  const matching = finals.filter((fin) => fin.showAndSellId === eventId);
-  return matching.find((fin) => fin.status === 'APPROVED') ?? matching[0];
+function approvedFinalizationForEvent(
+  finals: ReportFinalization[],
+  event: ReportEvent,
+): ReportFinalization | undefined {
+  if (txt(event.effectiveStatus, event.status) !== 'FINALIZED') return undefined;
+  return finals.find((fin) => fin.showAndSellId === event.showAndSellId && fin.status === 'APPROVED');
 }
 
 function paymentBreakdownForSales(sales: ReportSale[]): string {
@@ -1024,7 +1031,7 @@ type EventSalesRowStats = {
 
 function buildEventSalesRowStats(ds: UnitCampaignDataset, event: ReportEvent): EventSalesRowStats {
   const activeSales = ds.sales.filter((sale) => isActiveSale(sale) && sale.showAndSellId === event.showAndSellId);
-  const fin = finalizationForEvent(arrOf(ds.finalizations), event.showAndSellId);
+  const fin = approvedFinalizationForEvent(arrOf(ds.finalizations), event);
   const salesCents = sum(activeSales.map((sale) => sale.totalCents));
   const poolCents = fin ? fin.wholePoolCents : salesCents;
   const cashSales = sum(activeSales.filter(isCashSale).map((sale) => sale.totalCents));
@@ -1391,12 +1398,14 @@ export function buildUnitInventoryTabReport(
     title: 'Scout custody',
     fileName: 'scout-custody',
     headers: ['Scout', 'Campaign', 'Product', 'In Custody'],
-    rows: ds.custody.map((row) => [
-      txt(row.sellerName, txt(memberNames.get(row.profileId), row.profileId)),
-      txt(memberCampaigns.get(row.profileId), txt(row.unitCampaignId, txt(row.campaignId, ''))),
-      txt(row.productName, txt(names.get(row.productId), row.productId)),
-      row.withScoutQty,
-    ]),
+    rows: ds.custody
+      .filter((row) => row.withScoutQty > 0)
+      .map((row) => [
+        txt(row.sellerName, txt(memberNames.get(row.profileId), row.profileId)),
+        txt(memberCampaigns.get(row.profileId), txt(row.unitCampaignId, txt(row.campaignId, ''))),
+        txt(row.productName, txt(names.get(row.productId), row.productId)),
+        row.withScoutQty,
+      ]),
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Scout Custody',
   };
@@ -1643,11 +1652,15 @@ function buildShiftIcsAttrs(
   };
 }
 
+function canExportShiftIcs(s: ReportSignup): boolean {
+  return s.status === 'ACTIVE' && s.eventStatus !== 'CANCELLED' && Boolean(s.startAt) && Boolean(s.endAt);
+}
+
 function buildShiftScreenRow(s: ReportSignup, ds: ScoutCampaignDataset, tz: string): ShiftScreenRow {
   const slot = formatScoutSlotWindow(s.startAt, s.endAt, tz);
   return {
     cells: [txt(s.locationName, s.showAndSellId), slot, s.status, s.actualMinutes],
-    icsAttrs: buildShiftIcsAttrs(s, ds, tz, slot),
+    icsAttrs: canExportShiftIcs(s) ? buildShiftIcsAttrs(s, ds, tz, slot) : null,
   };
 }
 
@@ -1705,10 +1718,12 @@ export function buildScoutReportTables(ds: ScoutCampaignDataset): ScoutReportTab
     title: 'Scout Custody',
     fileName: `scout-${ds.campaign.campaignId}-custody`,
     headers: ['Product', 'In Custody'],
-    rows: ds.custody.map((row) => [
-      txt(row.productName, txt(productNames.get(row.productId), row.productId)),
-      row.withScoutQty,
-    ]),
+    rows: ds.custody
+      .filter((row) => row.withScoutQty > 0)
+      .map((row) => [
+        txt(row.productName, txt(productNames.get(row.productId), row.productId)),
+        row.withScoutQty,
+      ]),
     align: [ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Scout Custody',
   };

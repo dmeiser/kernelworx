@@ -1555,6 +1555,20 @@ def test_cross_partition_credit_summary_and_orphan_custody(ddb: Any, monkeypatch
     _put(ddb, "unit_campaign_ledger", _credit_summary_item("UC#uc-zero-only", cid_x, 0, {}))
     _put(ddb, "unit_campaign_ledger", _credit_summary_item("UC#uc-nonmap", cid_x, 300, "not-a-mapping"))
 
+    # Active UC custody item matching cid_x (distinct from CID_1's P_CARAMEL row).
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": UC_PK,
+            "sk": ledger.custody_sk(PID_1, "PRODUCT#active-cross"),
+            "profileId": PID_1,
+            "campaignId": cid_x,
+            "productId": "PRODUCT#active-cross",
+            "withScoutQty": 4,
+            "version": 1,
+        },
+    )
     # Orphan custody in uc_hist2: zero qty filtered, positive qty recovered with source catalog name.
     _put(
         ddb,
@@ -1616,8 +1630,10 @@ def test_cross_partition_credit_summary_and_orphan_custody(ddb: Any, monkeypatch
     assert cs["byShowAndSellId"]["ghost-ev"]["unitDisplayName"] == "Troop 77"
 
     custody_by_key = {(c["unitCampaignId"], c["productId"]): c for c in body["custody"]}
-    # Active UC custody for PID_1 is kept; recovered P_CHOC from uc_hist2 appears alongside it.
-    assert (UC_PK, P_CARAMEL) in custody_by_key and (UC_PK, P_CHOC) not in custody_by_key
+    # Active UC custody for cid_x is kept while CID_1's P_CARAMEL is filtered out; P_CHOC from uc_hist2 is recovered.
+    assert (UC_PK, "PRODUCT#active-cross") in custody_by_key
+    assert custody_by_key[(UC_PK, "PRODUCT#active-cross")]["withScoutQty"] == 4
+    assert (UC_PK, P_CARAMEL) not in custody_by_key and (UC_PK, P_CHOC) not in custody_by_key
     assert custody_by_key[(uc_hist2, P_CHOC)]["withScoutQty"] == 5
     assert custody_by_key[(uc_hist2, P_CHOC)]["productName"] == "Chocolate"
     assert (uc_hist2, P_CARAMEL) not in custody_by_key
@@ -1714,7 +1730,12 @@ def test_cross_partition_helper_edge_branches(ddb: Any, monkeypatch: pytest.Monk
         [{"pk": UC_PK, "sk": "x"}, {"pk": "UC#missing-pk2", "sk": "s"}, existing], "UC#active-other"
     ) == [existing]
 
-    active = [(UC_PK, {"productId": "PR1", "unitCampaignId": UC_PK, "withScoutQty": 1})]
+    active = [
+        (UC_PK, {"productId": "PR1", "unitCampaignId": UC_PK, "withScoutQty": 1}),
+        (UC_PK, {"productId": "PR_ZERO", "unitCampaignId": UC_PK, "campaignId": CID_1, "withScoutQty": 0}),
+        (UC_PK, {"productId": "PR_OTHER", "unitCampaignId": UC_PK, "campaignId": "CAMPAIGN#other", "withScoutQty": 3}),
+        (UC_PK, {"productId": "PR_MATCH", "unitCampaignId": UC_PK, "campaignId": CID_1, "withScoutQty": 4}),
+    ]
     others = [
         ("UC#b", {"productId": "PR1", "campaignId": CID_1, "withScoutQty": 5, "sk": "CUSTODY#x#PR1"}),
         ("UC#a", {"productId": "PR2", "campaignId": CID_1, "withScoutQty": 2, "sk": "CUSTODY#x#PR2"}),
@@ -1727,6 +1748,9 @@ def test_cross_partition_helper_edge_branches(ddb: Any, monkeypatch: pytest.Monk
     merged = rest_datasets._merge_custody_rows(active, others, CID_1)
     merged_keys = [(pk, r["productId"]) for pk, r in merged]
     assert (UC_PK, "PR1") in merged_keys and ("UC#a", "PR2") in merged_keys
+    assert (UC_PK, "PR_MATCH") in merged_keys
+    assert (UC_PK, "PR_ZERO") not in merged_keys
+    assert (UC_PK, "PR_OTHER") not in merged_keys
     assert len(merged_keys) == len(set(merged_keys))
     pr2_rows = [r for pk, r in merged if pk == "UC#a"]
     assert len(pr2_rows) == 1 and pr2_rows[0]["withScoutQty"] == 2
@@ -1822,3 +1846,72 @@ def test_product_name_and_catalog_fallbacks_via_handler(ddb: Any, monkeypatch: p
     assert len(body["custody"]) == 2
     names = {c["productId"]: c["productName"] for c in body["custody"]}
     assert names == {"PRODUCT#p-row-name": "Row Custody Name", "PRODUCT#p-id-only": "PRODUCT#p-id-only"}
+
+
+def test_unit_and_scout_datasets_filter_zero_and_mismatched_active_custody(ddb: Any) -> None:
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": UC_PK,
+            "sk": ledger.custody_sk(PID_1, "PRODUCT#returned-zero"),
+            "profileId": PID_1,
+            "campaignId": CID_1,
+            "productId": "PRODUCT#returned-zero",
+            "withScoutQty": 0,
+            "version": 2,
+        },
+    )
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": UC_PK,
+            "sk": ledger.custody_sk(PID_1, "PRODUCT#neg"),
+            "profileId": PID_1,
+            "campaignId": CID_1,
+            "productId": "PRODUCT#neg",
+            "withScoutQty": -1,
+            "version": 1,
+        },
+    )
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": UC_PK,
+            "sk": ledger.custody_sk(PID_1, "PRODUCT#other-camp"),
+            "profileId": PID_1,
+            "campaignId": "CAMPAIGN#different-camp",
+            "productId": "PRODUCT#other-camp",
+            "withScoutQty": 7,
+            "version": 1,
+        },
+    )
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": UC_PK,
+            "sk": ledger.custody_sk(PID_1, "PRODUCT#no-camp-id"),
+            "profileId": PID_1,
+            "productId": "PRODUCT#no-camp-id",
+            "withScoutQty": 2,
+            "version": 1,
+        },
+    )
+
+    st_u, _, unit_body = _resp("GET", f"/api/v1/datasets/unit-campaigns/{_enc(UC_PK)}/dataset", sub=ADMIN_SUB)
+    assert st_u == 200
+    assert all(c["withScoutQty"] > 0 for c in unit_body["custody"])
+    unit_prods = {c["productId"] for c in unit_body["custody"]}
+    assert "PRODUCT#returned-zero" not in unit_prods and "PRODUCT#neg" not in unit_prods
+    assert {"PRODUCT#other-camp", "PRODUCT#no-camp-id"} <= unit_prods
+
+    st_s, _, scout_body = _resp("GET", f"/api/v1/datasets/scout-campaigns/{_enc(CID_1)}/dataset", sub=OWNER_SUB)
+    assert st_s == 200
+    assert all(c["withScoutQty"] > 0 for c in scout_body["custody"])
+    scout_prods = {c["productId"] for c in scout_body["custody"]}
+    assert "PRODUCT#returned-zero" not in scout_prods and "PRODUCT#neg" not in scout_prods
+    assert "PRODUCT#other-camp" not in scout_prods
+    assert "PRODUCT#no-camp-id" in scout_prods

@@ -2875,4 +2875,46 @@ describe('Phase 10 report island modes', () => {
     expect(flat).toContain('Unit: Entry Unit\\nCampaign: Entry Campaign');
     expect(flat).toContain('Unit: Root Unit\\nCampaign: Root Campaign');
   });
+
+  it('scout-report mode renders "-" instead of kw-ics-button for cancelled or unscheduled shifts', async () => {
+    const ds = makeScoutIslandDs();
+    ds.mySignups.push(
+      {
+        showAndSellId: 'ev-cancelled',
+        slotId: 'slot-c',
+        profileId: 'prof-1',
+        status: 'ACTIVE',
+        actualMinutes: 0,
+        eventStatus: 'CANCELLED',
+        locationName: 'Cancelled Booth',
+        startAt: '2026-08-03T15:00:00Z',
+        endAt: '2026-08-03T16:30:00Z',
+      },
+      {
+        showAndSellId: 'ev-unscheduled',
+        slotId: 'slot-u',
+        profileId: 'prof-1',
+        status: 'ACTIVE',
+        actualMinutes: 0,
+        locationName: 'Unscheduled Booth',
+      },
+    );
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(
+      async () => new Response(JSON.stringify(ds), { status: 200 }),
+    );
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'scout-report');
+    node.setAttribute('data-campaign-id', 'c-scout');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelector('[data-testid="scout-report-generated-at"]')).not.toBeNull());
+    const shiftSection = node.querySelectorAll('section.kw-report-table-section')[4];
+    const rows = Array.from(shiftSection.querySelectorAll('tbody tr'));
+    expect(rows).toHaveLength(3);
+    expect(rows[0].querySelectorAll('kw-ics-button')).toHaveLength(1);
+    expect(rows[1].querySelectorAll('kw-ics-button')).toHaveLength(0);
+    expect(rows[1].querySelectorAll('td')[4].textContent).toBe('-');
+    expect(rows[2].querySelectorAll('kw-ics-button')).toHaveLength(0);
+    expect(rows[2].querySelectorAll('td')[4].textContent).toBe('-');
+  });
 });

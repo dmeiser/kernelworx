@@ -1898,6 +1898,66 @@ def test_wave1_sec1_uniform_404_pre_lookup_and_removed_member_cancel(ctx: ShowAn
             body={"profileId": pid_b},
         )
         assert non_mem_signup.status == 404, non_mem_signup.raw
+
+    # Phase 10 R2: Uniform 404 "Show & Sell event not found" across nonexistent, active cross-Unit,
+    # and cancelled cross-Unit events on UI hub signup/cancel, plus pre-lookup 422 on malformed idempotencyKey.
+    ev_a_cancelled = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Unit A Cancelled Booth",
+        start_at=_iso_offset(48),
+        end_at=_iso_offset(52),
+        product_ids=[sc.inv.product_id],
+    )
+    eid_a_cancelled = str(ev_a_cancelled["showAndSellId"])
+    slot_a_cancelled = str(ev_a_cancelled["slots"][0]["slotId"])
+    cancel_ev = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid_a_cancelled)}/cancel",
+        token=sc.inv.owner.id_token,
+        body={"expectedVersion": int(ev_a_cancelled["version"]), "reason": "Weather"},
+    )
+    assert cancel_ev.status == 200, cancel_ev.raw
+
+    for probe_eid, probe_slot in (
+        (missing_event, slot_a),
+        (eid_a, slot_a),
+        (eid_a_cancelled, slot_a_cancelled),
+    ):
+        for suffix in ("signup", "cancel"):
+            probe_resp = _form_request(
+                ctx,
+                "POST",
+                f"/api/ui/show-and-sells/hub/{_seg(probe_eid)}/slots/{_seg(probe_slot)}/{suffix}",
+                token=unit_b_parent.id_token,
+                form={"profileId": pid_b},
+                htmx=False,
+            )
+            assert probe_resp.status == 404, probe_resp.raw
+            assert probe_resp.body["message"] == "Show & Sell event not found", probe_resp.raw
+
+    for probe_eid in (eid_a, missing_event):
+        bad_idem_json = _form_request(
+            ctx,
+            "POST",
+            f"/api/ui/show-and-sells/hub/{_seg(probe_eid)}/slots/{_seg(slot_a)}/signup",
+            token=unit_b_parent.id_token,
+            form={"profileId": pid_b, "idempotencyKey": "bad#idem"},
+            htmx=False,
+        )
+        assert bad_idem_json.status == 400, bad_idem_json.raw
+        assert bad_idem_json.body["errorCode"] == "INVALID_INPUT", bad_idem_json.raw
+
+        bad_idem_htmx = _form_request(
+            ctx,
+            "POST",
+            f"/api/ui/show-and-sells/hub/{_seg(probe_eid)}/slots/{_seg(slot_a)}/signup",
+            token=unit_b_parent.id_token,
+            form={"profileId": pid_b, "idempotencyKey": "bad#idem"},
+            htmx=True,
+        )
+        assert bad_idem_htmx.status == 422, bad_idem_htmx.raw
+        assert "idempotencyKey contains invalid characters" in bad_idem_htmx.raw, bad_idem_htmx.raw
         assert non_mem_signup.body["message"] == "Show & Sell event not found", non_mem_signup.raw
         non_mem_cancel = ctx.request(
             "DELETE",

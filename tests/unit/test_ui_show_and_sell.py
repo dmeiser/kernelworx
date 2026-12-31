@@ -3225,13 +3225,15 @@ def test_hub_signup_and_cancel_flows_and_error_matrix(monkeypatch: pytest.Monkey
     assert _ui("POST", can_path, sub=PARENT_SUB, json_body={"profileId": SCOUT_3})["statusCode"] == 200
     assert _ui("POST", can_path, sub=PARENT_SUB, form={"profileId": SCOUT_3})["statusCode"] == 404
 
-    # Non-member accessible profile -> 404 on both signup and cancel (non-member MEMBER row absent).
+    # Non-member accessible profile -> uniform 404 "Show & Sell event not found" on signup & cancel.
     non_mem_pid = "PROFILE#non-mem-hub"
     _table("profiles").put_item(
         Item={"ownerAccountId": f"ACCOUNT#{PARENT_SUB}", "profileId": non_mem_pid, "sellerName": "NonMem"}
     )
-    assert _ui("POST", su_path, sub=PARENT_SUB, form={"profileId": non_mem_pid})["statusCode"] == 404
-    assert _ui("POST", can_path, sub=PARENT_SUB, form={"profileId": non_mem_pid})["statusCode"] == 404
+    for action in ("signup", "cancel"):
+        r_non_mem = _ui("POST", _hub_urls(eid, "SLOT#act-fut", action), sub=PARENT_SUB, form={"profileId": non_mem_pid})
+        assert r_non_mem["statusCode"] == 404
+        assert json.loads(r_non_mem["body"])["message"] == "Show & Sell event not found"
 
     # Profile with NONE access for caller -> 404 in pre-check.
     assert _ui("POST", su_path, sub=OUTSIDER_SUB, form={"profileId": SCOUT_1})["statusCode"] == 404
@@ -3243,10 +3245,31 @@ def test_hub_signup_and_cancel_flows_and_error_matrix(monkeypatch: pytest.Monkey
     assert _ui("POST", su_path, sub=PARENT_SUB, form={})["statusCode"] == 422
     assert _ui("POST", can_path, sub=PARENT_SUB, form={})["statusCode"] == 404
 
+    # Malformed slotId rejected 404 before DB lookup on both signup and cancel.
+    for action in ("signup", "cancel"):
+        bad_slot_url = f"/api/ui/show-and-sells/hub/{quote(eid, safe='')}/slots/bad%23slot/{action}"
+        r_bad_slot = _ui("POST", bad_slot_url, sub=PARENT_SUB, form={"profileId": SCOUT_1})
+        assert r_bad_slot["statusCode"] == 404
+        assert json.loads(r_bad_slot["body"])["message"] == "slotId is invalid"
+
+    # Malformed idempotencyKey rejected 422 before DB lookup regardless of event existence.
+    missing_eid = "EVENT#00000000-0000-0000-0000-000000000000"
+    for probe_eid in (eid, missing_eid):
+        r_bad_idem = _ui(
+            "POST",
+            _hub_urls(probe_eid, "SLOT#act-fut", "signup"),
+            sub=PARENT_SUB,
+            form={"profileId": SCOUT_1, "idempotencyKey": "bad#key"},
+        )
+        assert r_bad_idem["statusCode"] == 422
+        assert "idempotencyKey contains invalid characters" in r_bad_idem["body"]
+
     # Missing event, invalid event syntax, missing slot -> 404 / 404 / 409 (signup slot None for non-admin).
     for action in ("signup", "cancel"):
-        missing_url = _hub_urls("EVENT#00000000-0000-0000-0000-000000000000", "SLOT#act-fut", action)
-        assert _ui("POST", missing_url, sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"] == 404
+        missing_url = _hub_urls(missing_eid, "SLOT#act-fut", action)
+        r_miss = _ui("POST", missing_url, sub=PARENT_SUB, form={"profileId": SCOUT_1})
+        assert r_miss["statusCode"] == 404
+        assert json.loads(r_miss["body"])["message"] == "Show & Sell event not found"
         bad_id_url = f"/api/ui/show-and-sells/hub/EVENT%23/slots/{fut_bare}/{action}"
         assert _ui("POST", bad_id_url, sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"] == 404
     assert (
@@ -3306,6 +3329,64 @@ def test_hub_cancelled_event_post_404_and_non_404_propagation(monkeypatch: pytes
         _ui("POST", _hub_urls(eid, "SLOT#cl-1", "cancel"), sub=PARENT_SUB, form={"profileId": SCOUT_1})["statusCode"]
         == 404
     )
+
+    # Phase 10 R2: Uniform 404 "Show & Sell event not found" across nonexistent, active cross-Unit,
+    # and cancelled cross-Unit events for caller-owned non-member & READ-shared non-member profiles.
+    non_mem_pid = "PROFILE#non-mem-uniform"
+    _table("profiles").put_item(
+        Item={"ownerAccountId": f"ACCOUNT#{PARENT_SUB}", "profileId": non_mem_pid, "sellerName": "NonMemUniform"}
+    )
+    _table("shares").put_item(
+        Item={
+            "ownerAccountId": f"ACCOUNT#{PARENT_SUB}",
+            "profileId": non_mem_pid,
+            "targetAccountId": f"ACCOUNT#{READ_SUB}",
+            "permissions": ["READ"],
+        }
+    )
+    active_ev = _create_event(
+        location="Active Cross Unit",
+        start_at="2026-03-01T16:00:00Z",
+        end_at="2026-03-01T20:00:00Z",
+        product_ids=[],
+        slots=[
+            {"slotId": "SLOT#ac-1", "startAt": "2026-03-01T16:00:00Z", "endAt": "2026-03-01T17:00:00Z", "capacity": 2}
+        ],
+    )
+    missing_eid = "EVENT#00000000-0000-0000-0000-000000000000"
+    for caller_sub in (PARENT_SUB, READ_SUB):
+        for probe_eid in (missing_eid, active_ev["showAndSellId"], eid):
+            for action in ("signup", "cancel"):
+                resp = _ui(
+                    "POST",
+                    _hub_urls(probe_eid, "SLOT#cl-1", action),
+                    sub=caller_sub,
+                    form={"profileId": non_mem_pid},
+                )
+                assert resp["statusCode"] == 404
+                assert json.loads(resp["body"])["message"] == "Show & Sell event not found"
+
+    # Unowned profileId returns 404 before load_event_context is invoked.
+    load_calls: list[str] = []
+
+    def _spy_load(raw_eid: str) -> Any:
+        load_calls.append(raw_eid)
+        raise AssertionError("load_event_context must not be called for unowned profile")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(common, "load_event_context", _spy_load)
+        for action in ("signup", "cancel"):
+            r_unowned = _ui("POST", _hub_urls(eid, "SLOT#cl-1", action), sub=OUTSIDER_SUB, form={"profileId": SCOUT_1})
+            assert r_unowned["statusCode"] == 404
+            assert json.loads(r_unowned["body"])["message"] == "Show & Sell event not found"
+        r_bad_idem_pre = _ui(
+            "POST",
+            _hub_urls(eid, "SLOT#cl-1", "signup"),
+            sub=PARENT_SUB,
+            form={"profileId": SCOUT_1, "idempotencyKey": "bad#key"},
+        )
+        assert r_bad_idem_pre["statusCode"] == 422
+    assert load_calls == []
 
     # Non-NOT_FOUND AppError in _require_hub_participant_access load_event_context propagates -> 403.
     def _raise_forbidden(raw_eid: str) -> Any:

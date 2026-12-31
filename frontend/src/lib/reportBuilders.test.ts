@@ -1122,7 +1122,7 @@ describe('Phase 10 report builders', () => {
     });
     const model = buildUnitShowSellTabReport(ds);
     expect(model.summary.map((m) => [m.label, m.value])).toEqual([
-      ['Total Pool', '$140.00'],
+      ['Total Pool', '$110.00'],
       ['Total Sales', '$100.00'],
       ['Confirmed Minutes', '45'],
     ]);
@@ -1483,10 +1483,17 @@ describe('Phase 10 report builders', () => {
     expect(model.custodyTable.headers).toEqual(['Product', 'In Custody']);
     expect(model.shiftsTable.headers).toEqual(['Event', 'Slot', 'Status', 'Confirmed Min']);
     expect(model.shiftRows).toHaveLength(7);
-    expect(model.shiftRows[0].icsAttrs['data-unit-name']).toBe('Pack 149');
-    expect(model.shiftRows[0].icsAttrs['data-campaign-name']).toBe('Fall Sale');
-    expect(model.shiftRows[0].icsAttrs['data-slot-label']).toBe('Morning');
-    expect(model.shiftRows[1].icsAttrs['data-slot-id']).toBe('shift');
+    expect(model.shiftRows[0].icsAttrs).not.toBeNull();
+    expect(model.shiftRows[0].icsAttrs!['data-unit-name']).toBe('Pack 149');
+    expect(model.shiftRows[0].icsAttrs!['data-campaign-name']).toBe('Fall Sale');
+    expect(model.shiftRows[0].icsAttrs!['data-slot-label']).toBe('Morning');
+    expect(model.shiftRows[1].icsAttrs).not.toBeNull();
+    expect(model.shiftRows[1].icsAttrs!['data-slot-id']).toBe('shift');
+    expect(model.shiftRows[2].icsAttrs).not.toBeNull();
+    expect(model.shiftRows[3].icsAttrs).toBeNull();
+    expect(model.shiftRows[4].icsAttrs).toBeNull();
+    expect(model.shiftRows[5].icsAttrs).toBeNull();
+    expect(model.shiftRows[6].icsAttrs).toBeNull();
     expect(model.csvTables).toHaveLength(5);
     expect(model.xlsxTables.map((t) => t.sheetName)).toEqual([
       'Individual Sales',
@@ -1545,5 +1552,130 @@ describe('Phase 10 report builders', () => {
     );
     expect(nullSummary.summary.map((m) => m.value)).toEqual(['$0.00', '$0.00', '$0.00']);
     expect(nullSummary.approvedCreditsTable.rows).toEqual([]);
+  });
+
+  it('excludes zero-qty returned custody rows across unit and scout report builders', () => {
+    const unitDs = makeUnitDataset({
+      members: [{ profileId: 'pr-a', sellerName: 'Avery', status: 'ACTIVE' }],
+      balances: [{ productId: 'p1', kernelPhysicalQty: 10, soldInPossessionQty: 0, councilOnOrderQty: 0 }],
+      custody: [
+        { profileId: 'pr-a', productId: 'p1', withScoutQty: 3 },
+        { profileId: 'pr-a', productId: 'p2', withScoutQty: 0 },
+        { profileId: 'pr-a', productId: 'p-zero-only', withScoutQty: 0 },
+        { profileId: 'pr-removed-zero', productId: 'p1', withScoutQty: 0, sellerName: 'Zero Scout' },
+      ],
+    });
+    const seller = buildSellerReport(unitDs, []);
+    expect(seller.rows.map((r) => r[0])).toEqual(['Avery']);
+    expect(seller.rows[0][4]).toBe(3);
+
+    const sellerTab = buildUnitSellerTabReport(unitDs, []);
+    expect(sellerTab.summaryTable.rows.map((r) => r[0])).toEqual(['Avery']);
+
+    const inv = buildInventoryAndCouncilReport(unitDs, []);
+    expect(inv.rows.map((r) => r[0])).toEqual(['Caramel Corn', 'Butter Popcorn']);
+    expect(inv.rows[0][7]).toBe(3);
+    expect(inv.rows[1][7]).toBe(0);
+
+    const invTab = buildUnitInventoryTabReport(unitDs, []);
+    expect(invTab.custodyTable.rows).toEqual([['Avery', '', 'Caramel Corn', 3]]);
+
+    const scoutDs = makeScoutDataset({
+      custody: [
+        { profileId: 'prof-1', productId: 'p1', withScoutQty: 2 },
+        { profileId: 'prof-1', productId: 'p2', withScoutQty: 0 },
+      ],
+    });
+    expect(buildScoutCampaignReport(scoutDs).custodyTable.rows).toEqual([['Caramel Corn', 2]]);
+    expect(buildScoutReportTables(scoutDs).custodyTable.rows).toEqual([['Caramel Corn', 2]]);
+  });
+
+  it('uses live sales and cash math for REOPENED events with SUSPENDED v1 and unapproved FINALIZED events', () => {
+    const ds = makeUnitDataset({
+      events: [
+        { ...makeEvent('ev-reopened', 'Reopened Booth', 'REOPENED') },
+        { ...makeEvent('ev-fin-no-app', 'Fin Unapproved', 'FINALIZED') },
+      ],
+      sales: [
+        {
+          saleId: 's1',
+          showAndSellId: 'ev-reopened',
+          saleAt: '2026-07-15T16:00:00Z',
+          status: 'ACTIVE',
+          lineItems: [],
+          totalCents: 3000,
+          paymentMethod: 'Cash',
+        },
+        {
+          saleId: 's2',
+          showAndSellId: 'ev-reopened',
+          saleAt: '2026-07-15T16:30:00Z',
+          status: 'ACTIVE',
+          lineItems: [],
+          totalCents: 2000,
+          paymentMethod: 'Venmo',
+        },
+        {
+          saleId: 's3',
+          showAndSellId: 'ev-fin-no-app',
+          saleAt: '2026-07-15T17:00:00Z',
+          status: 'ACTIVE',
+          lineItems: [],
+          totalCents: 1500,
+          paymentMethod: 'Cash',
+        },
+      ],
+      finalizations: [
+        {
+          versionNumber: 1,
+          status: 'SUSPENDED',
+          wholePoolCents: 9999,
+          showAndSellId: 'ev-reopened',
+          cash: {
+            calculatedExpectedCashCents: 9999,
+            manualAdjustmentCents: 500,
+            adjustedExpectedCashCents: 10499,
+            actualCashCents: 8000,
+            discrepancyCents: -2499,
+          },
+        } as UnitCampaignDataset['finalizations'][number],
+        {
+          versionNumber: 1,
+          status: 'SUSPENDED',
+          wholePoolCents: 4444,
+          showAndSellId: 'ev-fin-no-app',
+        } as UnitCampaignDataset['finalizations'][number],
+      ],
+      signups: [],
+    });
+    const model = buildUnitShowSellTabReport(ds);
+    expect(model.summary.map((m) => [m.label, m.value])).toEqual([
+      ['Total Pool', '$65.00'],
+      ['Total Sales', '$65.00'],
+      ['Confirmed Minutes', '0'],
+    ]);
+    expect(model.screenTable.rows[0]).toEqual([
+      'Reopened Booth',
+      'Reopened',
+      '$50.00',
+      '$50.00',
+      '$30.00',
+      '$0.00',
+      '-$30.00',
+      0,
+      'Cash $30.00, Venmo $20.00',
+    ]);
+    expect(model.csvTable.rows[0][12]).toBe('$0.00');
+    expect(model.screenTable.rows[1]).toEqual([
+      'Fin Unapproved',
+      'Finalized',
+      '$15.00',
+      '$15.00',
+      '$15.00',
+      '$0.00',
+      '-$15.00',
+      0,
+      'Cash $15.00',
+    ]);
   });
 });

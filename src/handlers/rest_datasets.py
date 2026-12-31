@@ -456,6 +456,10 @@ def _show_sell_live_response(
     return json_response(payload, cache_control=_NO_STORE)
 
 
+def _positive_custody_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [r for r in _sk_prefix(rows, "CUSTODY#") if ledger.as_int(r.get("withScoutQty")) > 0]
+
+
 def get_unit_campaign_dataset(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     meta, uc, uc_pk = _load_uc_admin_context(caller_id, req.path_params["unitCampaignId"])
@@ -474,7 +478,7 @@ def get_unit_campaign_dataset(req: HttpRequest) -> HttpResponse:
             "products": products,
             "members": members,
             "balances": _map_mappings(_sk_prefix(rows, "BAL#"), _format_balance_row),
-            "custody": _map_mappings(_sk_prefix(rows, "CUSTODY#"), _format_custody_row),
+            "custody": _map_mappings(_positive_custody_rows(rows), _format_custody_row),
             "events": _format_event_rows(event_rows),
             "allocations": _map_mappings(_sk_prefix(rows, "ALLOC#"), lambda r: _format_alloc_row(r, products_by_id)),
             "signups": _format_signup_rows(_sk_prefix(rows, "SIGNUP#"), names),
@@ -700,6 +704,11 @@ def _custody_group_key(pk: str, row: Mapping[str, Any]) -> tuple[str, str]:
     return (_first_str(row.get("unitCampaignId"), pk), _first_str(row.get("productId")))
 
 
+def _is_active_custody(row: Mapping[str, Any], cid: str) -> bool:
+    row_cid = row.get("campaignId")
+    return ledger.as_int(row.get("withScoutQty")) > 0 and (not row_cid or row_cid == cid)
+
+
 def _is_recoverable_custody(row: Mapping[str, Any], cid: str) -> bool:
     return row.get("campaignId") == cid and ledger.as_int(row.get("withScoutQty")) > 0
 
@@ -711,7 +720,8 @@ def _merge_custody_rows(
 ) -> list[tuple[str, Mapping[str, Any]]]:
     merged: dict[tuple[str, str], tuple[str, Mapping[str, Any]]] = {}
     for pk, row in active_pairs:
-        merged[_custody_group_key(pk, row)] = (pk, row)
+        if _is_active_custody(row, cid):
+            merged[_custody_group_key(pk, row)] = (pk, row)
     for pk, row in sorted(other_pairs, key=lambda p: (p[0], _first_str(p[1].get("sk")))):
         if _is_recoverable_custody(row, cid):
             merged.setdefault(_custody_group_key(pk, row), (pk, row))

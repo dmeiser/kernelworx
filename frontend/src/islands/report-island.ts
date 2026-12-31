@@ -496,6 +496,10 @@ function createIcsButtonElement(attrs: Record<string, string>): HTMLElement {
   return host;
 }
 
+function buildShiftCalendarCell(icsAttrs: Record<string, string> | null): HTMLTableCellElement {
+  return icsAttrs ? el('td', { children: [createIcsButtonElement(icsAttrs)] }) : el('td', { text: '-' });
+}
+
 function buildScoutShiftsTable(report: ScoutReportTablesModel): HTMLDivElement {
   const headers = [...report.shiftsTable.headers, 'Calendar'];
   const headRow = el('tr', {
@@ -503,7 +507,7 @@ function buildScoutShiftsTable(report: ScoutReportTablesModel): HTMLDivElement {
   });
   const rows = report.shiftRows.map((shiftRow) => {
     const cells = shiftRow.cells.map((cell) => el('td', { text: cellText(cell) }));
-    cells.push(el('td', { children: [createIcsButtonElement(shiftRow.icsAttrs)] }));
+    cells.push(buildShiftCalendarCell(shiftRow.icsAttrs));
     return el('tr', { children: cells });
   });
   return el('div', {
