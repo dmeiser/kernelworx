@@ -1211,17 +1211,37 @@ function detectBrowserTimezone(): string {
   }
 }
 
-function applyAutoTimezoneIn(root: ParentNode): void {
-  const input = root.querySelector<HTMLInputElement>('input[name="timezone"][data-auto-timezone]');
-  if (input && input.dataset.tzTouched !== '1') {
-    input.value = detectBrowserTimezone();
+const AUTO_TIMEZONE_SELECTOR = '[name="timezone"][data-auto-timezone]';
+
+function isAutoTimezoneField(target: Element | null): target is HTMLInputElement | HTMLSelectElement {
+  return (
+    (target instanceof HTMLInputElement || target instanceof HTMLSelectElement) &&
+    target.matches(AUTO_TIMEZONE_SELECTOR)
+  );
+}
+
+function selectTimezoneOption(select: HTMLSelectElement, timezone: string): void {
+  let option = Array.from(select.options).find((opt) => opt.value === timezone);
+  if (!option) {
+    option = new Option(timezone, timezone);
+    select.appendChild(option);
   }
+  option.selected = true;
+}
+
+function applyAutoTimezoneIn(root: ParentNode): void {
+  const field = root.querySelector(AUTO_TIMEZONE_SELECTOR);
+  if (!isAutoTimezoneField(field) || field.dataset.tzTouched === '1') return;
+  const timezone = detectBrowserTimezone();
+  if (field instanceof HTMLSelectElement) {
+    selectTimezoneOption(field, timezone);
+    return;
+  }
+  field.value = timezone;
 }
 
 function markTimezoneTouched(target: Element): void {
-  if (target instanceof HTMLInputElement && target.matches('input[name="timezone"][data-auto-timezone]')) {
-    target.dataset.tzTouched = '1';
-  }
+  if (isAutoTimezoneField(target)) target.dataset.tzTouched = '1';
 }
 
 function runDialogOpenEnhancements(root: ParentNode): void {

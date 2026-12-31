@@ -1050,6 +1050,29 @@ function councilNeedBasisShortLabel(basis: string): string {
   return basis === 'AFTER_ASSIGNMENTS' ? 'After Assignments' : 'Physical Stock';
 }
 
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+const REPORT_DATE_FORMAT: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  timeZone: 'UTC',
+};
+
+function parseIsoDatePrefix(raw: string): Date | null {
+  const match = ISO_DATE_PREFIX_RE.exec(raw);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return date.toISOString().slice(0, 10) === `${match[1]}-${match[2]}-${match[3]}` ? date : null;
+}
+
+export function formatReportDate(raw?: string | null): string {
+  if (!raw || !raw.trim()) return '';
+  const trimmed = raw.trim();
+  const date = parseIsoDatePrefix(trimmed) ?? new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return raw;
+  return date.toLocaleDateString('en-US', REPORT_DATE_FORMAT);
+}
+
 export function titleCaseStatus(raw: string): string {
   return raw
     .toLowerCase()
@@ -1163,8 +1186,8 @@ function totalsMetricTable(
 export function buildUnitShowSellTabReport(ds: UnitCampaignDataset): UnitShowSellTabModel {
   const stats = ds.events.map((event) => buildEventSalesRowStats(ds, event));
   const summary: ReportSummaryMetric[] = [
-    { label: 'Approved Pool', value: formatCents(sum(stats.map((s) => s.poolCents))) },
-    { label: 'Recorded Sales', value: String(sum(stats.map((s) => s.saleCount))), emphasis: true },
+    { label: 'Approved Pool', value: formatCents(sum(stats.map((s) => s.poolCents))), emphasis: true },
+    { label: 'Recorded Sales', value: String(sum(stats.map((s) => s.saleCount))) },
     { label: 'Confirmed Minutes', value: String(sum(stats.map((s) => s.confirmedMin))) },
   ];
   const headers = [
@@ -1254,18 +1277,34 @@ function unitPriceCentsForLine(item: ReportOrderLineItem): number {
   return item.quantity > 0 ? Math.round(lineItemCents(item) / item.quantity) : 0;
 }
 
+function compareStringsDesc(a: string, b: string): number {
+  if (a === b) return 0;
+  return a > b ? -1 : 1;
+}
+
+function orderLineSortKey(order: UnitCampaignOrderLine): string {
+  return order.orderSortKey || order.orderDate || '';
+}
+
+function compareOrderLinesNewestFirst(a: UnitCampaignOrderLine, b: UnitCampaignOrderLine): number {
+  const bySortKey = compareStringsDesc(orderLineSortKey(a), orderLineSortKey(b));
+  if (bySortKey !== 0) return bySortKey;
+  return compareStringsDesc(txt(a.orderId, ''), txt(b.orderId, ''));
+}
+
 function buildOrderDetailRows(orderLines: UnitCampaignOrderLine[]): ReportCell[][] {
+  const sorted = [...orderLines].sort(compareOrderLinesNewestFirst);
   const orderNumbers = new Map<string, number>();
-  for (const [index, order] of orderLines.entries()) {
+  for (const [index, order] of sorted.entries()) {
     const key = order.orderId ? order.orderId : `row:${index}`;
     if (!orderNumbers.has(key)) orderNumbers.set(key, orderNumbers.size + 1);
   }
-  return orderLines.flatMap((order, index) => {
+  return sorted.flatMap((order, index) => {
     const key = order.orderId ? order.orderId : `row:${index}`;
     const orderLabel = `#${orderNumbers.get(key)}`;
     return order.lineItems.map((item) => [
       orderLabel,
-      order.orderDate,
+      formatReportDate(order.orderDate),
       order.sellerName,
       item.productName,
       item.quantity,

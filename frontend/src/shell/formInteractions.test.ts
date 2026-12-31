@@ -2811,3 +2811,52 @@ describe('shell/formInteractions', () => {
     first.dispatchEvent(new Event('input', { bubbles: true }));
   });
 });
+
+describe('formInteractions auto-timezone select support', () => {
+  it('auto-fills a select timezone option, avoids duplicate options, and respects change touches', () => {
+    const cleanup = installFormInteractions();
+    const baseOptions = new Intl.DateTimeFormat().resolvedOptions();
+    const tzSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions');
+    tzSpy.mockReturnValue({ ...baseOptions, timeZone: 'Pacific/Auckland' });
+
+    document.body.innerHTML = `
+      <dialog id="tz-select-dialog">
+        <form>
+          <select name="timezone" data-auto-timezone>
+            <option value="UTC">UTC</option>
+            <option value="America/Denver">America/Denver</option>
+          </select>
+          <div name="timezone" data-auto-timezone id="fake-tz-field"></div>
+          <input name="other-tz" data-auto-timezone value="UTC" id="wrong-name-input">
+        </form>
+      </dialog>
+      <button id="open-tz-select" data-dialog-open="tz-select-dialog">Open</button>
+    `;
+    const dialog = document.getElementById('tz-select-dialog')!;
+    const select = dialog.querySelector<HTMLSelectElement>('select[name="timezone"]')!;
+
+    document.getElementById('open-tz-select')!.click();
+    expect(select.value).toBe('Pacific/Auckland');
+    expect(select.options).toHaveLength(3);
+
+    // Re-opening untouched select finds the existing option without appending a duplicate.
+    dialog.dispatchEvent(new CustomEvent('kw:dialog-opened', { bubbles: true }));
+    expect(select.options).toHaveLength(3);
+    expect(select.value).toBe('Pacific/Auckland');
+
+    // Changing the select via a change event marks tzTouched and preserves manual choice.
+    select.value = 'America/Denver';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(select.dataset.tzTouched).toBe('1');
+    document.getElementById('open-tz-select')!.click();
+    expect(select.value).toBe('America/Denver');
+
+    // Non-input/non-select and differently named controls do not get marked touched.
+    const fakeField = document.getElementById('fake-tz-field')!;
+    fakeField.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(fakeField.getAttribute('data-tz-touched')).toBeNull();
+
+    tzSpy.mockRestore();
+    cleanup();
+  });
+});

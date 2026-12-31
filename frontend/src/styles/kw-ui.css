@@ -8251,3 +8251,156 @@ dialog.kw-dialog > form.kw-dialog__body {
   margin: 0 8px;
   color: #4a4a4a;
 }
+
+.kw-slot-grid {
+  grid-template-columns: 1fr;
+}
+
+dialog.kw-dialog > form.kw-dialog__body {
+  padding-bottom: 24px;
+}
+
+.kw-dialog__body > .kw-dialog-actions:last-child,
+.kw-dialog__body > .kw-dialog__actions:last-child {
+  padding-bottom: 12px;
+  margin-bottom: 8px;
+}
+
+.kw-order-fulfillment-card {
+  border: 1px solid #d4d4d4;
+  border-radius: var(--kw-radius-md);
+}
+
+.kw-order-fulfillment-card .kw-chip--default {
+  background-color: #f0f2f5;
+  border-color: #d0d5dd;
+  color: #2b2b2b;
+}
+
+.kw-hub-detail__title-row {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kw-hub-scout-row__identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.kw-hub-scout-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.kw-status-chip--scheduled {
+  background-color: #f3eefe;
+  border-color: #c8b6f2;
+  color: #3b1d7a;
+}
+
+.kw-status-chip--active,
+.kw-status-chip--open {
+  background-color: #e8f4fd;
+  border-color: #b5d6f0;
+  color: #003865;
+}
+
+.kw-status-chip--ended,
+.kw-status-chip--reopened {
+  border-color: #e8c796;
+}
+
+.kw-status-chip--finalized,
+.kw-status-chip--fulfilled,
+.kw-status-chip--closed {
+  border-color: #a9d6b0;
+}
+
+.kw-status-chip--cancelled,
+.kw-status-chip--suspended {
+  border-color: #e8b4bc;
+}
+
+.kw-status-chip--default,
+.kw-status-chip--pending {
+  border-color: #d0d5dd;
+}
+
+@media (min-width: 900px) {
+  .kw-report-summary-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .kw-stat-grid-4.kw-stat-grid-5 > .kw-paper:last-child:nth-child(odd),
+  .kw-fin-tiles > .kw-fin-tile:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+.kw-reports-table-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.kw-reports-joined-orders-card {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.kw-reports-joined-orders-card .kw-reports-table-header {
+  margin-bottom: 0;
+}
+
+.kw-reports-joined-orders-card .kw-reports-toggle {
+  margin-bottom: 0;
+}
+
+.kw-reports-joined-orders-card .kw-reports-table-header + .kw-reports-table-scroll {
+  margin-top: 16px;
+}
+
+.kw-reports-exports-card .kw-reports-exports-subtitle,
+.kw-reports-exports-card .kw-reports-format-note {
+  margin: 0;
+}
+
+@media (max-width: 760px) {
+  .kw-report-viewer .kw-table.kw-table--stack-mobile tfoot tr.kw-report-summary-row {
+    border: 1px solid #d4d4d4;
+    background: #f5f7fa;
+    background-color: #f5f7fa;
+  }
+
+  .kw-report-viewer .kw-table.kw-table--stack-mobile tfoot td {
+    background-color: #f5f7fa;
+    border-top: 0;
+    border-bottom: 1px solid #efefef;
+  }
+
+  .kw-report-viewer .kw-table.kw-table--stack-mobile tfoot tr.kw-report-summary-row td:last-child {
+    border-bottom: 0;
+  }
+
+  .kw-table--stack-mobile tfoot td.kw-report-footer-title {
+    justify-content: flex-start;
+    text-align: left;
+    font-weight: 700;
+    color: #003865;
+  }
+
+  .kw-table--stack-mobile tfoot td.kw-report-footer-title::before {
+    content: none;
+  }
+
+  .kw-table--stack-mobile tfoot td.kw-report-footer-empty {
+    display: none;
+  }
+}

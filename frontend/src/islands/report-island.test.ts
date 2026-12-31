@@ -361,6 +361,15 @@ describe('islands/report-island', () => {
     expect(wrap.getAttribute('aria-label')).toBe('Accessible Table');
     expect(wrap.querySelectorAll('thead th[scope="col"]')).toHaveLength(3);
     expect(wrap.querySelectorAll('tfoot tr')).toHaveLength(1);
+    const tableEl = wrap.querySelector('table')!;
+    expect(Array.from(tableEl.children).map((s) => s.tagName)).toEqual(['THEAD', 'TBODY', 'TFOOT']);
+    const footerRow = wrap.querySelector('tfoot tr')!;
+    expect(footerRow.classList.contains('kw-report-summary-row')).toBe(true);
+    const footerCells = footerRow.querySelectorAll('td');
+    expect(footerCells[0].classList.contains('kw-report-footer-title')).toBe(true);
+    expect(footerCells[1].classList.contains('kw-report-footer-empty')).toBe(true);
+    expect(footerCells[2].classList.contains('kw-report-footer-title')).toBe(false);
+    expect(footerCells[2].classList.contains('kw-report-footer-empty')).toBe(false);
     const firstRowCells = wrap.querySelectorAll('tbody tr')[0]!.querySelectorAll('td');
     expect(firstRowCells[0].className).toBe('');
     expect(firstRowCells[1].className).toBe('kw-text-center');
@@ -401,6 +410,15 @@ describe('islands/report-island', () => {
     expect(wideSec.querySelector('.kw-wide-table-hint')?.textContent).toBe(
       'Scroll horizontally to view all columns',
     );
+    const headerBtn = document.createElement('button');
+    headerBtn.type = 'button';
+    headerBtn.textContent = 'Export Section';
+    const sectionWithActions = tableSection(plain, '', false, headerBtn);
+    const sectionHeaderRow = sectionWithActions.firstElementChild as HTMLElement;
+    expect(sectionHeaderRow.classList.contains('kw-row')).toBe(true);
+    expect(sectionHeaderRow.classList.contains('kw-row--between')).toBe(true);
+    expect(sectionHeaderRow.querySelector('h6')!.textContent).toBe('Plain');
+    expect(sectionHeaderRow.querySelector('button')).toBe(headerBtn);
     const narrowEmptyCustom = tableSection({ ...plain, rows: [], emptyNote: 'Custom empty note' }, '', true);
     expect(narrowEmptyCustom.querySelector('.kw-report-empty-note')!.textContent).toBe('Custom empty note');
     const narrowEmptyDefault = tableSection({ ...plain, rows: [] }, '', true);
@@ -2499,6 +2517,12 @@ describe('Phase 10 report island modes', () => {
     expect(sellerSections).toHaveLength(2);
     expect(sellerSections[0].querySelector('h6')!.textContent).toBe('Seller summaries');
     expect(sellerSections[1].querySelector('h6')!.textContent).toBe('Order details');
+    const orderDetailsHeaderRow = sellerSections[1].querySelector('.kw-row.kw-row--between') as HTMLElement;
+    expect(orderDetailsHeaderRow.querySelector('h6')!.textContent).toBe('Order details');
+    expect(orderDetailsHeaderRow.querySelector('[data-testid="download-order-details-csv"]')).toBe(
+      testIdBtn(node, 'download-order-details-csv'),
+    );
+    expect(node.querySelectorAll('.kw-report-toolbar')).toHaveLength(1);
     expect(tableHeaders(sellerSections[0])).toHaveLength(6);
     expect(testIdBtn(node, 'download-seller-xlsx').textContent).toBe('Download Seller & Orders XLSX');
     expect(tableHeaders(sellerSections[1])).toEqual([
@@ -3071,7 +3095,7 @@ describe('Phase-Polish-FE report island behaviors', () => {
     const table = node.querySelector('table.kw-table--stack-mobile')!;
     expect(table).not.toBeNull();
     const labels = Array.from(table.querySelectorAll('tbody td')).map((td) => td.getAttribute('data-label'));
-    expect(labels).toEqual(['Name', 'Phone', 'Address', 'Caramel', 'Total']);
+    expect(labels).toEqual(['Name', 'Order Date', 'Phone', 'Caramel', 'Total']);
 
     Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
     const unjoined = document.createElement('kw-report-viewer');
@@ -3144,5 +3168,304 @@ describe('Phase-Polish-FE report island behaviors', () => {
     document.body.appendChild(noneNode);
     await vi.waitFor(() => expect(noneNode.querySelectorAll('.kw-report-metric')).toHaveLength(7));
     expect(noneNode.querySelector<HTMLSelectElement>('[data-snapshot-select]')!.value).toBe('');
+  });
+});
+
+describe('Phase-Polish-R3 joined campaign report polish', () => {
+  const origInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.innerHTML = '';
+    registerReportIslands();
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    vi.spyOn(reportExport, 'downloadAsCSV').mockImplementation(() => {});
+    vi.spyOn(reportExport, 'downloadAsXLSX').mockResolvedValue(undefined);
+    vi.spyOn(reportExport, 'downloadTablesAsCSV').mockImplementation(() => {});
+    vi.spyOn(reportExport, 'downloadTablesAsXLSX').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    if (origInnerWidth) Object.defineProperty(window, 'innerWidth', origInnerWidth);
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('consolidates joined exports into the top card and keeps All Orders toggle inside its card header', async () => {
+    const ordersDeferred = createDeferred<Response>();
+    const scoutDeferred = createDeferred<Response>();
+    const scoutDs = {
+      campaign: { campaignId: 'camp-p', campaignName: 'Fall', timezone: 'America/Denver' },
+      products: [{ productId: 'p1', productName: 'Caramel' }],
+      orders: [],
+      custody: [{ profileId: 'me', productId: 'p1', productName: 'Caramel', withScoutQty: 2 }],
+      creditSummary: { approvedAmountCents: 2500 },
+      mySignups: [
+        {
+          showAndSellId: 'EV1',
+          status: 'ACTIVE',
+          actualMinutes: 60,
+          locationName: 'Market',
+          startAt: '2026-07-15T15:00:00Z',
+          endAt: '2026-07-15T16:00:00Z',
+        },
+      ],
+    };
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes('/orders?')) return ordersDeferred.promise;
+      if (u.includes('includeOrders=false')) return scoutDeferred.promise;
+      return new Response(JSON.stringify({ timezone: 'UTC', entries: [] }), { status: 200 });
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'campaign');
+    node.setAttribute('data-campaign-id', 'camp-p');
+    node.setAttribute('data-unit-campaign-id', 'UC-P');
+    node.setAttribute('data-can-calendar', 'true');
+    document.body.appendChild(node);
+
+    // Initial loading state: format note and collapsed data placeholders render inside cards.
+    const exportsCard = node.querySelector('.kw-reports-exports-card') as HTMLElement;
+    expect(exportsCard).not.toBeNull();
+    expect(exportsCard.querySelector('h6')!.textContent).toBe('Reports & Exports');
+    expect(exportsCard.querySelector('.kw-reports-format-note')!.textContent).toBeTruthy();
+    expect(exportsCard.querySelector('[data-testid="download-scout-csv"]')).toBeNull();
+    expect(node.textContent).not.toContain('About Reports');
+
+    const ordersCard = node.querySelector('.kw-reports-joined-orders-card') as HTMLElement;
+    const initialHeaderActions = ordersCard.querySelector('.kw-reports-table-header-actions')!;
+    expect(buttonByText(initialHeaderActions as Element, 'Hide Order Table')).toBeTruthy();
+    expect(initialHeaderActions.querySelector('button')).not.toBeNull();
+
+    ordersDeferred.resolve(
+      new Response(
+        JSON.stringify({
+          orders: [
+            {
+              orderId: 'ord-1',
+              customerName: 'Pat Buyer',
+              customerPhone: '3035550101',
+              orderDate: '2026-12-31',
+              totalAmountCents: 1500,
+              lineItems: [{ productId: 'p1', productName: 'Caramel', quantity: 1 }],
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    scoutDeferred.resolve(new Response(JSON.stringify(scoutDs), { status: 200 }));
+
+    await vi.waitFor(() =>
+      expect(
+        node.querySelector('.kw-reports-exports-card [data-testid="download-scout-csv"]'),
+      ).not.toBeNull(),
+    );
+    const loadedExportsCard = node.querySelector('.kw-reports-exports-card') as HTMLElement;
+    expect(loadedExportsCard.textContent).toContain('Show & Sell, Custody & Shifts');
+    expect(loadedExportsCard.querySelector('.kw-report-chips')).not.toBeNull();
+    expect(loadedExportsCard.querySelector('[data-testid="download-scout-xlsx"]')).not.toBeNull();
+    expect(loadedExportsCard.querySelector('[data-shifts-ics]')).not.toBeNull();
+
+    // Exactly one combined export toolbar, inside the top card; none inside the scout tables section below.
+    expect(node.querySelectorAll('[data-testid="download-scout-csv"]')).toHaveLength(1);
+    expect(node.querySelectorAll('[data-shifts-ics]')).toHaveLength(1);
+    const scoutSection = node.querySelector('.kw-scout-report-section') as HTMLElement;
+    expect(scoutSection.querySelector('[data-testid="download-scout-csv"]')).toBeNull();
+    const scoutHeadings = Array.from(scoutSection.querySelectorAll('h6.kw-h6')).map((h) => h.textContent);
+    expect(scoutHeadings).toEqual([
+      'Approved Show & Sell Credits',
+      'Pending Show & Sell Hours',
+      'Scout Custody',
+      'My Show & Sell Shifts',
+    ]);
+
+    // All Orders header keeps All Orders, toggle, and CSV/XLSX together inside the card.
+    await vi.waitFor(() =>
+      expect(node.querySelector('.kw-reports-joined-orders-card')!.textContent).toContain('Pat Buyer'),
+    );
+    const loadedOrdersCard = node.querySelector('.kw-reports-joined-orders-card') as HTMLElement;
+    const headerActions = loadedOrdersCard.querySelector('.kw-reports-table-header')!
+      .querySelector('.kw-reports-table-header-actions') as HTMLElement;
+    expect(loadedOrdersCard.querySelector('h6')!.textContent).toBe('All Orders');
+    expect(buttonByText(headerActions, 'Hide Order Table')).toBeTruthy();
+    expect(buttonByText(headerActions, 'CSV')).toBeTruthy();
+    expect(buttonByText(headerActions, 'XLSX')).toBeTruthy();
+    expect(loadedOrdersCard.querySelector('table')).not.toBeNull();
+
+    buttonByText(headerActions, 'Hide Order Table').click();
+    const collapsedCard = node.querySelector('.kw-reports-joined-orders-card') as HTMLElement;
+    expect(collapsedCard.querySelector('table')).toBeNull();
+    expect(collapsedCard.textContent).toContain('All Orders');
+    const collapsedActions = collapsedCard.querySelector('.kw-reports-table-header-actions') as HTMLElement;
+    expect(buttonByText(collapsedActions, 'Show Order Table')).toBeTruthy();
+    expect(buttonByText(collapsedActions, 'CSV')).toBeTruthy();
+    expect(buttonByText(collapsedActions, 'XLSX')).toBeTruthy();
+
+    buttonByText(collapsedActions, 'Show Order Table').click();
+    expect((node.querySelector('.kw-reports-joined-orders-card') as HTMLElement).querySelector('table')).not.toBeNull();
+  });
+
+  it('omits stacked Phone/Address columns when all rows lack them and keeps unjoined columns unchanged', async () => {
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      if (String(url).includes('/orders?')) {
+        return new Response(
+          JSON.stringify({
+            orders: [
+              {
+                orderId: 'oa2',
+                customerName: 'Alpha',
+                customerPhone: '   ',
+                orderDate: '2026-12-31',
+                customerAddress: {},
+                totalAmountCents: 1000,
+                lineItems: [{ productId: 'p1', productName: 'Caramel', quantity: 1 }],
+              },
+              {
+                orderId: 'oa1',
+                customerName: 'Alpha',
+                customerPhone: '',
+                orderDate: '2026-12-31',
+                customerAddress: { city: '' },
+                totalAmountCents: 1500,
+                lineItems: [{ productId: 'p1', productName: 'Caramel', quantity: 1 }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ campaign: { campaignId: 'camp-min' }, products: [], custody: [], creditSummary: null, mySignups: [] }), { status: 200 });
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-min');
+    node.setAttribute('data-unit-campaign-id', 'UC-MIN');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelectorAll('table.kw-table--stack-mobile tbody tr').length).toBeGreaterThan(0));
+    const table = node.querySelector('.kw-reports-joined-orders-card table') as HTMLTableElement;
+    const headers = Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent);
+    expect(headers).toEqual(['Name', 'Order Date', 'Caramel', 'Total']);
+    const rows = Array.from(table.querySelectorAll('tbody tr'));
+    expect(rows[0].querySelectorAll('td')[1].textContent).toBe('Dec 31, 2026');
+    expect(rows[0].querySelectorAll('td')[2].textContent).toBe('1');
+  });
+
+  it('sorts stacked joined orders newest-first with name/orderId ties, phone/address dashes, and Order Date', async () => {
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      if (String(url).includes('/orders?')) {
+        return new Response(
+          JSON.stringify({
+            orders: [
+              {
+                orderId: 'o4',
+                customerName: 'Zed',
+                customerPhone: '3035550101',
+                customerAddress: { street: '10 Oak St', city: 'Denver' },
+                orderDate: '2026-12-30T12:00:00Z',
+                totalAmountCents: 400,
+                lineItems: [{ productId: 'p1', productName: 'Butter', quantity: 1 }],
+              },
+              {
+                orderId: 'o3',
+                customerName: 'Beta',
+                customerPhone: null,
+                customerAddress: null,
+                orderDate: '2026-12-31T09:00:00Z',
+                totalAmountCents: 300,
+                lineItems: [{ productId: 'p1', productName: 'Butter', quantity: 1 }],
+              },
+              {
+                orderId: 'o2',
+                customerName: 'Alpha',
+                customerPhone: undefined,
+                customerAddress: undefined,
+                orderDate: '2026-12-31T09:00:00Z',
+                totalAmountCents: 200,
+                lineItems: [{ productId: 'p1', productName: 'Butter', quantity: 2 }],
+              },
+              {
+                orderId: 'o1',
+                customerName: 'Alpha',
+                customerPhone: '3035550199',
+                customerAddress: { street: '1 Pine St' },
+                orderDate: '2026-12-31T09:00:00Z',
+                totalAmountCents: 100,
+                lineItems: [{ productId: 'p1', productName: 'Butter', quantity: 3 }],
+              },
+              {
+                orderId: 'o5',
+                customerName: 'No Date',
+                customerPhone: '3035550177',
+                customerAddress: { street: '5 Fir St' },
+                orderDate: undefined,
+                totalAmountCents: 500,
+                lineItems: [{ productId: 'p1', productName: 'Butter', quantity: 5 }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ campaign: { campaignId: 'camp-sort' }, products: [], custody: [], creditSummary: null, mySignups: [] }), { status: 200 });
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-sort');
+    node.setAttribute('data-unit-campaign-id', 'UC-SORT');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() =>
+      expect(node.querySelector('.kw-reports-joined-orders-card table tbody')).not.toBeNull(),
+    );
+    await vi.waitFor(() => {
+      const t = node.querySelector('.kw-reports-joined-orders-card table') as HTMLTableElement;
+      expect(t.querySelectorAll('tbody tr')).toHaveLength(5);
+    });
+    const table = node.querySelector('.kw-reports-joined-orders-card table') as HTMLTableElement;
+    expect(Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent)).toEqual([
+      'Name',
+      'Order Date',
+      'Phone',
+      'Address',
+      'Butter',
+      'Total',
+    ]);
+    const rowData = Array.from(table.querySelectorAll('tbody tr')).map((tr) =>
+      Array.from(tr.querySelectorAll('td')).map((td) => td.textContent?.trim()),
+    );
+    expect(rowData.map((r) => r[0])).toEqual(['Alpha', 'Alpha', 'Beta', 'Zed', 'No Date']);
+    expect(rowData[0][1]).toBe('Dec 31, 2026');
+    expect(rowData[3][1]).toBe('Dec 30, 2026');
+    expect(rowData[4][1]).toBe('');
+    // Tie-break on customerName localeCompare: o1 and o2 both 'Alpha', then orderId ascending puts o1 first.
+    expect(rowData[0]).toEqual(['Alpha', 'Dec 31, 2026', '(303) 555-0199', '1 Pine St', '3', '$1.00']);
+    expect(rowData[1][2]).toBe('—');
+    expect(rowData[1][3]).toBe('—');
+    expect(rowData[2][2]).toBe('—');
+    expect(rowData[2][3]).toBe('—');
+    expect(rowData[3][2]).toBe('(303) 555-0101');
+    expect(rowData[3][3]).toBe('10 Oak StDenver');
+
+    // Unjoined Phase 0 orders table keeps exact Name/Phone/Address/products/Total columns without Order Date.
+    const unjoined = document.createElement('kw-report-viewer');
+    unjoined.setAttribute('data-campaign-id', 'camp-unjoined-r3');
+    document.body.appendChild(unjoined);
+    await vi.waitFor(() => {
+      const t = unjoined.querySelector('table.kw-table--compact');
+      expect(t?.textContent).toContain('Zed');
+    });
+    const phase0Table = unjoined.querySelector('table.kw-table--compact') as HTMLTableElement;
+    expect(phase0Table.classList.contains('kw-table--stack-mobile')).toBe(false);
+    expect(Array.from(phase0Table.querySelectorAll('thead th')).map((th) => th.textContent)).toEqual([
+      'Name',
+      'Phone',
+      'Address',
+      'Butter',
+      'Total',
+    ]);
   });
 });
