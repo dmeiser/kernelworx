@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.parse
 import uuid
@@ -18,6 +19,7 @@ from tests.e2e.floci_helpers import CleanupTracker, browser_api_fetch, ddb_table
 from tests.e2e.pages.inventory_page import InventoryPage
 from tests.e2e.pages.show_sell_page import ShowSellPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.ui_geometry import assert_clean_url
 
 _DENVER = ZoneInfo("America/Denver")
 _CARAMEL_PRICE_CENTS = 3000
@@ -53,6 +55,14 @@ def _time_local(dt_utc: datetime) -> str:
 
 def _fmt_iso(dt_utc: datetime) -> str:
     return dt_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _base_url() -> str:
+    return os.getenv("E2E_BASE_URL", "https://localhost:5173").rstrip("/")
+
+
+def _slugify_location(location_name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", location_name.lower()).strip("-") or "event"
 
 
 def _create_catalog(page: Page, tracker: CleanupTracker, run: str) -> tuple[str, dict[str, str]]:
@@ -431,8 +441,8 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
         avery_name = f"Avery-{run}"
         blake_name = f"Blake-{run}"
         charlie_name = f"Charlie-{run}"
-        avery_pid, avery_cid = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, avery_name)
-        blake_pid, blake_cid = _join_scout(contributor_page, owner_page, tracker, unit_id, uc_id, join_code, blake_name)
+        avery_pid, _ = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, avery_name)
+        blake_pid, _ = _join_scout(contributor_page, owner_page, tracker, unit_id, uc_id, join_code, blake_name)
         charlie_pid, _ = _join_scout(contributor_page, owner_page, tracker, unit_id, uc_id, join_code, charlie_name)
         emery_pid = _create_profile(smoke_page, tracker, f"Emery-{run}")
         riley_pid = _create_profile(readonly_page, tracker, f"Riley-{run}")
@@ -474,23 +484,30 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
         midday_id = str(_slot_by_label(future_event, "Midday")["slotId"])
         full_booth_id = str(_slot_by_label(future_event, "Full Booth")["slotId"])
 
-        # Avery views Scout Opportunities, joins First Sales, downloads valid .ics.
+        # Avery uses /show-sells hub -> /show-sells/:id drill-in, 1-Scout quick signup, and .ics download.
         avery_ss = ShowSellPage(smoke_page)
-        avery_ss.goto_opportunities(avery_cid)
-        expect(avery_ss.opp_event_card(future_id)).to_be_visible(timeout=15_000)
-        opp_text = avery_ss.opportunities_root().inner_text()
+        avery_ss.goto_hub()
+        expect(avery_ss.hub_event_card(future_id)).to_be_visible(timeout=15_000)
+        expect(avery_ss.hub_event_availability(future_id)).to_have_text("3 slots open", timeout=10_000)
+        card_text = avery_ss.hub_event_card(future_id).inner_text()
         for forbidden in (blake_name, charlie_name, "Finalization", "Manual Cash", "We Owe", "Audit"):
-            assert forbidden not in opp_text
+            assert forbidden not in card_text
 
-        avery_ss.opp_join_slot(first_sales_id)
-        ics_bytes = avery_ss.download_ics_from_opportunity_slot(first_sales_id)
-        ics_text = _assert_valid_ics(ics_bytes, expected_tz="America/Denver")
-        assert "First Sales" in ics_text
+        avery_ss.open_hub_event(future_id)
+        assert_clean_url(smoke_page, "SS-SM-06 hub drill-in")
+        avery_ss.hub_quick_signup(first_sales_id, expect_name=avery_name)
+        expect(avery_ss.hub_scout_row(first_sales_id, avery_pid)).to_contain_text(avery_name, timeout=10_000)
+        ics_name, ics_bytes = avery_ss.download_ics_from_hub_slot(first_sales_id, avery_pid)
+        assert ics_name == f"show-and-sell-community-park-{run}-{_date_local(future_start)}.ics"
+        ics_text = _assert_valid_ics(ics_bytes, expected_tz="America/Denver").replace("\r\n ", "")
+        assert "First Sales" in ics_text and "METHOD:PUBLISH" in ics_text
 
-        # Blake blocked on full First Sales slot (UI shows Full; API returns 409).
+        # Blake blocked on full First Sales slot (hub slot row shows Full with no signup controls; API returns 409).
         blake_ss = ShowSellPage(owner_page)
-        blake_ss.goto_opportunities(blake_cid)
-        expect(blake_ss.opp_slot_card(first_sales_id)).to_contain_text("Full")
+        blake_ss.goto_hub_detail(future_id)
+        expect(blake_ss.hub_slot_card(first_sales_id)).to_contain_text("Full")
+        expect(blake_ss.hub_signup_form(first_sales_id)).to_have_count(0)
+        expect(blake_ss.hub_signup_btn(first_sales_id)).to_have_count(0)
         blake_status, _ = browser_api_fetch(
             owner_page,
             "POST",
@@ -499,9 +516,10 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
         )
         assert blake_status == 409
 
-        # Avery joins adjacent Midday slot (10:30-12:30).
-        avery_ss.goto_opportunities(avery_cid)
-        avery_ss.opp_join_slot(midday_id)
+        # Avery joins adjacent Midday slot (10:30-12:30) from /show-sells/:id.
+        avery_ss.goto_hub_detail(future_id)
+        avery_ss.hub_quick_signup(midday_id, expect_name=avery_name)
+        expect(avery_ss.hub_scout_row(midday_id, avery_pid)).to_be_visible(timeout=10_000)
 
         # Avery blocked on overlapping Full Booth slot (09:00-12:00).
         overlap_status, overlap_body = browser_api_fetch(
@@ -520,6 +538,13 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
             {"profileId": charlie_pid},
         )
         assert charlie_status == 201, charlie_body
+
+        # All 3 future slots now full: hub card shows Full availability and 2-shift / 1-shift Scout chips.
+        avery_ss.goto_hub()
+        expect(avery_ss.hub_event_availability(future_id)).to_have_text("Full", timeout=10_000)
+        expect(avery_ss.hub_event_card(future_id)).to_contain_text(f"{avery_name} · 2 shifts", timeout=10_000)
+        expect(avery_ss.hub_event_card(future_id)).to_contain_text(f"{charlie_name} · 1 shift", timeout=10_000)
+        assert_clean_url(smoke_page, "SS-SM-06 /show-sells card")
 
         # Unjoined Emery and non-member Riley denied.
         emery_status, _ = browser_api_fetch(
@@ -1963,9 +1988,7 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         butter_id = products["Butter"]
         unit_id = _create_denver_unit(contributor_page, tracker, f"Parker-{run}")
         uc_id, join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, f"AAA {run}")
-        avery_pid, avery_cid = _join_scout(
-            contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, f"Avery-{run}"
-        )
+        avery_pid, _ = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, f"Avery-{run}")
 
         inv = InventoryPage(contributor_page)
         _seed_stock(inv, unit_id, uc_id, {butter_id: 5})
@@ -2098,9 +2121,285 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         expect(contributor_page.locator("#kw-reopen-dialog")).to_be_hidden(timeout=10_000)
 
         scout_ss = ShowSellPage(smoke_page)
-        scout_ss.goto_opportunities(avery_cid)
-        _audit("scout opportunities page", smoke_page)
+        scout_ss.goto_hub()
+        assert_clean_url(smoke_page, "AAA /show-sells")
+        _audit("parent /show-sells hub", smoke_page, "#kw-show-sells-hub")
+
+        scout_ss.toggle_include_past(True)
+        assert_clean_url(smoke_page, "AAA /show-sells/past")
+        _audit("parent /show-sells/past hub", smoke_page, "#kw-show-sells-hub")
+
+        scout_ss.goto_hub_detail(event_id)
+        assert_clean_url(smoke_page, "AAA /show-sells/:id detail")
+        _audit("parent /show-sells/:id drill-in", smoke_page, "#kw-hub-event-detail")
 
         assert not failures, f"WCAG 2.1 AAA axe violations detected: {json.dumps(failures, indent=2)}"
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
+def test_phase10_multi_kid_parent_hub_signups_switches_and_clean_urls(
+    contributor_page: Page,
+    smoke_page: Page,
+    owner_page: Page,
+    readonly_page: Page,
+) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid.uuid4().hex[:6]
+        catalog_id, products = _create_catalog(contributor_page, tracker, run)
+        butter_id = products["Butter"]
+        unit_id = _create_denver_unit(contributor_page, tracker, f"Arvada-{run}")
+        uc_name = f"Hub UC {run}"
+        uc_id, join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, uc_name)
+
+        kid1_name = f"Avery {run}"
+        kid2_name = f"Blake {run}"
+        kid1_pid, kid1_cid = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, kid1_name)
+        kid2_pid, _ = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, kid2_name)
+        _create_profile(owner_page, tracker, f"Outsider {run}")
+
+        past_start, past_end = _denver_at(-1, 9), _denver_at(-1, 11)
+        past_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Past Hub Booth {run}",
+            start_utc=past_start,
+            end_utc=past_end,
+            product_ids=[butter_id],
+            slots=[
+                {
+                    "label": "Past Shift",
+                    "startAt": _fmt_iso(past_start),
+                    "endAt": _fmt_iso(past_end),
+                    "capacity": 2,
+                }
+            ],
+        )
+        past_id = str(past_ev["showAndSellId"])
+
+        location_name = f"Main Street & Co. {run}"
+        future_start, future_end = _denver_at(1, 9), _denver_at(1, 12)
+        future_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=location_name,
+            start_utc=future_start,
+            end_utc=future_end,
+            address="123 Main St, Arvada, CO",
+            product_ids=[butter_id],
+            slots=[
+                {
+                    "label": "First Half",
+                    "startAt": _fmt_iso(future_start),
+                    "endAt": _fmt_iso(future_start + timedelta(hours=1)),
+                    "capacity": 2,
+                },
+                {
+                    "label": "Second Half",
+                    "startAt": _fmt_iso(future_start + timedelta(hours=1)),
+                    "endAt": _fmt_iso(future_start + timedelta(hours=2)),
+                    "capacity": 1,
+                },
+                {
+                    "label": "Third Half",
+                    "startAt": _fmt_iso(future_start + timedelta(hours=2)),
+                    "endAt": _fmt_iso(future_end),
+                    "capacity": 1,
+                },
+            ],
+        )
+        future_id = str(future_ev["showAndSellId"])
+        first_slot = str(_slot_by_label(future_ev, "First Half")["slotId"])
+        second_slot = str(_slot_by_label(future_ev, "Second Half")["slotId"])
+        future_url = f"/show-sells/{future_id.split('#')[-1]}"
+
+        # 1. Retired Show & Sell Opportunities button absent on Scout campaign orders page.
+        smoke_ss = ShowSellPage(smoke_page)
+        smoke_ss.navigate(f"/scouts/{kid1_pid.split('#')[-1]}/campaigns/{kid1_cid.split('#')[-1]}/orders")
+        expect(smoke_page.locator("#kw-orders-page")).to_be_visible(timeout=15_000)
+        expect(smoke_page.locator("#kw-campaign-shell")).to_be_visible(timeout=15_000)
+        smoke_ss.wait_for_settled()
+        assert smoke_page.get_by_test_id("show-sell-opportunities-link").count() == 0
+        assert smoke_page.get_by_role("link", name="Show & Sell Opportunities", exact=True).count() == 0
+        assert smoke_page.get_by_role("button", name="Show & Sell Opportunities", exact=True).count() == 0
+        assert_clean_url(smoke_page, "Scout campaign orders page")
+
+        # 2. Legacy /campaigns/:id/opportunities silently replaceState-redirects to /show-sells with clean URL.
+        smoke_page.goto(
+            f"{_base_url()}/campaigns/{kid1_cid.split('#')[-1]}/opportunities?mode=scout#shifts",
+            wait_until="domcontentloaded",
+        )
+        smoke_page.wait_for_url(lambda u: urllib.parse.urlsplit(u).path == "/show-sells", timeout=15_000)
+        expect(smoke_ss.hub_root()).to_be_visible(timeout=15_000)
+        smoke_ss.wait_for_settled()
+        assert_clean_url(smoke_page, "Legacy bare opportunities redirect")
+
+        history_len_after_push = smoke_page.evaluate(
+            """(legacyPath) => {
+                window.history.pushState({ legacyProbe: true }, '', legacyPath);
+                const len = window.history.length;
+                window.dispatchEvent(new PopStateEvent('popstate'));
+                return len;
+            }""",
+            f"/campaigns/CAMPAIGN%23{kid1_cid.split('#')[-1]}/opportunities?tab=all#frag",
+        )
+        smoke_page.wait_for_url(lambda u: urllib.parse.urlsplit(u).path == "/show-sells", timeout=15_000)
+        expect(smoke_ss.hub_root()).to_be_visible(timeout=15_000)
+        smoke_ss.wait_for_settled()
+        assert_clean_url(smoke_page, "Legacy CAMPAIGN%23 opportunities redirect")
+        assert smoke_page.evaluate("() => window.history.length") == history_len_after_push
+        assert smoke_page.evaluate("() => Object.keys(window.history.state || {}).length") == 0
+
+        # 3. Hub slot availability, include-past switch clean navigation, and card drill-in.
+        smoke_ss.goto_hub()
+        expect(smoke_ss.hub_event_availability(future_id)).to_have_text("3 slots open", timeout=10_000)
+        expect(smoke_ss.hub_event_card(past_id)).to_have_count(0)
+        expect(smoke_ss.hub_include_past_switch()).not_to_be_checked()
+        assert_clean_url(smoke_page, "Default /show-sells hub")
+
+        smoke_ss.toggle_include_past(True)
+        expect(smoke_ss.hub_event_card(past_id)).to_be_visible(timeout=15_000)
+        expect(smoke_ss.hub_event_card(future_id)).to_be_visible(timeout=15_000)
+        assert_clean_url(smoke_page, "/show-sells/past after switch on")
+
+        smoke_ss.toggle_include_past(False)
+        expect(smoke_ss.hub_event_card(past_id)).to_have_count(0)
+        assert_clean_url(smoke_page, "/show-sells after switch off")
+
+        smoke_ss.open_hub_event(future_id)
+        assert smoke_page.url.endswith(future_url) or urllib.parse.urlsplit(smoke_page.url).path == future_url
+        assert_clean_url(smoke_page, "Hub card View Shifts drill-in")
+
+        # 4. 2-Scout <select> form signup, 1-Scout quick button signup, and 2-shift / 1-shift chips.
+        form_first = smoke_ss.hub_signup_form(first_slot)
+        expect(form_first).to_be_visible(timeout=15_000)
+        assert form_first.locator('select[name="profileId"] option').all_inner_texts() == [kid1_name, kid2_name]
+        smoke_ss.hub_signup_from_form(first_slot, kid1_pid)
+        expect(smoke_ss.hub_scout_row(first_slot, kid1_pid)).to_contain_text(kid1_name, timeout=10_000)
+
+        smoke_ss.hub_quick_signup(first_slot, expect_name=kid2_name)
+        expect(smoke_ss.hub_scout_row(first_slot, kid2_pid)).to_be_visible(timeout=10_000)
+        expect(smoke_ss.hub_slot_card(first_slot).locator("h2")).to_contain_text("Full")
+        expect(smoke_ss.hub_signup_form(first_slot)).to_have_count(0)
+        expect(smoke_ss.hub_signup_btn(first_slot)).to_have_count(0)
+
+        smoke_ss.hub_signup_from_form(second_slot, kid1_pid)
+        expect(smoke_ss.hub_scout_row(second_slot, kid1_pid)).to_be_visible(timeout=10_000)
+
+        smoke_ss.goto_hub()
+        expect(smoke_ss.hub_event_card(future_id)).to_contain_text(f"{kid1_name} · 2 shifts", timeout=10_000)
+        expect(smoke_ss.hub_event_card(future_id)).to_contain_text(f"{kid2_name} · 1 shift", timeout=10_000)
+        expect(smoke_ss.hub_event_availability(future_id)).to_have_text("1 slot open", timeout=10_000)
+        assert_clean_url(smoke_page, "Multi-kid chips hub")
+
+        # Inline cancel removes the scout row in place and restores slot availability.
+        smoke_ss.goto_hub_detail(future_id)
+        smoke_ss.hub_cancel_signup(first_slot, kid2_pid)
+        expect(smoke_ss.hub_scout_row(first_slot, kid2_pid)).to_have_count(0, timeout=10_000)
+        expect(smoke_ss.hub_scout_row(first_slot, kid1_pid)).to_be_visible()
+        expect(smoke_ss.hub_slot_card(first_slot).locator("h2")).to_contain_text("1 of 2 open")
+        assert_clean_url(smoke_page, "Hub detail after inline cancel")
+
+        # 5. ACTIVE effective event with future slot supports self-service signup and inline cancel.
+        now_utc = datetime.now(UTC).replace(second=0, microsecond=0)
+        active_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Active Hub Booth {run}",
+            start_utc=now_utc - timedelta(hours=1),
+            end_utc=now_utc + timedelta(hours=6),
+            product_ids=[butter_id],
+            slots=[
+                {
+                    "label": "Active Future Shift",
+                    "startAt": _fmt_iso(now_utc + timedelta(hours=1)),
+                    "endAt": _fmt_iso(now_utc + timedelta(hours=2)),
+                    "capacity": 3,
+                }
+            ],
+        )
+        active_id = str(active_ev["showAndSellId"])
+        active_slot = str(_slot_by_label(active_ev, "Active Future Shift")["slotId"])
+        smoke_ss.goto_hub()
+        expect(smoke_ss.hub_event_card(active_id).locator(".kw-status-chip")).to_have_text("Active", timeout=10_000)
+        smoke_ss.goto_hub_detail(active_id)
+        expect(smoke_ss.hub_signup_form(active_slot)).to_be_visible(timeout=15_000)
+        smoke_ss.hub_signup_from_form(active_slot, kid2_pid)
+        expect(smoke_ss.hub_scout_row(active_slot, kid2_pid)).to_be_visible(timeout=10_000)
+        smoke_ss.hub_cancel_signup(active_slot, kid2_pid)
+        expect(smoke_ss.hub_scout_row(active_slot, kid2_pid)).to_have_count(0, timeout=10_000)
+        expect(smoke_ss.hub_signup_form(active_slot)).to_be_visible(timeout=10_000)
+        assert_clean_url(smoke_page, "ACTIVE future-slot self-service hub detail")
+
+        # 6. READ share on kid1 sees ICS download only (zero Cancel/Sign Up write controls) and 403 writes.
+        readonly_email = os.environ["TEST_READONLY_EMAIL"]
+        share_status, share_body = browser_api_fetch(
+            smoke_page,
+            "POST",
+            f"/api/v1/profiles/{seg(kid1_pid)}/shares",
+            {"targetAccountEmail": readonly_email, "permissions": ["READ"]},
+        )
+        assert share_status == 201, f"READ share creation failed ({share_status}): {share_body}"
+
+        ro_ss = ShowSellPage(readonly_page)
+        ro_ss.goto_hub()
+        expect(ro_ss.hub_event_card(future_id)).to_be_visible(timeout=15_000)
+        ro_ss.goto_hub_detail(future_id)
+        ro_row = ro_ss.hub_scout_row(first_slot, kid1_pid)
+        expect(ro_row).to_contain_text(kid1_name, timeout=10_000)
+        expect(ro_row.locator("kw-ics-button button[data-ics-download]")).to_contain_text("Download .ics")
+        assert ro_row.get_by_role("button", name="Cancel", exact=True).count() == 0
+        assert ro_ss.hub_detail_root().get_by_role("button", name="Cancel", exact=True).count() == 0
+        assert ro_ss.hub_detail_root().get_by_role("button", name=re.compile(r"^Sign Up")).count() == 0
+        assert ro_ss.hub_detail_root().locator('form[data-testid^="hub-signup-form-"]').count() == 0
+        assert ro_ss.hub_detail_root().locator('button[data-testid^="hub-signup-btn-"]').count() == 0
+
+        ics_filename, ics_bytes = ro_ss.download_ics_from_hub_slot(first_slot, kid1_pid)
+        expected_slug = _slugify_location(location_name)
+        assert ics_filename == f"show-and-sell-{expected_slug}-{_date_local(future_start)}.ics"
+        ics_text = _assert_valid_ics(ics_bytes, expected_tz="America/Denver")
+        unfolded = ics_text.replace("\r\n ", "")
+        assert "METHOD:PUBLISH" in unfolded
+        desc_lines = [line for line in unfolded.splitlines() if line.startswith("DESCRIPTION:")]
+        assert len(desc_lines) == 1, f"Expected one DESCRIPTION line in ICS: {unfolded}"
+        desc = desc_lines[0]
+        assert "Unit: " in desc and f"Campaign: {uc_name}" in desc and "Slot:" in desc, desc
+
+        ro_write_status, _ = browser_api_fetch(
+            readonly_page,
+            "POST",
+            f"/api/ui/show-and-sells/hub/{seg(future_id)}/slots/{seg(first_slot)}/signup",
+            {"profileId": kid1_pid},
+        )
+        assert ro_write_status == 403, f"READ share signup must return 403, got {ro_write_status}"
+        ro_cancel_status, _ = browser_api_fetch(
+            readonly_page,
+            "POST",
+            f"/api/ui/show-and-sells/hub/{seg(future_id)}/slots/{seg(first_slot)}/cancel",
+            {"profileId": kid1_pid},
+        )
+        assert ro_cancel_status == 403, f"READ share cancel must return 403, got {ro_cancel_status}"
+
+        # 7. Unrelated outsider and unknown event get a uniform 404 'Show & Sell Not Found' with clean URL.
+        out_ss = ShowSellPage(owner_page)
+        out_ss.navigate(future_url)
+        expect(owner_page.locator(".kw-unit-not-found")).to_contain_text("Show & Sell Not Found", timeout=15_000)
+        expect(out_ss.hub_detail_root()).to_have_count(0)
+        expect(owner_page.get_by_role("link", name="Back to Show & Sells", exact=True)).to_be_visible(timeout=10_000)
+        assert_clean_url(owner_page, "Outsider hub 404 page")
+
+        real_404_status, real_404_body = browser_api_fetch(
+            owner_page, "GET", f"/api/ui/show-and-sells/hub/{seg(future_id)}"
+        )
+        missing_404_status, missing_404_body = browser_api_fetch(
+            owner_page, "GET", f"/api/ui/show-and-sells/hub/{seg(f'EVENT#{uuid.uuid4()}')}"
+        )
+        assert real_404_status == missing_404_status == 404
+        assert "Show & Sell Not Found" in str(real_404_body) and "Show & Sell Not Found" in str(missing_404_body)
     finally:
         tracker.teardown()

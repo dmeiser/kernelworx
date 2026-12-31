@@ -678,8 +678,8 @@ def test_phase8_uc_legacy_urls_replace_state_to_clean_tabs(contributor_page: Pag
         special_cases = [
             (f"{uc_base}/overview", f"/units/{unit_id}/campaigns", "unit-campaigns"),
             (f"{uc_base}?tab=overview", f"/units/{unit_id}/campaigns", "unit-campaigns"),
-            (f"{uc_base}/reports", f"/campaign-reports/unit/{unit_id}/{uc_id}", "reports-stub"),
-            (f"{uc_base}?tab=reports", f"/campaign-reports/unit/{unit_id}/{uc_id}", "reports-stub"),
+            (f"{uc_base}/reports", f"/campaign-reports/unit/{unit_id}/{uc_id}", "campaign-reports-hub"),
+            (f"{uc_base}?tab=reports", f"/campaign-reports/unit/{unit_id}/{uc_id}", "campaign-reports-hub"),
         ]
 
         UnitsPage(contributor_page).goto_units()
@@ -724,7 +724,7 @@ def test_phase8_uc_legacy_urls_replace_state_to_clean_tabs(contributor_page: Pag
                 expect(contributor_page.locator("#kw-unit-campaigns-heading")).to_be_visible(timeout=15_000)
                 UnitsPage(contributor_page).wait_for_settled()
             else:
-                expect(contributor_page.locator("#kw-campaign-reports-stub")).to_be_visible(timeout=15_000)
+                expect(contributor_page.locator("#kw-campaign-reports-hub")).to_be_visible(timeout=15_000)
                 UnitsPage(contributor_page).wait_for_settled()
 
             parts = urllib.parse.urlsplit(contributor_page.url)
