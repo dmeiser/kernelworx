@@ -888,7 +888,11 @@ def test_unit_campaign_dataset_shape_redaction_and_auth(ddb: Any) -> None:
     _assert_int_cents_fields(body)
     for section in ("balances", "custody", "events", "allocations", "signups", "products", "members"):
         assert not (set(_walk_keys(body[section])) & BUYER_PII_KEYS)
-    assert body["weOwe"][0]["buyerPhone"] == "555-1234" and body["weOwe"][0]["buyerEmail"] == "quinn@example.com"
+    assert body["weOwe"] and not (set(_walk_keys(body["weOwe"])) & {"buyerPhone", "buyerEmail"})
+    assert all(w["buyerName"] == "Buyer Quinn" and w["unitPriceCentsSnapshot"] == 3000 for w in body["weOwe"])
+    member_camps = {m["campaignId"]: m["campaignName"] for m in body["members"]}
+    assert member_camps[CID_1] == "Campaign lice 2026" and member_camps[CID_HIST] == "Historical Camp 2025"
+    assert member_camps[CID_2] == "Campaign -bob 2026" and member_camps[CID_NP] == "Campaign p-np 2026"
 
     fin_keys = [(f["showAndSellId"], -f["versionNumber"]) for f in body["finalizations"]]
     assert fin_keys == sorted(fin_keys)
@@ -1035,6 +1039,7 @@ def test_show_and_sell_dataset_live_snapshot_and_versions(ddb: Any) -> None:
     assert all(s["showAndSellId"] == EID for s in live["sales"])
     assert all("priorRevisions" not in s for s in live["sales"])
     assert all(w["showAndSellId"] == EID for w in live["weOwe"])
+    assert live["weOwe"] and all("buyerPhone" not in w and "buyerEmail" not in w for w in live["weOwe"])
     assert len(live["finalizations"]) == 2 and len(live["allocations"]) == 1
 
     st_cur, h_cur, b_cur = _resp("GET", base, query={"finalizationVersion": "2"})
@@ -1088,18 +1093,47 @@ def test_scout_campaign_dataset_access_and_strict_redaction(ddb: Any) -> None:
     assert not any(k.endswith("ByAccountId") for k in all_keys)
     _assert_int_cents_fields(body)
     assert all(o["profileId"] == PID_1 for o in body["orders"])
+    assert all(
+        set(o.keys())
+        == {
+            "orderId",
+            "campaignId",
+            "profileId",
+            "orderDate",
+            "status",
+            "paymentMethod",
+            "totalAmountCents",
+            "lineItems",
+        }
+        for o in body["orders"]
+    )
+    assert not (all_keys & CUSTOMER_PII_KEYS)
     assert len(body["orders"]) == 3  # All CID_1 orders belong to this Scout, including ORDER#o-5-no-pid.
-    assert len(body["custody"]) == 1 and body["custody"][0]["withScoutQty"] == 4
+    # Active UC custody plus recovered non-zero orphan custody from UC2_PK for the same product.
+    assert len(body["custody"]) == 2 and sorted(c["withScoutQty"] for c in body["custody"]) == [4, 99]
+    assert {c["unitCampaignId"] for c in body["custody"]} == {UC_PK, UC2_PK}
+    assert all(c["productName"] == "Caramel" for c in body["custody"])
+    assert body["campaign"]["unitDisplayName"] == "Pack 3149" and body["campaign"]["timezone"] == "America/Denver"
     assert body["creditSummary"]["approvedAmountCents"] == 1500
     assert body["creditSummary"]["byShowAndSellId"][EID] == {
         "amountCents": 1500,
         "actualMinutes": 45,
         "locationName": "Booth A",
+        "startAt": "2026-10-10T15:00:00Z",
+        "endAt": "2026-10-10T19:00:00Z",
+        "timezone": "America/Denver",
+        "unitDisplayName": "Pack 3149",
     }
-    assert body["custody"][0]["profileId"] == PID_1
+    assert all(c["profileId"] == PID_1 for c in body["custody"])
     my_slots = {(s["slotId"], s["status"]) for s in body["mySignups"]}
     assert (SLOT_1, "ACTIVE") in my_slots and (SLOT_3, "CANCELLED") in my_slots
     assert all(s["profileId"] == PID_1 for s in body["mySignups"])
+    assert all(
+        s["unitDisplayName"] == "Pack 3149" and s["campaignName"] == "Campaign lice" and s["eventStatus"]
+        for s in body["mySignups"]
+    )
+    s1_signup = next(s for s in body["mySignups"] if s["slotId"] == SLOT_1 and s["status"] == "ACTIVE")
+    assert s1_signup["slotLabel"] == "Morning" and s1_signup["eventStatus"] == "FINALIZED"
 
     # Access denials: unrelated, unit admin without profile share, global ADMIN without access.
     assert _resp("GET", base, sub=STRANGER_SUB)[0] == 404
@@ -1145,10 +1179,13 @@ def test_calendar_data_auth_matrix_and_entries(ddb: Any) -> None:
         "sellerName",
         "unitId",
         "unitCampaignId",
+        "unitDisplayName",
+        "campaignName",
         "timezone",
         "entries",
     }
     assert owner_body["sellerName"] == "Alice Live" and owner_body["timezone"] == "America/Denver"
+    assert owner_body["unitDisplayName"] == "Pack 3149" and owner_body["campaignName"] == "Campaign lice"
     assert owner_body["unitId"] == UNIT_PK and owner_body["unitCampaignId"] == UC_PK
     entries = owner_body["entries"]
     # 2 ACTIVE signups on SLOT#s1, SLOT#s2 plus SLOT#missing-ev ghost event skipped; CANCELLED & Bob excluded.
@@ -1165,13 +1202,16 @@ def test_calendar_data_auth_matrix_and_entries(ddb: Any) -> None:
             "startAt",
             "endAt",
             "timezone",
+            "slotLabel",
         }
         assert entry["uid"].endswith("@kernelworx.app")
         assert entry["startAt"] != "2026-10-10T15:00:00Z" or entry["slotId"] == SLOT_1
     s1_entry = next(e for e in entries if e["slotId"] == SLOT_1)
     assert s1_entry["startAt"] == "2026-10-10T15:00:00Z"
+    assert s1_entry["slotLabel"] == "Morning"
     s2_entry = next(e for e in entries if e["slotId"] == SLOT_2)
     assert s2_entry["startAt"] == "2026-10-10T17:00:00Z"
+    assert s2_entry["slotLabel"] == "Midday"
     all_keys = set(_walk_keys(owner_body))
     assert not (all_keys & BUYER_PII_KEYS) and not (all_keys & AUDIT_BANNED_KEYS)
     assert not any(k.endswith("ByAccountId") for k in all_keys)
@@ -1295,7 +1335,6 @@ def test_helper_edge_branches(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None
         "E1": {"amountCents": 10, "actualMinutes": 0, "locationName": "Booth Z"},
         "E3": {"amountCents": 20, "actualMinutes": 0, "locationName": ""},
     }
-    assert rest_datasets._credit_summary_or_none(None, {}) is None
     assert rest_datasets._format_event_rows([{"sk": "EVENT#x"}]) == []
     assert rest_datasets._format_signup_rows([{"pk": UC_PK, "sk": "SIGNUP#x"}], {}) == []
     rev_ff = rest_datasets._format_order_ds_fulfillment(
@@ -1447,3 +1486,338 @@ def test_removed_member_former_unit_admin_cannot_view_calendar(ddb: Any) -> None
     assert st_read == 403 and body_read["errorCode"] == ErrorCode.FORBIDDEN
     camp = ddb.Table(TABLE_NAMES["campaigns"]).get_item(Key={"profileId": pid_rem, "campaignId": cid_rem})["Item"]
     assert unit_auth.can_view_campaign_calendar(former_admin_sub, camp) is False
+
+
+def _credit_summary_item(uc_pk: str, cid: str, cents: Any, events: Any, pid: str = PID_1) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "pk": uc_pk,
+        "sk": ledger.credit_summary_sk(cid),
+        "campaignId": cid,
+        "profileId": pid,
+        "approvedAmountCents": cents,
+        "version": 1,
+        "updatedAt": NOW,
+    }
+    if events is not False:
+        item["byShowAndSellId"] = events
+    return item
+
+
+def test_cross_partition_credit_summary_and_orphan_custody(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    uc_hist2 = "UC#uc-hist-2"
+    _put(
+        ddb,
+        "units",
+        {
+            "pk": uc_hist2,
+            "sk": "METADATA",
+            "unitId": UNIT2_PK,
+            "unitCampaignId": uc_hist2,
+            "catalogId": CAT_ID,
+            "campaignName": "Winter 2026",
+            "campaignYear": 2026,
+        },
+    )
+    cid_x = "CAMPAIGN#camp-cross"
+    _put(
+        ddb,
+        "campaigns",
+        {
+            "profileId": PID_1,
+            "campaignId": cid_x,
+            "campaignName": "Cross Camp",
+            "campaignYear": 2026,
+            "catalogId": CAT_ID,
+            "unitId": UNIT_PK,
+            "unitCampaignId": UC_PK,
+            "isActive": True,
+        },
+    )
+    ev_hist2 = dict(_event_item(EID_2, location="Booth Hist2"))
+    ev_hist2["pk"] = uc_hist2
+    ev_hist2["unitCampaignId"] = uc_hist2
+    _put(ddb, "unit_campaign_ledger", ev_hist2)
+
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        _credit_summary_item(UC_PK, cid_x, 1000, {EID: {"amountCents": 1000, "actualMinutes": 30}}),
+    )
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        _credit_summary_item(
+            uc_hist2, cid_x, 2500, {EID_2: {"amountCents": 2500, "actualMinutes": 60}, "ghost-ev": {"amountCents": 0}}
+        ),
+    )
+    _put(ddb, "unit_campaign_ledger", _credit_summary_item("UC#uc-empty-map", cid_x, 700, {}))
+    _put(ddb, "unit_campaign_ledger", _credit_summary_item("UC#uc-zero-only", cid_x, 0, {}))
+    _put(ddb, "unit_campaign_ledger", _credit_summary_item("UC#uc-nonmap", cid_x, 300, "not-a-mapping"))
+
+    # Orphan custody in uc_hist2: zero qty filtered, positive qty recovered with source catalog name.
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": uc_hist2,
+            "sk": ledger.custody_sk(PID_1, P_CARAMEL),
+            "profileId": PID_1,
+            "campaignId": cid_x,
+            "productId": P_CARAMEL,
+            "withScoutQty": 0,
+            "version": 1,
+        },
+    )
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": uc_hist2,
+            "sk": ledger.custody_sk(PID_1, P_CHOC),
+            "profileId": PID_1,
+            "campaignId": cid_x,
+            "productId": P_CHOC,
+            "withScoutQty": 5,
+            "version": 2,
+        },
+    )
+    # Orphan custody for a different campaign in uc_hist2 must not leak into cid_x.
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": uc_hist2,
+            "sk": ledger.custody_sk(PID_1, "PRODUCT#other-camp-prod"),
+            "profileId": PID_1,
+            "campaignId": "CAMPAIGN#unrelated-camp",
+            "productId": "PRODUCT#other-camp-prod",
+            "withScoutQty": 12,
+            "version": 1,
+        },
+    )
+
+    base = f"/api/v1/datasets/scout-campaigns/{_enc(cid_x)}/dataset"
+    st, _, body = _resp("GET", base, sub=OWNER_SUB)
+    assert st == 200
+    cs = body["creditSummary"]
+    assert cs["approvedAmountCents"] == 1000 + 2500 + 700 + 300
+    assert set(cs["byShowAndSellId"]) == {EID, EID_2, "ghost-ev"}
+    assert cs["byShowAndSellId"][EID_2] == {
+        "amountCents": 2500,
+        "actualMinutes": 60,
+        "locationName": "Booth Hist2",
+        "startAt": "2026-10-10T15:00:00Z",
+        "endAt": "2026-10-10T19:00:00Z",
+        "timezone": "America/Chicago",
+        "unitDisplayName": "Troop 77",
+    }
+    assert cs["byShowAndSellId"]["ghost-ev"]["locationName"] == ""
+    assert cs["byShowAndSellId"]["ghost-ev"]["unitDisplayName"] == "Troop 77"
+
+    custody_by_key = {(c["unitCampaignId"], c["productId"]): c for c in body["custody"]}
+    # Active UC custody for PID_1 is kept; recovered P_CHOC from uc_hist2 appears alongside it.
+    assert (UC_PK, P_CARAMEL) in custody_by_key and (UC_PK, P_CHOC) not in custody_by_key
+    assert custody_by_key[(uc_hist2, P_CHOC)]["withScoutQty"] == 5
+    assert custody_by_key[(uc_hist2, P_CHOC)]["productName"] == "Chocolate"
+    assert (uc_hist2, P_CARAMEL) not in custody_by_key
+    assert (uc_hist2, "PRODUCT#other-camp-prod") not in custody_by_key
+
+    # Inject stale GSI projection rows (deleted base rows) and active-pk GSI rows via monkeypatch.
+    real_query = rest_datasets._query_profile_gsi
+
+    def _with_stale(key_condition: Any) -> list[dict[str, Any]]:
+        return real_query(key_condition) + [
+            {"pk": "UC#deleted-partition", "sk": ledger.credit_summary_sk(cid_x)},
+            {"pk": "UC#deleted-partition", "sk": f"CUSTODY#{PID_1}#PRODUCT#ghost"},
+            {"pk": UC_PK, "sk": ledger.credit_summary_sk(cid_x)},
+        ]
+
+    monkeypatch.setattr(rest_datasets, "_query_profile_gsi", _with_stale)
+    st2, _, body2 = _resp("GET", base, sub=OWNER_SUB)
+    assert st2 == 200
+    assert body2["creditSummary"]["approvedAmountCents"] == cs["approvedAmountCents"]
+    assert len(body2["custody"]) == len(body["custody"])
+
+
+def test_standalone_campaign_recovers_credit_and_custody_metadata(ddb: Any) -> None:
+    uc_hist3 = "UC#uc-hist-3"
+    _put(
+        ddb,
+        "units",
+        {
+            "pk": uc_hist3,
+            "sk": "METADATA",
+            "unitId": UNIT2_PK,
+            "unitCampaignId": uc_hist3,
+            "catalogId": CAT_ID,
+            "campaignName": "Spring 2026",
+            "campaignYear": 2026,
+        },
+    )
+    cid_sa = "CAMPAIGN#camp-sa-rec"
+    _put(
+        ddb,
+        "campaigns",
+        {
+            "profileId": PID_1,
+            "campaignId": cid_sa,
+            "campaignName": "Standalone Recovered",
+            "campaignYear": 2026,
+            "catalogId": CAT_ID,
+            "isActive": True,
+        },
+    )
+    ev_sa = dict(_event_item(EID, location="Booth SA"))
+    ev_sa["pk"] = uc_hist3
+    _put(ddb, "unit_campaign_ledger", ev_sa)
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        _credit_summary_item(uc_hist3, cid_sa, 800, {EID: {"amountCents": 800, "actualMinutes": 20}}),
+    )
+    _put(
+        ddb,
+        "unit_campaign_ledger",
+        {
+            "pk": uc_hist3,
+            "sk": ledger.custody_sk(PID_1, P_CHOC),
+            "profileId": PID_1,
+            "campaignId": cid_sa,
+            "productId": P_CHOC,
+            "withScoutQty": 3,
+            "version": 1,
+        },
+    )
+    st, _, body = _resp("GET", f"/api/v1/datasets/scout-campaigns/{_enc(cid_sa)}/dataset", sub=OWNER_SUB)
+    assert st == 200 and body["campaign"]["unitCampaignId"] == ""
+    assert body["campaign"]["unitDisplayName"] == "Troop 77" and body["campaign"]["timezone"] == "America/Chicago"
+    assert body["creditSummary"]["approvedAmountCents"] == 800
+    assert body["creditSummary"]["byShowAndSellId"][EID]["locationName"] == "Booth SA"
+    assert len(body["custody"]) == 1 and body["custody"][0]["withScoutQty"] == 3
+    assert body["mySignups"] == []
+
+
+def test_cross_partition_helper_edge_branches(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert rest_datasets._pk_sk({}) == ("", "")
+    assert rest_datasets._pk_sk({"pk": 123, "sk": None}) == ("", "")
+    assert rest_datasets._pk_sk({"pk": "a", "sk": "b"}) == ("a", "b")
+    assert rest_datasets._confirmed_other_item({"pk": "", "sk": "s"}, None) is None
+    assert rest_datasets._confirmed_other_item({"pk": "p", "sk": ""}, None) is None
+    assert rest_datasets._confirmed_other_item({"pk": UC_PK, "sk": "s"}, UC_PK) is None
+    assert rest_datasets._confirmed_other_item({"pk": "UC#missing-pk", "sk": "s"}, None) is None
+    assert rest_datasets._confirmed_other_items([], None) == []
+
+    existing = ledger.get_ledger_item(UC_PK, ledger.credit_summary_sk(CID_1))
+    assert existing is not None
+    assert rest_datasets._confirmed_other_items(
+        [{"pk": UC_PK, "sk": "x"}, {"pk": "UC#missing-pk2", "sk": "s"}, existing], "UC#active-other"
+    ) == [existing]
+
+    active = [(UC_PK, {"productId": "PR1", "unitCampaignId": UC_PK, "withScoutQty": 1})]
+    others = [
+        ("UC#b", {"productId": "PR1", "campaignId": CID_1, "withScoutQty": 5, "sk": "CUSTODY#x#PR1"}),
+        ("UC#a", {"productId": "PR2", "campaignId": CID_1, "withScoutQty": 2, "sk": "CUSTODY#x#PR2"}),
+        ("UC#a", {"productId": "PR2", "campaignId": CID_1, "withScoutQty": 9, "sk": "CUSTODY#y#PR2"}),
+        ("UC#c", {"productId": "PR3", "campaignId": "CAMPAIGN#other", "withScoutQty": 4}),
+        ("UC#c", {"productId": "PR4", "campaignId": CID_1, "withScoutQty": 0}),
+    ]
+    # Duplicate unitCampaignId across partitions via explicit attribute collision dedupes by (unitCampaignId, productId).
+    others.append((UC_PK, {"productId": "PR1", "unitCampaignId": UC_PK, "campaignId": CID_1, "withScoutQty": 99}))
+    merged = rest_datasets._merge_custody_rows(active, others, CID_1)
+    merged_keys = [(pk, r["productId"]) for pk, r in merged]
+    assert (UC_PK, "PR1") in merged_keys and ("UC#a", "PR2") in merged_keys
+    assert len(merged_keys) == len(set(merged_keys))
+    pr2_rows = [r for pk, r in merged if pk == "UC#a"]
+    assert len(pr2_rows) == 1 and pr2_rows[0]["withScoutQty"] == 2
+
+    assert rest_datasets._safe_catalog_products_for_uc("UC#no-meta-at-all") == {}
+    _put(ddb, "units", {"pk": "UC#meta-no-cat", "sk": "METADATA", "unitId": UNIT_PK})
+    assert rest_datasets._safe_catalog_products_for_uc("UC#meta-no-cat") == {}
+    _put(ddb, "units", {"pk": "UC#meta-bad-cat", "sk": "METADATA", "unitId": UNIT_PK, "catalogId": "CATALOG#missing"})
+    assert rest_datasets._safe_catalog_products_for_uc("UC#meta-bad-cat") == {}
+    assert P_CARAMEL in rest_datasets._safe_catalog_products_for_uc(UC_PK)
+    assert rest_datasets._unit_meta_for_uc(UC_PK) != {}
+
+    assert rest_datasets._product_name_for_row({"productId": "P1"}, {"P1": {"productName": "Name"}}) == "Name"
+    assert rest_datasets._product_name_for_row({"productId": "P2", "productName": "Row N"}, {}) == "Row N"
+    assert rest_datasets._product_name_for_row({"productId": "P3"}, {}) == "P3"
+
+    assert rest_datasets._slot_label({"slots": "bad"}, "S1") == ""
+    ev_slots = {"slots": ["bad-slot", {"slotId": "S1", "label": "  "}, {"slotId": "S2", "label": "AM"}]}
+    assert rest_datasets._slot_label(ev_slots, "S1") == "  "
+    assert rest_datasets._slot_label(ev_slots, "S2") == "AM"
+    assert rest_datasets._slot_label(ev_slots, "S3") == ""
+
+    assert rest_datasets._unit_meta_for_uc("UC#no-unit-meta-xyz") == {}
+    _put(ddb, "units", {"pk": "UC#no-unit-id-meta", "sk": "METADATA"})
+    assert rest_datasets._unit_meta_for_uc("UC#no-unit-id-meta") == {}
+    _put(ddb, "units", {"pk": "UC#unit-missing-meta", "sk": "METADATA", "unitId": "UNIT#no-such-unit"})
+    assert rest_datasets._unit_meta_for_uc("UC#unit-missing-meta") == {}
+
+    assert rest_datasets._hydrated_credit_event({"amountCents": 5}, None, "UTC", "") == {
+        "amountCents": 5,
+        "actualMinutes": 0,
+        "locationName": "",
+        "startAt": "",
+        "endAt": "",
+        "timezone": "UTC",
+        "unitDisplayName": "",
+    }
+    assert (
+        rest_datasets._hydrated_credit_event({}, {"timezone": "Europe/Paris", "locationName": ""}, "UTC", "U")[
+            "locationName"
+        ]
+        == ""
+    )
+
+    assert rest_datasets._member_campaign_keys(
+        [{"profileId": "P1", "campaignId": "C1"}, {"profileId": "P2"}, {"campaignId": "C3"}, {}]
+    ) == [{"profileId": "P1", "campaignId": "C1"}]
+    assert rest_datasets._campaign_display_name({"campaignName": "Fall"}) == "Fall"
+    members = [
+        {"profileId": PID_1, "campaignId": "CAMPAIGN#nonexistent-camp"},
+        {"profileId": PID_1, "campaignId": CID_1},
+    ]
+    out_members = rest_datasets._attach_member_campaign_names(members)
+    assert out_members[0]["campaignName"] == "" and out_members[1]["campaignName"] == "Campaign lice 2026"
+    assert rest_datasets._attach_member_campaign_names([]) == []
+
+    assert rest_datasets._summary_has_credits({"approvedAmountCents": 0, "byShowAndSellId": {"E": {"amountCents": 0}}})
+    assert not rest_datasets._summary_has_credits({"approvedAmountCents": 0, "byShowAndSellId": {}})
+    assert rest_datasets._ev_str(None, "startAt") == ""
+    assert rest_datasets._my_signup_rows(None, PID_1, CID_1) == []
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rest_datasets.ledger, "batch_get_ledger_items", lambda uc, sks: [])
+        assert rest_datasets._hydrate_merged_credit_events({}) == {}
+
+
+def test_product_name_and_catalog_fallbacks_via_handler(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    uc_hist4 = "UC#uc-hist-4"
+    _put(ddb, "units", {"pk": uc_hist4, "sk": "METADATA", "unitId": UNIT2_PK, "unitCampaignId": uc_hist4})
+    cid_h4 = "CAMPAIGN#camp-h4"
+    _put(
+        ddb,
+        "campaigns",
+        {"profileId": PID_1, "campaignId": cid_h4, "campaignName": "H4", "campaignYear": 2026, "isActive": True},
+    )
+    # uc_hist4 has no catalogId on UC metadata -> _safe_catalog_products_for_uc returns {}; productName falls back to row.
+    for prod_id, qty, name in (("PRODUCT#p-row-name", 2, "Row Custody Name"), ("PRODUCT#p-id-only", 1, None)):
+        row: dict[str, Any] = {
+            "pk": uc_hist4,
+            "sk": ledger.custody_sk(PID_1, prod_id),
+            "profileId": PID_1,
+            "campaignId": cid_h4,
+            "productId": prod_id,
+            "withScoutQty": qty,
+            "version": 1,
+        }
+        if name is not None:
+            row["productName"] = name
+        _put(ddb, "unit_campaign_ledger", row)
+    st, _, body = _resp("GET", f"/api/v1/datasets/scout-campaigns/{_enc(cid_h4)}/dataset", sub=OWNER_SUB)
+    assert st == 200 and body["creditSummary"] is None
+    # Standalone campaign with only orphan custody recovery also derives campaign unit metadata from custody source UC.
+    assert len(body["custody"]) == 2
+    names = {c["productId"]: c["productName"] for c in body["custody"]}
+    assert names == {"PRODUCT#p-row-name": "Row Custody Name", "PRODUCT#p-id-only": "PRODUCT#p-id-only"}
