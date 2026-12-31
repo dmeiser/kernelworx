@@ -3,10 +3,17 @@ import {
   buildIndividualCampaignOrderReport,
   buildInventoryAndCouncilReport,
   buildScoutCampaignReport,
+  buildScoutReportTables,
   buildSellerReport,
   buildShowAndSellReport,
+  buildUnitInventoryTabReport,
+  buildUnitSellerTabReport,
   buildUnitShowAndSellSummaryReport,
+  buildUnitShowSellTabReport,
+  buildUnitWeOweTabReport,
   buildWeOweReport,
+  councilNeedBasisLabel,
+  formatReportTitle,
 } from './reportBuilders';
 import { formatCents } from './reportExport';
 import type {
@@ -1010,5 +1017,533 @@ describe('buildUnitShowAndSellSummaryReport', () => {
       ['Booth', '2026-07-15T15:00:00Z', '2026-07-15T19:00:00Z', 'SCHEDULED', 0, '$0.00'],
     ]);
     expect(table.footer).toEqual(['Total', '', '', '', 2, '$75.00']);
+  });
+});
+
+describe('Phase 10 report builders', () => {
+  it('formatReportTitle and councilNeedBasisLabel cover name/year/basis combinations', () => {
+    expect(formatReportTitle('Fall Sale', 2026, 'Fallback')).toBe('Fall Sale 2026');
+    expect(formatReportTitle(undefined, undefined, 'Fallback')).toBe('Fallback');
+    expect(councilNeedBasisLabel('AFTER_ASSIGNMENTS')).toBe('Council Need (After Assignments)');
+    expect(councilNeedBasisLabel('PHYSICAL_STOCK')).toBe('Council Need (Physical Stock)');
+  });
+
+  it('buildUnitShowSellTabReport builds 9-col screen, 13-col CSV, chips, and 2-sheet XLSX models', () => {
+    const ds = makeUnitDataset({
+      events: [
+        {
+          ...makeEvent('ev1', 'Market', 'ENDED'),
+          effectiveStatus: 'FINALIZED',
+          splitMethod: 'BY_MINUTES',
+        },
+        {
+          ...makeEvent('ev2', 'Booth', 'REOPENED'),
+          splitMethod: undefined,
+        },
+      ],
+      sales: [
+        {
+          saleId: 's1',
+          showAndSellId: 'ev1',
+          saleAt: '2026-07-15T16:00:00Z',
+          status: 'ACTIVE',
+          lineItems: [],
+          totalCents: 3000,
+          paymentMethodSnapshot: { methodCode: 'builtin:cash', displayName: 'Cash' },
+        },
+        {
+          saleId: 's2',
+          showAndSellId: 'ev1',
+          saleAt: '2026-07-15T16:05:00Z',
+          status: 'ACTIVE',
+          lineItems: [],
+          totalCents: 2000,
+          paymentMethodSnapshot: { displayName: 'Venmo' },
+        },
+        {
+          saleId: 's-void',
+          showAndSellId: 'ev1',
+          saleAt: '2026-07-15T16:10:00Z',
+          status: 'VOIDED',
+          lineItems: [],
+          totalCents: 9999,
+        },
+        {
+          saleId: 's-other',
+          showAndSellId: 'ev-other',
+          saleAt: '2026-07-15T16:10:00Z',
+          status: 'ACTIVE',
+          lineItems: [],
+          totalCents: 7777,
+        },
+        {
+          saleId: 's2-event',
+          showAndSellId: 'ev2',
+          saleAt: '2026-07-15T17:00:00Z',
+          status: 'ACTIVE',
+          lineItems: [],
+          totalCents: 5000,
+          paymentMethod: 'Cash',
+        },
+      ],
+      finalizations: [
+        {
+          versionNumber: 1,
+          status: 'SUSPENDED',
+          wholePoolCents: 7000,
+          showAndSellId: 'ev1',
+        } as UnitCampaignDataset['finalizations'][number],
+        {
+          versionNumber: 2,
+          status: 'APPROVED',
+          wholePoolCents: 6000,
+          showAndSellId: 'ev1',
+          cash: {
+            calculatedExpectedCashCents: 3000,
+            manualAdjustmentCents: 500,
+            adjustedExpectedCashCents: 3500,
+            actualCashCents: 3300,
+            discrepancyCents: -200,
+            discrepancyExplanation: 'Short 2',
+          },
+        } as UnitCampaignDataset['finalizations'][number],
+        {
+          versionNumber: 1,
+          status: 'SUSPENDED',
+          wholePoolCents: 8000,
+          showAndSellId: 'ev2',
+        } as UnitCampaignDataset['finalizations'][number],
+      ],
+      signups: [
+        { showAndSellId: 'ev1', status: 'ACTIVE', actualMinutes: 45, profileId: 'pr-a' },
+        { showAndSellId: 'ev1', status: 'CANCELLED', actualMinutes: 99, profileId: 'pr-b' },
+        { showAndSellId: 'ev-other', status: 'ACTIVE', actualMinutes: 30, profileId: 'pr-a' },
+      ],
+    });
+    const model = buildUnitShowSellTabReport(ds);
+    expect(model.summary.map((m) => [m.label, m.value])).toEqual([
+      ['Total Pool', '$140.00'],
+      ['Total Sales', '$100.00'],
+      ['Confirmed Minutes', '45'],
+    ]);
+    expect(model.screenTable.headers).toEqual([
+      'Location',
+      'Status',
+      'Sales',
+      'Pool',
+      'Expected Cash',
+      'Actual Cash',
+      'Discrepancy',
+      'Confirmed Min',
+      'Payment Methods',
+    ]);
+    expect(model.screenTable.rows).toHaveLength(2);
+    expect(model.screenTable.rows[0]).toEqual([
+      'Market',
+      'Finalized',
+      '$50.00',
+      '$60.00',
+      '$35.00',
+      '$33.00',
+      '-$2.00',
+      45,
+      'Cash $30.00, Venmo $20.00',
+    ]);
+    expect(model.screenTable.rows[1][1]).toBe('Reopened');
+    expect(model.csvTable.headers).toHaveLength(13);
+    expect(model.csvTable.headers.slice(9)).toEqual([
+      'Start',
+      'End',
+      'Split Method',
+      'Manual Adjustment',
+    ]);
+    expect(model.csvTable.rows.every((r) => r.length === 13)).toBe(true);
+    expect(model.csvTable.rows[0][12]).toBe('$5.00');
+    expect(model.xlsxTables.map((t) => t.sheetName)).toEqual(['Show & Sell Summary', 'Event Totals']);
+
+    const emptyModel = buildUnitShowSellTabReport(
+      makeUnitDataset({ events: [], sales: [], finalizations: [], signups: [] }),
+    );
+    expect(emptyModel.screenTable.rows).toEqual([]);
+  });
+
+  it('buildUnitSellerTabReport builds summaries, CSV extras, order details, and 3-sheet XLSX models', () => {
+    const ds = makeUnitDataset({
+      members: [
+        { profileId: 'p1', sellerName: 'Avery', status: 'ACTIVE', campaignName: 'Fall 2026' },
+        { profileId: 'p2', sellerName: 'Blake', status: 'ACTIVE' },
+        { profileId: 'p3', sellerName: 'Casey', status: 'ACTIVE' },
+      ],
+      custody: [],
+      creditSummaries: [{ profileId: 'p1', approvedAmountCents: 1500 }],
+    });
+    const orderLines: UnitCampaignOrderLine[] = [
+      makeUcOrder({
+        orderId: 'o1',
+        profileId: 'p1',
+        campaignId: 'CAMP#1',
+        totalAmountCents: 4000,
+        lineItems: [
+          { productId: 'p1', productName: 'Caramel Corn', quantity: 3, pricePerUnitCents: 1000, subtotalCents: 3000, fulfilledQuantity: 1 },
+          { productId: 'p2', productName: 'Butter Popcorn', quantity: 1, pricePerUnitCents: 1000, subtotalCents: 1000 },
+        ],
+      }),
+      makeUcOrder({
+        orderId: 'o2',
+        profileId: 'p1',
+        campaignId: 'CAMP#2',
+        lineItems: [
+          { productId: 'p3', productName: 'Extra', quantity: 2, subtotalCents: 3000 },
+          { productId: 'p4', productName: 'Zero', quantity: 0, subtotalCents: 0 },
+        ],
+      }),
+      makeUcOrder({
+        orderId: 'o3',
+        profileId: 'p3',
+        campaignId: 'CAMP#9',
+        totalAmountCents: 0,
+        lineItems: [],
+      }),
+    ];
+    const model = buildUnitSellerTabReport(ds, orderLines);
+    expect(model.summary.map((m) => m.label)).toEqual([
+      'Individual Sales',
+      'Show & Sell Approved',
+      'Grand Total',
+    ]);
+    expect(model.summaryTable.headers).toHaveLength(6);
+    expect(model.summaryTable.rows.every((r) => r.length === 6)).toBe(true);
+    const averyRow = model.summaryTable.rows.find((r) => r[0] === 'Avery')!;
+    expect(averyRow).toEqual(['Avery', 2, 6, '$90.00', '$15.00', '$105.00']);
+    expect(model.summaryCsvTable.headers).toHaveLength(8);
+    expect(model.summaryCsvTable.headers.slice(6)).toEqual(['Campaign', 'Product Quantities']);
+    const averyCsv = model.summaryCsvTable.rows.find((r) => r[0] === 'Avery')!;
+    expect(averyCsv[6]).toBe('Fall 2026');
+    expect(averyCsv[7]).toBe('Butter Popcorn: 1, Caramel Corn: 3, Extra: 2, Zero: 0');
+    const blakeCsv = model.summaryCsvTable.rows.find((r) => r[0] === 'Blake')!;
+    expect(blakeCsv[6]).toBe('');
+    expect(blakeCsv[7]).toBe('');
+    const caseyCsv = model.summaryCsvTable.rows.find((r) => r[0] === 'Casey')!;
+    expect(caseyCsv[6]).toBe('CAMP#9');
+    expect(caseyCsv[7]).toBe('');
+    expect(model.orderDetailsTable.headers).toHaveLength(7);
+    expect(model.orderDetailsTable.rows.every((r) => r.length === 7)).toBe(true);
+    expect(model.xlsxTables.map((t) => t.sheetName)).toEqual([
+      'Seller Summary',
+      'Order Details',
+      'Seller Totals',
+    ]);
+  });
+
+  it('buildUnitInventoryTabReport builds 13-col screen, 18-col CSV, custody, and 2-sheet XLSX models', () => {
+    const ds = makeUnitDataset({
+      unit: {
+        unitId: 'UNIT#1',
+        displayName: 'Pack',
+        councilNeedBasis: 'AFTER_ASSIGNMENTS',
+        timezone: 'America/Denver',
+      },
+      members: [
+        { profileId: 'pr-a', sellerName: 'Avery', status: 'ACTIVE', campaignName: 'Fall 2026' },
+        { profileId: 'pr-b', sellerName: 'Blake', status: 'ACTIVE' },
+      ],
+      balances: [{ productId: 'p1', kernelPhysicalQty: 10, soldInPossessionQty: 8, councilOnOrderQty: 4 }],
+      allocations: [
+        { productId: 'p1', showAndSellId: 'EVENT#1', status: 'OPEN', allocatedQty: 5, remainingQty: 5 },
+      ],
+      weOwe: [
+        {
+          weOweId: 'wo1',
+          showAndSellId: 'EVENT#1',
+          productId: 'p1',
+          buyerName: 'Buyer',
+          originalQty: 5,
+          fulfilledQty: 0,
+          cancelledQty: 0,
+          remainingQty: 5,
+          reservedQty: 2,
+          status: 'OPEN',
+        },
+      ],
+      custody: [
+        { profileId: 'pr-a', productId: 'p1', withScoutQty: 3 },
+        { profileId: 'pr-b', productId: 'p1', withScoutQty: 2, unitCampaignId: 'UC#2' },
+        { profileId: 'pr-x', productId: 'px', withScoutQty: 1, campaignId: 'CAMP#9', sellerName: 'Extra', productName: 'X' },
+      ],
+    });
+    const orderLines = [makeUcOrder({})];
+    const model = buildUnitInventoryTabReport(ds, orderLines);
+    expect(model.basisLabel).toBe('Council Need (After Assignments)');
+    expect(model.inventoryTable.headers).toHaveLength(13);
+    expect(model.inventoryTable.headers[7]).toBe('Total Unit-Owned');
+    expect(model.inventoryTable.headers[9]).toBe('Uncovered We Owe');
+    expect(model.inventoryTable.rows.every((r) => r.length === 13)).toBe(true);
+    expect(model.inventoryCsvTable.headers).toHaveLength(18);
+    expect(model.inventoryCsvTable.rows.every((r) => r.length === 18)).toBe(true);
+    expect(model.inventoryCsvTable.rows.some((r) => r[17] === 'Over-assigned')).toBe(true);
+    expect(model.inventoryCsvTable.rows.some((r) => r[17] === '')).toBe(true);
+    expect(model.custodyTable.headers).toEqual(['Scout', 'Campaign', 'Product', 'In Custody']);
+    expect(model.custodyTable.rows).toEqual([
+      ['Avery', 'Fall 2026', 'Caramel Corn', 3],
+      ['Blake', 'UC#2', 'Caramel Corn', 2],
+      ['Extra', 'CAMP#9', 'X', 1],
+    ]);
+    expect(model.xlsxTables.map((t) => t.sheetName)).toEqual(['Inventory & Council', 'Scout Custody']);
+
+    const phys = buildUnitInventoryTabReport(makeUnitDataset(), []);
+    expect(phys.basisLabel).toBe('Council Need (Physical Stock)');
+  });
+
+  it('buildUnitWeOweTabReport filters All/Open/Closed, omits PII on screen, and builds 12-col CSV', () => {
+    const ds = makeUnitDataset({
+      weOwe: [
+        {
+          weOweId: 'wo-open',
+          showAndSellId: 'EVENT#1',
+          productId: 'p1',
+          buyerName: 'Pat',
+          buyerPhone: '3035550000',
+          buyerEmail: 'pat@example.com',
+          originalQty: 4,
+          fulfilledQty: 1,
+          cancelledQty: 0,
+          remainingQty: 3,
+          reservedQty: 1,
+          uncoveredQty: 2,
+          status: 'OPEN',
+          unitPriceCentsSnapshot: 1000,
+          totalValueCents: 4000,
+        },
+        {
+          weOweId: 'wo-closed',
+          showAndSellId: 'EVENT#1',
+          productId: 'p1',
+          buyerName: 'Sam',
+          originalQty: 2,
+          fulfilledQty: 2,
+          cancelledQty: 0,
+          remainingQty: 0,
+          reservedQty: 0,
+          status: 'CLOSED',
+          closeReason: 'Delivered',
+          unitPriceCentsSnapshot: 1000,
+        },
+      ],
+    });
+    const all = buildUnitWeOweTabReport(ds, 'All');
+    expect(all.summary.map((m) => [m.label, m.value])).toEqual([
+      ['Open', '1'],
+      ['Closed', '1'],
+      ['Total Remaining', '3'],
+      ['Total Uncovered', '2'],
+      ['Total Value', '$60.00'],
+    ]);
+    expect(all.screenTable.headers).toEqual([
+      'Event',
+      'Buyer',
+      'Product',
+      'Original',
+      'Fulfilled',
+      'Remaining',
+      'Reserved',
+      'Uncovered',
+      'Status',
+      'Total',
+    ]);
+    expect(all.screenTable.headers).not.toContain('Phone');
+    expect(all.screenTable.headers).not.toContain('Email');
+    expect(all.screenTable.rows).toHaveLength(2);
+    expect(all.screenTable.rows.every((r) => r.length === 10)).toBe(true);
+    expect(JSON.stringify(all.screenTable.rows)).not.toContain('3035550000');
+    expect(all.csvTable.headers).toHaveLength(12);
+    expect(all.csvTable.headers.slice(10)).toEqual(['We-Owe ID', 'Close Reason']);
+    expect(all.csvTable.rows[0]).toHaveLength(12);
+    expect(all.csvTable.rows[1][10]).toBe('wo-closed');
+    expect(all.csvTable.rows[1][11]).toBe('Delivered');
+    expect(all.xlsxTables.map((t) => t.sheetName)).toEqual(['We-Owe Obligations', 'We-Owe Totals']);
+
+    const open = buildUnitWeOweTabReport(ds, 'Open');
+    expect(open.screenTable.rows).toHaveLength(1);
+    expect(open.summary[0].value).toBe('1');
+    expect(open.summary[1].value).toBe('0');
+
+    const closed = buildUnitWeOweTabReport(ds, 'Closed');
+    expect(closed.screenTable.rows).toHaveLength(1);
+    expect(closed.screenTable.rows[0][1]).toBe('Sam');
+    expect(buildUnitWeOweTabReport(ds).filter).toBe('All');
+  });
+
+  function makeScoutDataset(overrides: Partial<ScoutCampaignDataset> = {}): ScoutCampaignDataset {
+    return {
+      campaign: {
+        campaignId: 'camp-1',
+        campaignName: 'Fall Sale',
+        campaignYear: 2026,
+        profileId: 'prof-1',
+        unitCampaignId: 'UC#1',
+        unitDisplayName: 'Pack 149',
+        timezone: 'America/Denver',
+      },
+      products: [
+        { productId: 'p1', productName: 'Caramel Corn' },
+        { productId: 'p2', productName: 'Butter Popcorn' },
+      ],
+      orders: [
+        {
+          orderId: 'o1',
+          customerName: 'PII Name',
+          lineItems: [{ productId: 'p1', productName: 'Caramel Corn', quantity: 2, pricePerUnitCents: 1000, subtotalCents: 2000 }],
+          totalAmountCents: 2000,
+        },
+        {
+          orderId: 'o2',
+          customerName: 'PII Two',
+          lineItems: [
+            { productId: 'p1', productName: 'Caramel Corn', quantity: 1, pricePerUnitCents: 1000, subtotalCents: 1000 },
+            { productId: 'p2', productName: 'Butter Popcorn', quantity: 3, pricePerUnitCents: 1000, subtotalCents: 3000 },
+          ],
+          totalAmountCents: 4000,
+        },
+      ],
+      custody: [
+        { profileId: 'prof-1', productId: 'p1', withScoutQty: 4 },
+        { profileId: 'prof-1', productId: 'p-orphan', productName: 'Orphan Box', withScoutQty: 2 },
+      ],
+      creditSummary: {
+        approvedAmountCents: 10000,
+        byShowAndSellId: {
+          'ev-a': { amountCents: 5000, actualMinutes: 60, locationName: 'Booth A', startAt: '2026-07-15T15:00:00Z', endAt: '2026-07-15T16:00:00Z' },
+          'ev-c': { amountCents: 2500, actualMinutes: 30 },
+          'ev-no-loc': { amountCents: 600, actualMinutes: 8 },
+          'ev-d': { amountCents: 1500, actualMinutes: 20 },
+          'ev-d2': { amountCents: 700, actualMinutes: 12 },
+          'ev-e': { amountCents: 1000, actualMinutes: 10, startAt: '2026-07-15T15:00:00Z', endAt: 'bad-date' },
+        },
+      },
+      mySignups: [
+        {
+          showAndSellId: 'ev-a',
+          slotId: 'sl-1',
+          profileId: 'prof-1',
+          status: 'ACTIVE',
+          actualMinutes: 0,
+          locationName: 'Booth A',
+          address: '1 Main St',
+          startAt: '2026-07-15T15:00:00Z',
+          endAt: '2026-07-15T16:00:00Z',
+          unitDisplayName: 'Pack 149',
+          campaignName: 'Fall Sale',
+          slotLabel: 'Morning',
+          timezone: 'America/Denver',
+        },
+        {
+          showAndSellId: 'ev-b',
+          status: 'ACTIVE',
+          actualMinutes: 45,
+          eventStatus: 'ENDED',
+          locationName: 'Booth B',
+          startAt: '2026-07-16T15:00:00Z',
+          endAt: '2026-07-16T16:00:00Z',
+        },
+        { showAndSellId: 'ev-c', status: 'ACTIVE', actualMinutes: 20, locationName: 'Ev C Loc', startAt: '2026-07-17T15:00:00Z', endAt: '2026-07-17T16:00:00Z' },
+        { showAndSellId: 'ev-d', status: 'ACTIVE', actualMinutes: 30, eventStatus: 'FINALIZED' },
+        { showAndSellId: 'ev-e', status: 'ACTIVE', actualMinutes: 15, eventStatus: 'CANCELLED' },
+        { showAndSellId: 'ev-f', status: 'CANCELLED', actualMinutes: 50 },
+        { showAndSellId: 'ev-d2', status: 'ACTIVE', actualMinutes: 22, locationName: 'D Loc', startAt: '2026-07-18T15:00:00Z' },
+      ],
+      ...overrides,
+    };
+  }
+
+  it('buildScoutReportTables builds 5 sections, summary chips, pending filter, and ICS attrs', () => {
+    const model = buildScoutReportTables(makeScoutDataset());
+    expect(model.summary.map((m) => [m.label, m.value])).toEqual([
+      ['Individual Sales', '$60.00'],
+      ['Approved Show & Sell Credits', '$100.00'],
+      ['Combined Total', '$160.00'],
+    ]);
+    expect(model.individualSalesTable.headers).toEqual(['Product', 'Orders', 'Qty', 'Sales Total']);
+    expect(model.individualSalesTable.rows).toEqual([
+      ['Butter Popcorn', 1, 3, '$30.00'],
+      ['Caramel Corn', 2, 3, '$30.00'],
+    ]);
+    expect(model.approvedCreditsTable.rows).toHaveLength(6);
+    const labels = model.approvedCreditsTable.rows.map((r) => r[0]);
+    expect(labels).toContain('Booth A');
+    expect(labels).toContain('Ev C Loc');
+    expect(labels).toContain('ev-no-loc');
+    expect(labels).toContain('D Loc');
+    expect(model.approvedCreditsTable.rows.every((r) => r.length === 4)).toBe(true);
+
+    // Pending hours: ev-b (45), ev-c (20); ev-a has 0 min, ev-d FINALIZED, ev-e CANCELLED, ev-f signup CANCELLED.
+    expect(model.pendingHoursTable.rows).toHaveLength(3);
+    expect(model.pendingHoursTable.rows.map((r) => r[0])).toEqual(['Booth B', 'Ev C Loc', 'D Loc']);
+
+    expect(model.custodyTable.rows).toHaveLength(2);
+    expect(model.custodyTable.headers).toEqual(['Product', 'In Custody']);
+    expect(model.shiftsTable.headers).toEqual(['Event', 'Slot', 'Status', 'Confirmed Min']);
+    expect(model.shiftRows).toHaveLength(7);
+    expect(model.shiftRows[0].icsAttrs['data-unit-name']).toBe('Pack 149');
+    expect(model.shiftRows[0].icsAttrs['data-campaign-name']).toBe('Fall Sale');
+    expect(model.shiftRows[0].icsAttrs['data-slot-label']).toBe('Morning');
+    expect(model.shiftRows[1].icsAttrs['data-slot-id']).toBe('shift');
+    expect(model.csvTables).toHaveLength(5);
+    expect(model.xlsxTables.map((t) => t.sheetName)).toEqual([
+      'Individual Sales',
+      'Approved Credits',
+      'Pending Hours',
+      'Scout Custody',
+      'Show & Sell Shifts',
+    ]);
+  });
+
+  it('buildScoutReportTables covers entries/credits shapes, null summary, and timezone fallbacks', () => {
+    const entriesModel = buildScoutReportTables(
+      makeScoutDataset({
+        campaign: { campaignId: 'c2', timezone: 'UTC' },
+        orders: [{ customerName: 'No id order', lineItems: [], totalAmountCents: 500 }],
+        creditSummary: {
+          approvedAmountCents: 3000,
+          entries: [
+            { amountCents: 2000, actualMinutes: 40, showAndSellId: 'ev-known', locationName: 'Loc Known' },
+            { amountCents: 1000, locationName: '' },
+          ],
+        },
+        mySignups: [],
+        custody: [],
+      }),
+    );
+    expect(entriesModel.approvedCreditsTable.rows).toHaveLength(2);
+    expect(entriesModel.approvedCreditsTable.rows[1][0]).toBe('Show & Sell');
+    expect(entriesModel.shiftsTable.rows).toEqual([]);
+
+    const creditsModel = buildScoutReportTables(
+      makeScoutDataset({
+        campaign: { campaignId: 'c3' },
+        creditSummary: {
+          approvedAmountCents: 1500,
+          credits: [{ profileId: 'prof-1', actualMinutes: 20, amountCents: 1500 }],
+        },
+      }),
+    );
+    expect(creditsModel.approvedCreditsTable.rows).toEqual([['Show & Sell', '', 20, '$15.00']]);
+
+    const fallbackDateModel = buildScoutReportTables(
+      makeScoutDataset({
+        campaign: { campaignId: 'c4', timezone: 'Not/AZone' },
+        creditSummary: {
+          approvedAmountCents: 0,
+          entries: [{ amountCents: 500, startAt: '2026-07-15T15:00:00Z' }],
+        },
+        mySignups: [],
+      }),
+    );
+    expect(fallbackDateModel.approvedCreditsTable.rows[0][1]).toBe('2026-07-15T15:00:00Z');
+
+    const nullSummary = buildScoutReportTables(
+      makeScoutDataset({ creditSummary: null, orders: [], mySignups: [], custody: [] }),
+    );
+    expect(nullSummary.summary.map((m) => m.value)).toEqual(['$0.00', '$0.00', '$0.00']);
+    expect(nullSummary.approvedCreditsTable.rows).toEqual([]);
   });
 });

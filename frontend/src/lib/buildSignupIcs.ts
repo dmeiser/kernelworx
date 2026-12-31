@@ -1,5 +1,12 @@
 /* cspell:ignore CALSCALE DTSTAMP PRODID TZID TZNAME TZOFFSETFROM TZOFFSETTO VTIMEZONE */
-import { createZoneFormatter, formatZonedDateTime, getUtcOffsetMinutes, pad2, readDateParts } from './timezone';
+import {
+  createZoneFormatter,
+  formatZonedDateTime,
+  getUtcOffsetMinutes,
+  pad2,
+  readDateParts,
+  splitIsoToLocalDateAndTime,
+} from './timezone';
 import { downloadBlob, withExtension } from './reportExport';
 
 export interface SignupIcsInput {
@@ -13,6 +20,10 @@ export interface SignupIcsInput {
   locationName?: string | null;
   address?: string | null;
   description?: string | null;
+  unitDisplayName?: string | null;
+  campaignName?: string | null;
+  slotLabel?: string | null;
+  slotWindow?: string | null;
   uid?: string | null;
   dtstamp?: Date | string;
 }
@@ -202,10 +213,32 @@ function foldIcsLine(line: string): string {
   return segments.join('\r\n ');
 }
 
+function trimmedOptionalText(value?: string | null): string {
+  return value ? value.trim() : '';
+}
+
+function buildSlotDescriptionPart(input: SignupIcsInput): string {
+  const label = trimmedOptionalText(input.slotLabel);
+  const windowText = trimmedOptionalText(input.slotWindow);
+  if (label && windowText) return label === windowText ? windowText : `${label} (${windowText})`;
+  return windowText || label;
+}
+
+function buildAutoDescription(input: SignupIcsInput): string {
+  const lines: string[] = [];
+  const unit = trimmedOptionalText(input.unitDisplayName);
+  const campaign = trimmedOptionalText(input.campaignName);
+  const slot = buildSlotDescriptionPart(input);
+  if (unit) lines.push(`Unit: ${unit}`);
+  if (campaign) lines.push(`Campaign: ${campaign}`);
+  if (slot) lines.push(`Slot: ${slot}`);
+  return lines.join('\n');
+}
+
 function appendOptionalFields(lines: string[], input: SignupIcsInput): void {
   const location = buildLocationText(input.locationName, input.address);
   if (location) lines.push(`LOCATION:${escapeIcsText(location)}`);
-  const description = input.description?.trim();
+  const description = input.description?.trim() || buildAutoDescription(input);
   if (description) lines.push(`DESCRIPTION:${escapeIcsText(description)}`);
 }
 
@@ -292,6 +325,7 @@ export function buildSignupsIcs(inputs: SignupIcsInput[]): string {
     'VERSION:2.0',
     'PRODID:-//KernelWorx//Show & Sell//EN',
     'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
     ...buildCalendarTimezoneLines(parsed),
     ...parsed.flatMap(buildVEventLines),
     'END:VCALENDAR',
@@ -305,6 +339,32 @@ export function buildSignupsIcs(inputs: SignupIcsInput[]): string {
 
 export function buildSignupIcs(input: SignupIcsInput): string {
   return buildSignupsIcs([input]);
+}
+
+function localYmdForFilename(startAt: string, timezone: string): string {
+  const trimmedTz = timezone.trim();
+  const local = trimmedTz ? splitIsoToLocalDateAndTime(startAt, trimmedTz) : null;
+  if (local) return local.date;
+  const parsed = new Date(startAt);
+  return Number.isNaN(parsed.getTime()) ? '1970-01-01' : parsed.toISOString().slice(0, 10);
+}
+
+function slugifyLocationName(locationName: string | null | undefined): string {
+  const slug = (locationName ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'event';
+}
+
+export function buildSignupIcsFilename(
+  locationName: string | null | undefined,
+  startAt: string,
+  timezone: string,
+): string {
+  const slug = slugifyLocationName(locationName);
+  const ymd = localYmdForFilename(startAt, timezone);
+  return `show-and-sell-${slug}-${ymd}.ics`;
 }
 
 export function downloadSignupsIcs(inputs: SignupIcsInput[], fileName: string): void {

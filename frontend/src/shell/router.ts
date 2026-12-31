@@ -320,6 +320,8 @@ const DYNAMIC_ID_INDEX_RULES: ReadonlyArray<readonly [RegExp, readonly number[]]
   [/^\/catalogs\//, [2]],
   [/^\/admin\/user-data\//, [3]],
   [/^\/campaign-reports\/unit\//, [3, 4]],
+  [/^\/campaign-reports\/scout\//, [3, 4]],
+  [/^\/show-sells\/(?!past(?:\/|$))/, [2]],
   [/^\/campaigns\//, [2]],
 ];
 
@@ -478,6 +480,7 @@ function normalizeLegacyUcRoute(pathname: string, search: string): string | null
 
 export function normalizeCanonicalUrl(pathname: string, search: string, hash: string): string {
   const cleanInputPath = trimTrailingSlashes(stripUrlExtras(pathname));
+  if (/^\/campaigns\/[^/]+\/opportunities$/.test(cleanInputPath)) return '/show-sells';
   const legacyPath = normalizeLegacyUcRoute(cleanInputPath, search);
   const finalPath = normalizeDynamicIds(legacyPath ?? cleanInputPath);
   const finalSearch = legacyPath ? '' : normalizeCreateCampaignSearch(cleanInputPath, search);
@@ -603,6 +606,29 @@ function matchShowAndSellRoute(pathname: string): ResolvedRoute | null {
   return buildShowAndSellRoute(match[1], match[2], match[3], tab);
 }
 
+function matchShowSellHubDetailRoute(pathname: string): ResolvedRoute | null {
+  return matchRegex(pathname, /^\/show-sells\/(?!past(?:\/|$))([^/]+)\/?$/, (m) => ({
+    kind: 'authed',
+    apiPath: `/api/ui/show-and-sells/hub/${encodeBareId(m[1])}`,
+  }));
+}
+
+function matchCampaignReportsUnitRoute(pathname: string): ResolvedRoute | null {
+  const match = /^\/campaign-reports\/unit(?:\/([^/]+)(?:\/([^/]+))?)?\/?$/.exec(pathname);
+  if (!match) return null;
+  const unitParam = match[1] ? `&unitId=${encodeBareId(match[1])}` : '';
+  const ucParam = match[2] ? `&unitCampaignId=${encodeBareId(match[2])}` : '';
+  return { kind: 'authed', apiPath: `/api/ui/datasets/campaign-reports?mode=unit${unitParam}${ucParam}` };
+}
+
+function matchCampaignReportsScoutRoute(pathname: string): ResolvedRoute | null {
+  const match = /^\/campaign-reports\/scout(?:\/([^/]+)(?:\/([^/]+))?)?\/?$/.exec(pathname);
+  if (!match) return null;
+  const profileParam = match[1] ? `&profileId=${encodeBareId(match[1])}` : '';
+  const campaignParam = match[2] ? `&campaignId=${encodeBareId(match[2])}` : '';
+  return { kind: 'authed', apiPath: `/api/ui/datasets/campaign-reports?mode=scout${profileParam}${campaignParam}` };
+}
+
 const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
   (p) =>
     matchRegex(p, /^\/o\/([^/]+)\/([^/]+)\/?$/, (m) => ({
@@ -635,11 +661,9 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
       kind: 'authed',
       apiPath: `/api/ui/catalogs/${encodeBareId(m[1])}/preview`,
     })),
-  (p) =>
-    matchRegex(p, /^\/campaigns\/([^/]+)\/opportunities\/?$/, (m) => ({
-      kind: 'authed',
-      apiPath: `/api/ui/show-and-sells/campaigns/${encodeBareId(m[1])}/opportunities`,
-    })),
+  matchShowSellHubDetailRoute,
+  matchCampaignReportsUnitRoute,
+  matchCampaignReportsScoutRoute,
   (p) =>
     matchRegex(p, /^\/campaign-reports\/[^/]+(?:\/.*)?$/, () => ({
       kind: 'authed',
@@ -747,13 +771,10 @@ async function ensureShellFrame(root: HTMLElement, seq: number): Promise<HTMLEle
   return findReadyShellMain();
 }
 
-const OPPORTUNITIES_PATH_RE = /^\/campaigns\/[^/]+\/opportunities\/?$/;
-
 const SETTINGS_ALIAS_PATH_RE = /^\/account\/settings(?:\/|$)/;
 
 function isAliasNavActive(nav: string, clean: string): boolean {
-  if (nav === '/settings' && SETTINGS_ALIAS_PATH_RE.test(clean)) return true;
-  return nav === '/scouts' && OPPORTUNITIES_PATH_RE.test(clean);
+  return nav === '/settings' && SETTINGS_ALIAS_PATH_RE.test(clean);
 }
 
 function isNavItemActive(nav: string | null, clean: string): boolean {
@@ -825,7 +846,19 @@ async function loadSimpleAuthedPage(
     spinner.classList.add('kw-loading-center--sm');
   }
   mainEl.appendChild(spinner);
-  await ajaxForRender(mainEl, appendQueryString(apiPath, currentPath), seq);
+  const ok = await ajaxForRender(mainEl, appendQueryString(apiPath, currentPath), seq);
+  if (!ok || seq !== renderSeq) return;
+  applyReplaceUrlDirective(mainEl);
+}
+
+function applyReplaceUrlDirective(mainEl: HTMLElement): void {
+  const replaceUrl = mainEl.querySelector('[data-kw-replace-url]')?.getAttribute('data-kw-replace-url');
+  if (!replaceUrl || !replaceUrl.trim()) return;
+  const safe = sanitizeRedirect(replaceUrl, '');
+  if (!safe) return;
+  const target = toCanonicalNavigationTarget(safe);
+  window.history.replaceState({}, '', target);
+  syncActiveNav(target);
 }
 
 async function loadPanelIntoSlot(
