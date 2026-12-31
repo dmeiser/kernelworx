@@ -51,7 +51,7 @@
 
     {% if products %}
     <div class="kw-stock-table-wrap kw-table-wrap" tabindex="0" role="region" aria-label="Stock positions table">
-      <table class="kw-table kw-table--compact kw-stock-table" x-bind:class="{ 'kw-stock-table--expanded': expanded }">
+      <table class="kw-table kw-table--compact kw-stock-table kw-table--stack-mobile" x-bind:class="{ 'kw-stock-table--expanded': expanded }">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col" class="kw-stock-col-compact kw-stock-col-sticky">Product</th>
@@ -80,13 +80,13 @@
         <tbody>
           {% for p in products %}
           <tr data-product-id="{{ p.productId }}">
-            <td class="kw-stock-col-compact kw-stock-col-sticky">{{ p.productName }}</td>
-            <td class="kw-stock-col-compact kw-text-right kw-mono" data-testid="on-hand-{{ p.productId | url_id }}">{{ p.kernelPhysicalQty }}</td>
-            <td class="kw-stock-col-compact kw-text-right kw-mono">{{ p.unassignedKernelQty }}</td>
-            <td class="kw-stock-col-compact kw-text-right kw-mono">{{ p.assignedOpenQty }}</td>
-            <td class="kw-stock-col-compact kw-text-right kw-mono">{{ p.withScoutQty }}</td>
-            <td class="kw-stock-col-compact kw-stock-need-cell" data-testid="compact-council-need-{{ p.productId | url_id }}">{{ primary_label }}: {{ p.primaryNeed }}</td>
-            <td class="kw-stock-col-compact kw-stock-actions-cell">
+            <td class="kw-stock-col-compact kw-stock-col-sticky" data-label="Product">{{ p.productName }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono" data-label="On Hand" data-testid="on-hand-{{ p.productId | url_id }}">{{ p.kernelPhysicalQty }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono" data-label="Available">{{ p.unassignedKernelQty }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono" data-label="Assigned">{{ p.assignedOpenQty }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono" data-label="With Scouts">{{ p.withScoutQty }}</td>
+            <td class="kw-stock-col-compact kw-stock-need-cell" data-label="Council Need" data-testid="compact-council-need-{{ p.productId | url_id }}">{{ primary_label }}: {{ p.primaryNeed }}</td>
+            <td class="kw-stock-col-compact kw-stock-actions-cell kw-td--actions" data-label="Actions">
               {% if p.inCatalog %}
               {{ stock_action_buttons(p) }}
               {% else %}
@@ -94,20 +94,20 @@
               {% endif %}
             </td>
 
-            <td class="kw-stock-col-detail kw-stock-col-sticky">{{ p.productName }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono" data-testid="kernel-physical-{{ p.productId | url_id }}">{{ p.kernelPhysicalQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.soldInPossessionQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.sellableKernelQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.assignedOpenQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.unassignedKernelQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.assignmentOverageQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.withScoutQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.totalUnitOwnedUndeliveredQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono" data-testid="council-on-order-{{ p.productId | url_id }}">{{ p.councilOnOrderQty }}</td>
-            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.unfulfilledIndividualOrderQty }}</td>
-            <td class="kw-stock-col-detail kw-stock-need-cell">{{ p.primaryNeed }}</td>
-            <td class="kw-stock-col-detail kw-stock-need-cell">{{ p.secondaryNeed }}</td>
-            <td class="kw-stock-col-detail kw-stock-actions-cell">
+            <td class="kw-stock-col-detail kw-stock-col-sticky" data-label="Product">{{ p.productName }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Kernel Physical" data-testid="kernel-physical-{{ p.productId | url_id }}">{{ p.kernelPhysicalQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Sold in Possession">{{ p.soldInPossessionQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Sellable">{{ p.sellableKernelQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Assigned">{{ p.assignedOpenQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Unassigned">{{ p.unassignedKernelQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Assignment Overage">{{ p.assignmentOverageQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="With Scout">{{ p.withScoutQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Total Unit-Owned">{{ p.totalUnitOwnedUndeliveredQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Council On Order" data-testid="council-on-order-{{ p.productId | url_id }}">{{ p.councilOnOrderQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-label="Unfulfilled Demand">{{ p.unfulfilledIndividualOrderQty }}</td>
+            <td class="kw-stock-col-detail kw-stock-need-cell" data-label="Council Need ({{ primary_label }})">{{ p.primaryNeed }}</td>
+            <td class="kw-stock-col-detail kw-stock-need-cell" data-label="Council Need ({{ secondary_label }})">{{ p.secondaryNeed }}</td>
+            <td class="kw-stock-col-detail kw-stock-actions-cell kw-td--actions" data-label="Actions">
               {% if p.inCatalog %}
               {{ stock_action_buttons(p) }}
               {% else %}

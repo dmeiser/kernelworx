@@ -530,6 +530,20 @@ def test_ui_helper_edge_cases() -> None:
     )
     assert dm_bad_ts["occurredAtDisplay"] == "bad-timestamp"
     assert dm_bad_ts["deltaClass"] == "kw-movement-delta--neg"
+    assert dm["displayReason"] == ""
+
+    fmt = ui_inventory._format_movement_note
+    assert fmt(None, "RECEIPT") == ""
+    assert fmt(123, "RECEIPT") == ""
+    assert fmt("   ", "RECEIPT") == ""
+    assert fmt("SHOW_AND_SELL_SALE SALE#sale-1", "SHOW_AND_SELL_SALE") == "Booth sale recorded"
+    assert fmt("SHOW_AND_SELL_SALE_CORRECTION SALE#sale-1", "SHOW_AND_SELL_SALE_CORRECTION") == "Booth sale corrected"
+    assert fmt("SHOW_AND_SELL_SALE_VOID SALE#sale-1", "SHOW_AND_SELL_SALE_VOID") == "Booth sale voided"
+    assert fmt("Sale SALE#abc123 correction", "SHOW_AND_SELL_SALE_CORRECTION") == "Sale correction"
+    assert fmt("Re-finalize EVENT#ev-99", "EVENT_ALLOCATION_RELEASE") == "Re-finalize"
+    assert fmt("Reserved for WE_OWE#w-1", "WE_OWE_RESERVE") == "Reserved for"
+    assert fmt("FULFILLMENT#ful-1", "ORDER_FULFILLMENT_KERNEL_STOCK") == ""
+    assert fmt("  Custom scout note  ", "RECEIPT") == "  Custom scout note  "
 
 
 def test_stock_tab_compact_expanded_modals_and_council_bases() -> None:
@@ -610,6 +624,16 @@ def test_stock_tab_compact_expanded_modals_and_council_bases() -> None:
     assert removed_row is not None
     assert "Removed from catalog" in removed_row.get_text()
     assert removed_row.select_one("button[data-open-stock-dialog]") is None
+    assert "kw-table--stack-mobile" in (table.get("class") or [])
+    for td in table.select("td"):
+        assert td.get("data-label")
+    action_tds = [td for td in table.select("td") if td.get("data-label") == "Actions"]
+    assert len(action_tds) == 2 * len(table.select("tbody tr"))
+    assert all("kw-td--actions" in (td.get("class") or []) for td in action_tds)
+    assert all(
+        "kw-stock-col-compact" in (td.get("class") or []) or "kw-stock-col-detail" in (td.get("class") or [])
+        for td in table.select("td")
+    )
 
     for did, err_id, post_suffix in (
         ("kw-stock-receipt-dialog", "kw-stock-dialog-error-receipt", "/receipts"),
@@ -810,7 +834,7 @@ def test_custody_tab_issue_dialog_grouping_banner_and_batch_returns() -> None:
     assert first_heading.endswith("· 5 in custody")
     removed_card = soup.select_one(f"#kw-custody-scout-{SCOUT_2_BARE}")
     assert removed_card is not None
-    assert "REMOVED" in removed_card.get_text()
+    assert removed_card.select_one(".kw-chip").get_text(strip=True) == "Removed"
     assert "Blake Scout · 5 in custody" in removed_card.get_text()
 
     return_form = removed_card.select_one("form")
@@ -824,10 +848,23 @@ def test_custody_tab_issue_dialog_grouping_banner_and_batch_returns() -> None:
     for qi in qty_inputs:
         assert qi["min"] == "1" and not qi.has_attr("required")
         assert not qi.get("value")
+        assert "kw-custody-qty-input" in (qi.get("class") or [])
     assert return_form.select_one('input[name="productId"]') is not None
     assert return_form.select_one('input[name="expectedBalanceVersion"]') is not None
     assert return_form.select_one('input[name="expectedCustodyVersion"]') is not None
-    assert return_form.select_one('textarea[name="reason"]') is not None
+    reason_input = return_form.select_one('input[type="text"][name="reason"]')
+    assert reason_input is not None and reason_input.get("placeholder") == "Optional note"
+    assert reason_input["maxlength"] == "500"
+    assert return_form.select_one('textarea[name="reason"]') is None
+    reason_box = reason_input.find_parent("div", class_="kw-input-box")
+    assert reason_box is not None and "kw-input-box--multiline" not in (reason_box.get("class") or [])
+    table_el = return_form.select_one("table")
+    assert "kw-table--stack-mobile" in (table_el.get("class") or [])
+    expected_custody_labels = ["Product", "With Scout", "Return Quantity"]
+    assert all(
+        [td.get("data-label") for td in tr.select("td")] == expected_custody_labels
+        for tr in table_el.select("tbody tr")
+    )
     assert "Return to Unit stock" in return_form.select_one('button[type="submit"]').get_text()
 
     # Atomic multi-product form return from SCOUT_1 card (BUTTER qty 2, CARAMEL blank skipped).
@@ -991,8 +1028,34 @@ def test_fulfillment_tab_redaction_modals_clean_urls_and_actions() -> None:
         assert pii not in body
 
     soup = BeautifulSoup(body, "html.parser")
-    heading = soup.select_one("h3").get_text(strip=True)
+    heading_el = soup.select_one("h3")
+    heading = heading_el.get_text(strip=True)
     assert heading.startswith("Avery ") and "Ordered Oct 1, 2026" in heading and ORDER_1 not in heading
+    assert heading.endswith("· Order #1")
+    header_row = heading_el.find_parent("div", class_="kw-unit-table-meta")
+    assert header_row is not None and "kw-unit-table-meta--inline" in (header_row.get("class") or [])
+    assert header_row.select_one(".kw-chip") is not None
+    order_card = heading_el.find_parent("article")
+    assert "Version " not in order_card.get_text(" ", strip=True)
+    assert order_card.select_one(".kw-fulfillment-history") is not None
+    tables = order_card.select("table")
+    assert len(tables) == 2
+    for t in tables:
+        assert "kw-table--stack-mobile" in (t.get("class") or [])
+        for td in t.select("td"):
+            assert td.get("data-label")
+    for t, expected_labels in zip(
+        tables,
+        (
+            ["Product", "Ordered", "Fulfilled", "Remaining", "Action"],
+            ["Product", "Type", "Source", "Quantity", "Actor", "Date", "Action"],
+        ),
+        strict=True,
+    ):
+        for tr in t.select("tbody tr"):
+            assert [td.get("data-label") for td in tr.select("td")] == expected_labels
+        action_cells = t.select("td.kw-td--actions")
+        assert action_cells and all(td["data-label"] == "Action" for td in action_cells)
 
     hist_text = soup.get_text()
     assert "Kernel Stock" in hist_text
@@ -1190,6 +1253,13 @@ def test_movements_tab_filters_partials_deltas_and_load_more() -> None:
     _seed_mov(
         "mv-zero", "2026-10-01T16:00:00.000000Z", movement_type="ORDER_FULFILLMENT_COUNCIL_DIRECT", quantity_delta=0
     )
+    _seed_mov(
+        "mv-sale",
+        "2026-10-01T17:00:00.000000Z",
+        movement_type="SHOW_AND_SELL_SALE",
+        quantity_delta=-1,
+        reason="SHOW_AND_SELL_SALE SALE#sale-xyz",
+    )
 
     # Initial tab renders movements.html with both filter selects + table wrap.
     tab = _ui_call("GET", f"{BASE_UI}/movements")
@@ -1214,6 +1284,17 @@ def test_movements_tab_filters_partials_deltas_and_load_more() -> None:
     assert inv_d.format_movement_deltas(-2, 0, 0, 2) in tab["body"]
     assert "&lt;b&gt;note&lt;/b&gt;" in tab["body"] and "<b>note</b>" not in tab["body"]
     assert "Oct 1, 2026" in tab["body"] and ("MDT" in tab["body"] or "MST" in tab["body"])
+    mov_table = soup.select_one("table.kw-table--stack-mobile")
+    assert mov_table is not None
+    expected_mov_labels = ["Timestamp", "Product", "Movement Type", "Deltas", "Actor", "Note"]
+    assert all(
+        [td.get("data-label") for td in tr.select("td")] == expected_mov_labels for tr in mov_table.select("tbody tr")
+    )
+    sale_row = soup.select_one('tr[data-movement-id="mv-sale"]')
+    assert sale_row.select("td")[-1].get_text(strip=True) == "Booth sale recorded"
+    assert "SALE#sale-xyz" not in tab["body"]
+    zero_row = soup.select_one('tr[data-movement-id="mv-zero"]')
+    assert zero_row.select("td")[-1].get_text(strip=True) == "—"
 
     # Partial table with active filters returns ONLY #kw-movements-table-wrap, preserving filters in Load More URL.
     part = _ui_call(

@@ -39,7 +39,7 @@
       <input type="hidden" name="expectedVersion" value="{{ event.version }}">
       <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
       <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Show &amp; Sell allocations table">
-        <table class="kw-table kw-table--compact">
+        <table class="kw-table kw-table--compact kw-table--stack-mobile">
           <thead class="kw-table-head-muted">
             <tr>
               <th scope="col">Product</th>
@@ -55,14 +55,14 @@
           <tbody>
             {% for row in allocations %}
             <tr data-product-id="{{ row.productId }}" data-testid="alloc-row-{{ row.productId | url_id }}">
-              <td>{{ row.productName }}</td>
-              <td class="kw-text-right kw-mono">{{ row.sellableKernelQty }}</td>
-              <td class="kw-text-right kw-mono">{{ row.assignedOpenQty }}</td>
-              <td class="kw-text-right kw-mono">{{ row.assignmentOverageQty }}</td>
-              <td class="kw-text-right kw-mono">{{ row.allocatedQty }}</td>
-              <td class="kw-text-right kw-mono">{{ row.soldQty }}</td>
-              <td class="kw-text-right kw-mono">{{ row.remainingQty }}</td>
-              <td class="kw-text-right">
+              <td data-label="Product">{{ row.productName }}</td>
+              <td class="kw-text-right kw-mono" data-label="Sellable Kernel">{{ row.sellableKernelQty }}</td>
+              <td class="kw-text-right kw-mono" data-label="Assigned Open">{{ row.assignedOpenQty }}</td>
+              <td class="kw-text-right kw-mono" data-label="Overage">{{ row.assignmentOverageQty }}</td>
+              <td class="kw-text-right kw-mono" data-label="Allocated">{{ row.allocatedQty }}</td>
+              <td class="kw-text-right kw-mono" data-label="Sold">{{ row.soldQty }}</td>
+              <td class="kw-text-right kw-mono" data-label="Current Remaining">{{ row.remainingQty }}</td>
+              <td class="kw-text-right" data-label="Target Remaining">
                 <input type="hidden" name="productId" value="{{ row.productId }}">
                 <input
                   class="kw-input kw-sales-desk__qty-input"

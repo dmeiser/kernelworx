@@ -8,7 +8,7 @@
     </div>
     <div id="kw-unit-admins-error" class="kw-error-slot kw-mb-2"></div>
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Unit admins table">
-      <table class="kw-table kw-table--compact">
+      <table class="kw-table kw-table--compact kw-table--stack-mobile">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Admin</th>
@@ -20,18 +20,22 @@
         <tbody>
           {% for admin in admins %}
           <tr>
-            <td>
+            <td data-label="Admin">
               <div class="kw-body2">
+                {% if admin.givenName or admin.familyName %}
+                {{ (admin.givenName ~ ' ' ~ admin.familyName).strip() }}
+                {% else %}
                 {{ admin.email or admin.accountId }}
+                {% endif %}
                 {% if admin.accountId == caller_account_id %}<span class="kw-caption kw-text-muted">(You)</span>{% endif %}
               </div>
               {% if admin.givenName or admin.familyName %}
-              <div class="kw-caption">{{ (admin.givenName ~ ' ' ~ admin.familyName).strip() }}</div>
+              <div class="kw-caption kw-text-muted">{{ admin.email }}</div>
               {% endif %}
             </td>
-            <td>{{ chip(admin.role, variant='primary') }}</td>
-            <td class="kw-col-hide-sm">{{ format_date(admin.createdAt) }}</td>
-            <td class="kw-text-right">
+            <td data-label="Role">{{ chip('Unit Admin' if admin.role == 'UNIT_ADMIN' else (admin.role | replace('_', ' ') | title), variant='primary') }}</td>
+            <td class="kw-col-hide-sm" data-label="Added">{{ format_date(admin.createdAt) }}</td>
+            <td class="kw-text-right kw-td--actions" data-label="Action">
               {% if admin_count > 1 %}
               <button
                 type="button"
@@ -106,7 +110,7 @@
 
     {% if invites %}
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Unit admin invites table">
-      <table class="kw-table kw-table--compact">
+      <table class="kw-table kw-table--compact kw-table--stack-mobile">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Invite Code</th>
@@ -117,11 +121,11 @@
         <tbody>
           {% for inv in invites %}
           <tr>
-            <td>
+            <td data-label="Invite Code">
               <code class="kw-mono" data-testid="unit-invite-code">{{ inv.inviteCode }}</code>
             </td>
-            <td class="kw-col-hide-sm">{{ format_date(inv.expiresAt) }}</td>
-            <td class="kw-text-right">
+            <td class="kw-col-hide-sm" data-label="Expires">{{ format_date(inv.expiresAt) }}</td>
+            <td class="kw-text-right kw-td--actions" data-label="Actions">
               <div class="kw-row kw-row--sm kw-row--right">
                 <button
                   type="button"

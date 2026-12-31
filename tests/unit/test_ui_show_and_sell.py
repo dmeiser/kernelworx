@@ -787,6 +787,13 @@ def test_hub_aggregation_past_switch_cards_and_sorting(monkeypatch: pytest.Monke
         "Zed Scout · 1 shift",
     ]
     assert alpha_card.select_one(".kw-status-chip").get_text(strip=True) == "Scheduled"
+    assert all("kw-badge-tag" in (c.get("class") or []) for c in chips)
+    assert all("kw-chip" not in (c.get("class") or []) for c in chips)
+    header_card = soup.select_one("#kw-show-sells-hub > div.kw-card.kw-page-header-card")
+    assert header_card is not None
+    content = header_card.select_one(":scope > div.kw-card-content.kw-page-header-content")
+    assert content is not None and content.select_one("h1") is not None
+    assert content.select_one('label[for="kw-hub-include-past"]') is not None
     full_card = by_tid["hub-event-ev-full"]
     assert full_card.select_one(".kw-status-chip").get_text(strip=True) == "Active"
     assert full_card.select_one(".kw-status-chip").get("class") == ["kw-status-chip", "kw-status-chip--active"]
@@ -923,16 +930,19 @@ def test_hub_detail_slots_ics_permissions_and_orphans(monkeypatch: pytest.Monkey
     err_slot = soup.select_one("#kw-hub-error")
     assert err_slot is not None and "kw-error-slot" in err_slot.get("class")
 
-    # Slot headings: past-slot "1 of 2 open", full-slot "Full", multi-slot "2 of 2 open", one-slot "1 of 2 open".
+    # Slot headings: unified open-capacity label with (Full) suffix only when 0 open spots.
     slot_ids = {s["slotId"]: url_id(s["slotId"]) for s in ev["slots"] if s["slotId"] != "SLOT#orphan-src"}
     heads = {
         sid: soup.select_one(f'[data-testid="hub-slot-{bare}"] h2').get_text(strip=True)
         for sid, bare in slot_ids.items()
     }
-    assert heads["SLOT#full-slot"].endswith("· Full")
+    assert heads["SLOT#full-slot"].endswith("· 0 of 3 open (Full)")
     assert heads["SLOT#multi-slot"].endswith("· 2 of 2 open")
     assert heads["SLOT#one-slot"].endswith("· 1 of 3 open")
     assert heads["SLOT#past-slot"].endswith("· 1 of 2 open")
+    title_row = soup.select_one(".kw-page-header__title-row")
+    assert title_row is not None and title_row.select_one("h1") is not None
+    assert title_row.select_one(".kw-status-chip") is not None
 
     # Legacy non-blank label rendered; blank/whitespace label omitted.
     full_card = soup.select_one(f'[data-testid="hub-slot-{slot_ids["SLOT#full-slot"]}"]')
@@ -952,8 +962,10 @@ def test_hub_detail_slots_ics_permissions_and_orphans(monkeypatch: pytest.Monkey
     for row, (pid, can_write, exp_min) in zip(
         scout_rows, ((SCOUT_1, True, 75), (SCOUT_2, True, 0), (SCOUT_4, False, 0)), strict=True
     ):
+        actions_row = row.select_one("div.kw-row.kw-row--sm")
+        assert actions_row is not None
         ics = row.select_one("kw-ics-button")
-        assert ics is not None
+        assert ics is not None and ics.find_parent("div", class_="kw-row") is actions_row
         attrs = ics.attrs
         assert attrs["data-label"] == "Download .ics"
         assert attrs["data-show-and-sell-id"] == eid
@@ -990,6 +1002,11 @@ def test_hub_detail_slots_ics_permissions_and_orphans(monkeypatch: pytest.Monkey
             ):
                 assert cb[k] == "#kw-hub-error"
             assert cb["hx-disabled-elt"] == "this"
+            assert cb.get_text(strip=True) == "Cancel Shift"
+            assert "kw-btn--outlined-danger" in (cb.get("class") or [])
+            assert "kw-btn--danger" not in (cb.get("class") or [])
+            assert cb["aria-label"] == f"Cancel {row.select_one('.kw-body1').get_text(strip=True)}'s shift"
+            assert cb.find_parent("div", class_="kw-row") is actions_row
         else:
             assert cancel_btns == []
 
@@ -1037,9 +1054,11 @@ def test_hub_detail_slots_ics_permissions_and_orphans(monkeypatch: pytest.Monkey
     zed_orphan = next(r for r in orphan_rows if "Zed Scout" in r.get_text())
     assert "Previous Shift" in alex_orphan.get_text()
     assert len(alex_orphan.select('button[hx-post$="/cancel"]')) == 1
-    assert alex_orphan.select_one('button[hx-post$="/cancel"]')["hx-post"] == _hub_urls(
-        eid, "SLOT#orphan-src", "cancel"
-    )
+    alex_cancel = alex_orphan.select_one('button[hx-post$="/cancel"]')
+    assert alex_cancel["hx-post"] == _hub_urls(eid, "SLOT#orphan-src", "cancel")
+    assert alex_cancel.get_text(strip=True) == "Cancel Shift"
+    assert alex_cancel["aria-label"] == "Cancel Alex Scout's shift"
+    assert "kw-btn--outlined-danger" in (alex_cancel.get("class") or [])
     assert zed_orphan.select('button[hx-post$="/cancel"]') == []
 
     # READ share caller (READ_SUB) on SCOUT_1's event detail: 200, sees accessible Scout signups only (Alex), ICS yes, no Cancel.
@@ -1078,7 +1097,7 @@ def test_hub_detail_empty_orphans_and_status_gates(monkeypatch: pytest.MonkeyPat
     r_fr = _ui("GET", _hub_urls(ev_full_rem["showAndSellId"]), sub=PARENT_SUB)
     assert r_fr["statusCode"] == 200
     s_fr = BeautifulSoup(r_fr["body"], "html.parser")
-    assert s_fr.select_one('[data-testid="hub-slot-fr-1"] h2').get_text(strip=True).endswith("· Full")
+    assert s_fr.select_one('[data-testid="hub-slot-fr-1"] h2').get_text(strip=True).endswith("· 0 of 1 open (Full)")
     assert (
         s_fr.select_one('[data-testid^="hub-signup-btn-"]') is None
         and s_fr.select_one('[data-testid^="hub-signup-form-"]') is None
@@ -1621,7 +1640,34 @@ def test_slots_dialog_bulk_delete_signups_and_stale() -> None:
         "POST", f"/api/ui/show-and-sells/{ev['showAndSellId']}/slots/{slot_enc}/signups", form={"profileId": SCOUT_2}
     )
     assert up2["statusCode"] == 200
-    assert BeautifulSoup(up2["body"], "html.parser").select_one('select[name="profileId"]') is None
+    up2_soup = BeautifulSoup(up2["body"], "html.parser")
+    assert up2_soup.select_one('select[name="profileId"]') is None
+    slot_card = up2_soup.select_one('[data-testid^="ss-slot-"]')
+    slot_tbl = slot_card.select_one("table")
+    assert "kw-table--stack-mobile" in (slot_tbl.get("class") or [])
+    assert [th.get_text(strip=True) for th in slot_tbl.select("th")] == [
+        "Scout",
+        "Confirmed Minutes",
+        "Calendar",
+        "Action",
+    ]
+    for tr in slot_tbl.select("tbody tr"):
+        assert [td.get("data-label") for td in tr.select("td")] == [
+            "Scout",
+            "Confirmed Minutes",
+            "Calendar",
+            "Action",
+        ]
+        assert re.fullmatch(r"\d+ min", tr.select("td")[1].get_text(strip=True))
+        ics_btn = tr.select_one("kw-ics-button")
+        assert ics_btn["data-label"] == "Download .ics"
+        td_action = tr.select("td")[-1]
+        assert "kw-td--actions" in (td_action.get("class") or [])
+        rm_btn = td_action.select_one("button")
+        assert rm_btn.get_text(strip=True) == "Remove"
+        assert "kw-btn--outlined-danger" in (rm_btn.get("class") or [])
+        assert rm_btn["aria-label"].startswith("Remove ") and " from " in rm_btn["aria-label"]
+    assert slot_card.select_one(".kw-slot-card__actions") is not None
 
     _table("units").update_item(
         Key={"pk": UC_PK, "sk": "METADATA"},
@@ -1851,6 +1897,22 @@ def test_unlocked_statuses_on_slots_and_allocations() -> None:
         bare_ev = eid.removeprefix("EVENT#")
         sl = BeautifulSoup(_ui("GET", f"/api/ui/show-and-sells/{bare_ev}/slots")["body"], "html.parser")
         al = BeautifulSoup(_ui("GET", f"/api/ui/show-and-sells/{bare_ev}/allocations")["body"], "html.parser")
+        al_table = al.select_one("table")
+        assert "kw-table--stack-mobile" in (al_table.get("class") or [])
+        expected_alloc_labels = [
+            "Product",
+            "Sellable Kernel",
+            "Assigned Open",
+            "Overage",
+            "Allocated",
+            "Sold",
+            "Current Remaining",
+            "Target Remaining",
+        ]
+        assert all(
+            [td.get("data-label") for td in tr.select("td")] == expected_alloc_labels
+            for tr in al_table.select("tbody tr")
+        )
         unlocked = expected_status in {"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"}
         assert (sl.select_one("#kw-ss-slot-dialog") is not None) is unlocked, expected_status
         assert (sl.select_one("[data-open-generate-slots-dialog]") is not None) is unlocked, expected_status
@@ -2241,10 +2303,27 @@ def test_sales_desk_config_caps_revisions_and_print_config() -> None:
     assert ep["revision"] == 2 and edit_btn.get("data-show-and-sell-id") == eid
     assert s2_row.select_one("button[data-void-sale]") is not None
     sales_print_btn = soup.select_one("[data-testid='sales-open-print-sheets']")
-    assert (
-        sales_print_btn is not None
-        and sales_print_btn.get("data-print-url") == f"/api/ui/show-and-sells/{bare_ev}/print"
-    )
+    assert sales_print_btn is None
+    header_print_btns = soup.select("[data-open-print-sheets-dialog]")
+    assert len(header_print_btns) == 1 and "Printable Sheets" in header_print_btns[0].get_text(strip=True)
+    sales_tbl = soup.select_one("table")
+    assert "kw-table--stack-mobile" in (sales_tbl.get("class") or [])
+    for tr in sales_tbl.select("tbody tr"):
+        assert [td.get("data-label") for td in tr.select("td")] == [
+            "Time",
+            "Buyer",
+            "Status",
+            "Payment Method",
+            "Items",
+            "Total",
+            "Action",
+        ]
+        assert "kw-td--actions" in (tr.select("td")[-1].get("class") or [])
+        chip_txt = tr.select_one(".kw-status-chip").get_text(strip=True)
+        assert chip_txt in ("Active", "Voided")
+    active_row = next(r for r in soup.select("tr[data-testid^='ss-sale-row-']") if "Jordan Buyer" in r.get_text())
+    items_text = " ".join(d.get_text(strip=True) for d in active_row.select('td[data-label="Items"] div'))
+    assert re.search(r"\dx ", items_text) and "immediate" not in items_text
 
     # Print modal config before void: activeSales has all 3 active sales, built-in + custom PMs, unitTimezone, collapsed dateRange.
     pr = _ui("GET", f"/api/ui/show-and-sells/{bare_ev}/print")
@@ -2405,7 +2484,17 @@ def test_finalization_config_snapshot_and_history(monkeypatch: pytest.MonkeyPatc
         assert key in snap, key
     assert "approvedBy" in snap or "approvedByAccountId" in snap
     assert len(snap["cash"]) == 7
-    assert "APPROVED" in fin_app["body"]
+    fin_app_row = BeautifulSoup(fin_app["body"], "html.parser").select_one('[data-testid="ss-fin-row-v1"]')
+    assert fin_app_row.select_one(".kw-status-chip").get_text(strip=True) == "Approved"
+    assert [td.get("data-label") for td in fin_app_row.select("td")] == [
+        "Version",
+        "Status",
+        "Whole Pool",
+        "Cash Summary",
+        "Scout Credits",
+        "Notes",
+    ]
+    assert "kw-table--stack-mobile" in (fin_app_row.find_parent("table").get("class") or [])
     assert BeautifulSoup(fin_app["body"], "html.parser").select_one('[data-testid="ss-fin-row-v1"]') is not None
 
     # Seed a mix of mapping and non-mapping warnings on FINAL# to cover warnings filter both branches.
@@ -2434,7 +2523,11 @@ def test_finalization_config_snapshot_and_history(monkeypatch: pytest.MonkeyPatc
     )
     assert st_re == 200
     fin_re = _ui("GET", f"/api/ui/show-and-sells/{bare_ev}/finalization")
-    assert "SUSPENDED" in fin_re["body"] and "Recount" in fin_re["body"]
+    assert "Recount" in fin_re["body"]
+    assert (
+        BeautifulSoup(fin_re["body"], "html.parser").select_one("table tbody tr .kw-status-chip").get_text(strip=True)
+        == "Suspended"
+    )
     cfg3 = json.loads(BeautifulSoup(fin_re["body"], "html.parser").select_one("kw-finalization-form")["data-config"])
     assert cfg3["isReopen"] is True and cfg3["status"] == "REOPENED" and cfg3["effectiveStatus"] == "REOPENED"
     assert "approvedSnapshot" not in cfg3 and isinstance(cfg3["roundingDraftByProfileId"], dict)
@@ -2596,6 +2689,23 @@ def test_we_owe_ui_filter_sources_note_history_and_stale(monkeypatch: pytest.Mon
     assert "Closed · Fulfilled" in g_closed["body"] and "Closed · Cancelled" in g_closed["body"]
     assert "Buyer One" in g_closed["body"] and "Buyer Two" in g_closed["body"]
     assert BeautifulSoup(g_closed["body"], "html.parser").select_one('option[value="CLOSED"]').has_attr("selected")
+    wo_soup = BeautifulSoup(g_closed["body"], "html.parser")
+    wo_table = wo_soup.select_one("table")
+    assert "kw-table--stack-mobile" in (wo_table.get("class") or [])
+    expected_wo_labels = [
+        "Buyer",
+        "Event",
+        "Product",
+        "Status",
+        "Original",
+        "Remaining",
+        "Reserved",
+        "Total Value",
+        "Actions & History",
+    ]
+    for tr in wo_table.select("tbody tr"):
+        assert [td.get("data-label") for td in tr.select("td")] == expected_wo_labels
+        assert "kw-td--actions" in (tr.select("td")[-1].get("class") or [])
 
     g_open = _ui("GET", base_wo, query={"status": "OPEN"})
     assert "Buyer One" not in g_open["body"] and "Buyer Two" not in g_open["body"]
@@ -2888,6 +2998,20 @@ def test_pure_helper_branch_sweep() -> None:
     sale_min = {"saleId": "S1", "saleAt": "2027-01-01T10:00:00Z", "status": "ACTIVE", "lineItems": []}
     dec_s = ui_show_and_sell._decorate_sale_row(sale_min, "UTC")
     assert dec_s["buyerDisplayName"] == "Walk-up" and dec_s["editPayload"]["revision"] == 1
+    prods_map = {"P1": {"productName": "Caramel Corn"}, "P2": {"productName": "Butter Popcorn"}}
+    labels = ui_show_and_sell._sale_item_labels(
+        {
+            "lineItems": [
+                {"productId": "P1", "immediateQty": 1, "weOweQty": 0},
+                {"productId": "P2", "immediateQty": 1, "weOweQty": 1},
+                {"productId": "P2", "immediateQty": 0, "weOweQty": 2},
+                "skip-non-mapping",
+            ]
+        },
+        prods_map,
+    )
+    assert labels == ["1x Caramel Corn", "1x + 1 We Owe Butter Popcorn", "2x (We Owe) Butter Popcorn"]
+    assert ui_show_and_sell._sale_item_labels({}, prods_map) == []
     assert ui_show_and_sell._str_or_empty(None) == "" and ui_show_and_sell._str_or_empty("x") == "x"
 
     # Sales desk product fallback fields and remainingAllocation cap on REOPENED and non-REOPENED.

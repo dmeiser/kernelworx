@@ -94,6 +94,12 @@ _SOURCE_LABELS: dict[str, str] = {
     "SCOUT_CUSTODY": "Scout Custody",
 }
 _MOVEMENT_FORWARD_PARAMS = ("productId", "movementType", "profileId", "startAt", "endAt")
+_SALE_MOVEMENT_NOTES: dict[str, str] = {
+    "SHOW_AND_SELL_SALE": "Booth sale recorded",
+    "SHOW_AND_SELL_SALE_CORRECTION": "Booth sale corrected",
+    "SHOW_AND_SELL_SALE_VOID": "Booth sale voided",
+}
+_RAW_MOVEMENT_ID_RE = re.compile(r"\s*(?:SALE|WE_OWE|EVENT|FULFILLMENT)#\S*")
 
 VerifiedUc = tuple[dict[str, Any], dict[str, Any]]
 
@@ -260,7 +266,12 @@ def _decorate_orders(
     *,
     product_names: Mapping[str, str],
 ) -> list[dict[str, Any]]:
-    return [_decorate_order(order, product_names) for order in orders]
+    decorated: list[dict[str, Any]] = []
+    for idx, order in enumerate(orders, start=1):
+        item = _decorate_order(order, product_names)
+        item["orderNumberLabel"] = f"Order #{idx}"
+        decorated.append(item)
+    return decorated
 
 
 def _normalize_order_sort_date(raw_date: str) -> str:
@@ -594,12 +605,26 @@ def _movement_display_timestamp(occurred_raw: str, unit_tz: str) -> str:
     return formatted
 
 
+def _format_movement_note(raw_reason: Any, movement_type: str) -> str:
+    text = raw_reason.strip() if isinstance(raw_reason, str) else ""
+    if not text:
+        return ""
+    preset = _SALE_MOVEMENT_NOTES.get(text.split(maxsplit=1)[0], "")
+    if preset:
+        return preset
+    if not _RAW_MOVEMENT_ID_RE.search(text):
+        return str(raw_reason)
+    cleaned = _RAW_MOVEMENT_ID_RE.sub("", text)
+    return re.sub(r"\s{2,}", " ", cleaned).strip(" -·:")
+
+
 def _decorate_movement(movement: Mapping[str, Any], unit_tz: str) -> dict[str, Any]:
     occurred_raw = str(movement.get("occurredAt", ""))
     qty_delta = int(movement["quantityDelta"])
     return {
         **dict(movement),
         "occurredAtDisplay": _movement_display_timestamp(occurred_raw, unit_tz),
+        "displayReason": _format_movement_note(movement.get("reason"), str(movement.get("movementType", ""))),
         "deltaText": inv_d.format_movement_deltas(
             int(movement["physicalDelta"]),
             int(movement["soldInPossessionDelta"]),

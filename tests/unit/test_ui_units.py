@@ -1,4 +1,4 @@
-# cspell:ignore collab crossorigin doseq referrerpolicy reswap retarget tabpanel labelledby hdrs rsoup bsoup dsoup asoup isoup msoup csoup tsoup psoup esoup eform ehidden fsoup bpsoup ejsoup oneclick
+# cspell:ignore collab crossorigin doseq referrerpolicy reswap retarget tabpanel labelledby hdrs rsoup bsoup dsoup asoup isoup msoup csoup tsoup psoup esoup eform ehidden fsoup bpsoup ejsoup oneclick datalist jsoup
 from __future__ import annotations
 
 import json
@@ -1619,22 +1619,27 @@ def test_unit_campaign_scout_credits_populated_empty_and_auth() -> None:
     full = _ui_call("GET", credits_url)
     assert full["statusCode"] == 200
     fsoup = BeautifulSoup(full["body"], "html.parser")
-    cards = fsoup.select('[data-testid="scout-credits-panel"] > section.kw-paper')
+    heading_el = fsoup.select_one("section.kw-stack > h2#kw-scout-credits-heading")
+    assert heading_el is not None and heading_el.get_text(strip=True) == "Scout Credits"
+    cards = fsoup.select('[data-testid="scout-credits-panel"] section.kw-paper')
     assert len(cards) == 2
     # Sorted by sellerName casefold: Alice Scout, then Bob Scout.
     a_text = cards[0].select_one("h2").get_text(strip=True)
     assert a_text == "Alice Scout"
     assert cards[0].select_one("h2").get("id") == "kw-scout-credit-credit-scout-a"
-    chips_a = [c.get_text(strip=True) for c in cards[0].select(".kw-chip")]
-    assert chips_a == ["$25.00", "2 credit events"]
+    badges_a = [c.get_text(strip=True) for c in cards[0].select(".kw-badge-tag")]
+    assert badges_a == ["$25.00", "2 credit events"]
+    assert cards[0].select(".kw-chip") == []
     rows_a = [li.get_text(strip=True) for li in cards[0].select(".kw-credits-event-list li")]
     assert rows_a == [
         "Downtown Market (Oct 10, 2026) · 60 min · $10.00",
         "Library Kiosk (Oct 11, 2026) · 45 min · $15.00",
     ]
     assert cards[1].select_one("h2").get_text(strip=True) == "Bob Scout"
-    chips_b = [c.get_text(strip=True) for c in cards[1].select(".kw-chip")]
-    assert chips_b == ["$5.00", "1 credit event"]
+    badges_b = [c.get_text(strip=True) for c in cards[1].select(".kw-badge-tag")]
+    assert badges_b == ["$5.00", "1 credit event"]
+    rows_b = [li.get_text(strip=True) for li in cards[1].select(".kw-credits-event-list li")]
+    assert rows_b == ["Downtown Market (Oct 10, 2026) · 30 min"]
     footer = fsoup.select_one(".kw-credits-footer")
     assert footer is not None and footer.get_text(strip=True) == "Total approved Show & Sell credit: $30.00"
     assert "EVENT#" not in full["body"]
@@ -1807,6 +1812,241 @@ def test_one_click_join_embedded_preview_and_idempotency() -> None:
     )
     assert conflict_again["statusCode"] == 409
     assert 'role="alert"' in conflict_again["body"]
+
+
+def _assert_mobile_stack_tables(html_text: str, expected_row_labels: list[list[str]]) -> None:
+    soup = BeautifulSoup(html_text, "html.parser")
+    tables = soup.select("table.kw-table--stack-mobile")
+    assert len(tables) == len(expected_row_labels)
+    for table, expected in zip(tables, expected_row_labels, strict=True):
+        for tr in table.select("tbody tr"):
+            assert [td.get("data-label") for td in tr.select("td")] == expected
+
+
+def test_units_templates_polish_contracts() -> None:
+    from src.utils.jinja import render_template
+
+    tz_values = [
+        "America/New_York",
+        "America/Chicago",
+        "America/Denver",
+        "America/Phoenix",
+        "America/Los_Angeles",
+        "America/Anchorage",
+        "Pacific/Honolulu",
+        "America/Puerto_Rico",
+        "UTC",
+    ]
+    unit = {
+        "unitId": "UNIT#u-polish",
+        "unitType": "Pack",
+        "unitNumber": 42,
+        "city": "Boulder",
+        "state": "CO",
+        "displayName": "Pack 42 Polish",
+        "timezone": "America/Denver",
+        "version": 1,
+        "activeInviteCount": 0,
+        "splitDefault": "EQUAL",
+        "councilNeedBasis": "PHYSICAL_STOCK",
+        "duplicateMetadataWarning": False,
+    }
+
+    access_html = render_template(
+        "units/_access_tab.html",
+        unit=unit,
+        admins=[
+            {
+                "accountId": "ACCOUNT#caller",
+                "email": "ada@example.com",
+                "givenName": "Ada",
+                "familyName": "Lovelace",
+                "role": "UNIT_ADMIN",
+                "createdAt": "2026-01-01T00:00:00Z",
+            },
+            {
+                "accountId": "ACCOUNT#other",
+                "email": "other@example.com",
+                "givenName": "",
+                "familyName": "",
+                "role": "CO_LEADER",
+                "createdAt": "2026-01-02T00:00:00Z",
+            },
+        ],
+        admin_count=2,
+        invites=[
+            {"inviteCode": "INV123", "expiresAt": "2026-02-01T00:00:00Z"},
+        ],
+        caller_account_id="ACCOUNT#caller",
+        format_date=lambda v: str(v or "")[:10],
+        new_invite_code=None,
+    )
+    asoup = BeautifulSoup(access_html, "html.parser")
+    admin_rows = asoup.select("table")[0].select("tbody tr")
+    first_cells = admin_rows[0].select("td")
+    assert "Ada Lovelace" in first_cells[0].select_one(".kw-body2").get_text(" ", strip=True)
+    assert "(You)" in first_cells[0].select_one(".kw-body2").get_text()
+    assert first_cells[0].select_one("div.kw-caption.kw-text-muted").get_text(strip=True) == "ada@example.com"
+    assert first_cells[1].select_one(".kw-chip").get_text(strip=True) == "Unit Admin"
+    second_cells = admin_rows[1].select("td")
+    assert "other@example.com" in second_cells[0].select_one(".kw-body2").get_text()
+    assert second_cells[1].select_one(".kw-chip").get_text(strip=True) == "Co Leader"
+    for t in asoup.select("table"):
+        for td in t.select("td"):
+            assert td.get("data-label")
+        assert all("kw-td--actions" in (td.get("class") or []) for td in t.select('td[data-label^="Action"]'))
+
+    uc = {
+        "unitCampaignId": "UC#uc-polish",
+        "campaignName": "Fall Polish",
+        "campaignYear": 2026,
+        "isActive": True,
+        "catalogName": "Popcorn",
+        "activeSellerCount": 2,
+        "joinCode": "AB12CD34",
+        "version": 1,
+        "members": [
+            {
+                "profileId": "PROFILE#p1",
+                "sellerName": "Scout One",
+                "status": "ACTIVE",
+                "joinedAt": "2026-01-01",
+                "version": 1,
+            },
+            {
+                "profileId": "PROFILE#p2",
+                "sellerName": "Scout Two",
+                "status": "REMOVED",
+                "joinedAt": "2026-01-02",
+                "version": 2,
+            },
+        ],
+    }
+    camps_html = render_template(
+        "units/_campaigns_tab.html",
+        unit=unit,
+        campaigns=[uc],
+        campaign_error=None,
+        default_campaign_year=2026,
+        catalogs=[],
+        format_date=lambda v: str(v or ""),
+    )
+    csoup = BeautifulSoup(camps_html, "html.parser")
+    action_bar = csoup.select_one(".kw-unit-actions.kw-row--sm")
+    direct_btns = [c for c in action_bar.children if getattr(c, "name", None) == "button"]
+    assert direct_btns[0].get_text(strip=True) == "Open Campaign"
+    assert direct_btns[0]["class"] == ["kw-btn", "kw-btn--primary", "kw-btn--sm"]
+    roster_rows = csoup.select("table.kw-table--stack-mobile")[0].select("tbody tr")
+    assert roster_rows[0].select("td")[1].select_one(".kw-chip").get_text(strip=True) == "Active"
+    assert roster_rows[1].select("td")[1].select_one(".kw-chip").get_text(strip=True) == "Removed"
+    invite_box = csoup.select_one("div.kw-invite-url-box")
+    assert invite_box is not None and invite_box.select_one("[data-testid='join-invite-url']") is not None
+    copy_btn = invite_box.find_next_sibling("button")
+    assert copy_btn is not None and copy_btn.get("data-copy-path") == "/join/AB12CD34"
+
+    pm_html = render_template(
+        "units/_payments_tab.html",
+        unit=unit,
+        builtin_payment_methods=[{"displayName": "Cash"}, {"displayName": "Check"}],
+        custom_payment_methods=[
+            {"paymentMethodId": "pm1", "displayName": "Venmo", "isActive": True, "qrCodeUrl": "", "version": 1}
+        ],
+        payment_error=None,
+    )
+    psoup = BeautifulSoup(pm_html, "html.parser")
+    builtin_chips = psoup.select(".kw-unit-actions .kw-chip")
+    assert len(builtin_chips) == 2
+    assert all("kw-chip--default" in (c.get("class") or []) for c in builtin_chips)
+    assert psoup.select_one('td[data-label="QR Code"]').get_text(strip=True) == "Not uploaded"
+    pm_row = psoup.select_one("table.kw-table--stack-mobile tbody tr")
+    assert [td.get("data-label") for td in pm_row.select("td")] == ["Method", "Status", "QR Code", "Actions"]
+    assert "kw-td--actions" in (pm_row.select("td")[-1].get("class") or [])
+
+    for tpl, tz_selector in (
+        ("units/index.html", "#kw-create-unit-timezone"),
+        ("units/_settings_tab.html", "#kw-unit-settings-timezone"),
+    ):
+        extra = (
+            {
+                "units": [],
+                "idempotency_key": "idem",
+            }
+            if tpl == "units/index.html"
+            else {"settings_error": None, "include_oob_header": False}
+        )
+        t_html = render_template(
+            tpl,
+            unit=unit,
+            unit_types=["Pack"],
+            us_states=["CO"],
+            split_defaults=[("EQUAL", "Equal")],
+            council_need_bases=[("PHYSICAL_STOCK", "Physical")],
+            default_timezone="America/Denver",
+            **extra,
+        )
+        tsoup = BeautifulSoup(t_html, "html.parser")
+        tz_input = tsoup.select_one(tz_selector)
+        assert tz_input["list"] == "kw-us-timezones"
+        opts = tsoup.select("datalist#kw-us-timezones option")
+        assert [o.get("value") for o in opts] == tz_values
+
+    join_html = render_template(
+        "units/join.html",
+        embedded=False,
+        joined_membership=None,
+        initial_code="",
+        preview=None,
+        preview_error=None,
+        memberships=[
+            {
+                "sellerName": "S1",
+                "unitDisplayName": "Pack 42",
+                "campaignName": "Fall Polish",
+                "campaignYear": 2026,
+                "status": "ACTIVE",
+                "joinedAt": "2026-01-01",
+            },
+            {
+                "sellerName": "S2",
+                "unitDisplayName": "Pack 42",
+                "campaignName": "Fall Polish",
+                "campaignYear": 2026,
+                "status": "REMOVED",
+                "joinedAt": "2026-01-02",
+            },
+        ],
+        format_date=lambda v: v or "",
+    )
+    jsoup = BeautifulSoup(join_html, "html.parser")
+    assert "kw-field--compact" in (
+        jsoup.select_one("#kw-join-code-input").find_parent("div", class_="kw-field").get("class") or []
+    )
+    assert jsoup.select_one("#kw-join-code-input")["placeholder"] == "e.g. AB12CD34"
+    join_table = jsoup.select_one("table")
+    assert "kw-table--stack-mobile" in (join_table.get("class") or [])
+    assert join_table.select("th")[-1].get("class") is None or "kw-col-hide-sm" not in (
+        join_table.select("th")[-1].get("class") or []
+    )
+    assert all("kw-col-hide-sm" not in (td.get("class") or []) for td in join_table.select("td"))
+    for tr, expected_status in zip(join_table.select("tbody tr"), ("Active", "Removed"), strict=True):
+        assert [td.get("data-label") for td in tr.select("td")] == [
+            "Scout",
+            "Unit",
+            "Unit Campaign",
+            "Status",
+            "Joined",
+        ]
+        assert tr.select("td")[3].select_one(".kw-chip").get_text(strip=True) == expected_status
+
+    shell_html = render_template(
+        "units/detail_shell.html",
+        unit=unit,
+        active_tab="settings",
+        active_tab_template="units/_settings_tab.html",
+        render_initial_tab=False,
+    )
+    back_btn = BeautifulSoup(shell_html, "html.parser").select_one("button.kw-page-header__back")
+    assert back_btn is not None and back_btn.get_text(strip=True) == "Back"
 
 
 def test_join_preview_decoration_and_template_branches() -> None:

@@ -3,18 +3,15 @@
 {% macro order_cards(orders, uc_encoded, format_date) %}
 {% for order in orders %}
 <article class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-order-heading-{{ order.orderId | url_id }}" data-order-id="{{ order.orderId }}">
-  <div class="kw-unit-table-meta">
-    <div>
-      <h3 id="kw-order-heading-{{ order.orderId | url_id }}" class="kw-h6">{{ order.sellerDisplay }} · Ordered {{ format_date(order.orderDate) or order.orderDate }}</h3>
-      <p class="kw-caption kw-text-muted">Version {{ order.fulfillmentVersion }}</p>
-    </div>
+  <div class="kw-unit-table-meta kw-unit-table-meta--inline">
+    <h3 id="kw-order-heading-{{ order.orderId | url_id }}" class="kw-h6">{{ order.sellerDisplay }} · Ordered {{ format_date(order.orderDate) or order.orderDate }} · {{ order.orderNumberLabel }}</h3>
     {{ chip(order.fulfillmentStatus, variant=order.fulfillmentStatusVariant) }}
   </div>
 
   <div id="{{ order.orderErrorId }}" class="kw-error-slot"></div>
 
   <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Order line items for {{ order.sellerDisplay }}">
-    <table class="kw-table kw-table--compact">
+    <table class="kw-table kw-table--compact kw-table--stack-mobile">
       <thead class="kw-table-head-muted">
         <tr>
           <th scope="col">Product</th>
@@ -27,11 +24,11 @@
       <tbody>
         {% for line in order.lineItems %}
         <tr data-product-id="{{ line.productId }}">
-          <td>{{ line.productName or line.productId }}</td>
-          <td class="kw-text-right kw-mono">{{ line.quantity }}</td>
-          <td class="kw-text-right kw-mono">{{ line.fulfilledQuantity }}</td>
-          <td class="kw-text-right kw-mono">{{ line.remainingQuantity }}</td>
-          <td>
+          <td data-label="Product">{{ line.productName or line.productId }}</td>
+          <td class="kw-text-right kw-mono" data-label="Ordered">{{ line.quantity }}</td>
+          <td class="kw-text-right kw-mono" data-label="Fulfilled">{{ line.fulfilledQuantity }}</td>
+          <td class="kw-text-right kw-mono" data-label="Remaining">{{ line.remainingQuantity }}</td>
+          <td class="kw-td--actions" data-label="Action">
             {% if line.remainingQuantity > 0 %}
             <button
               type="button"
@@ -55,10 +52,10 @@
   </div>
 
   {% if order.fulfillments %}
-  <div>
+  <div class="kw-fulfillment-history">
     <h4 class="kw-body2 kw-gutter-bottom">Fulfillment History</h4>
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Fulfillment history for {{ order.sellerDisplay }}">
-      <table class="kw-table kw-table--compact">
+      <table class="kw-table kw-table--compact kw-table--stack-mobile">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Product</th>
@@ -73,13 +70,13 @@
         <tbody>
           {% for f in order.fulfillments %}
           <tr data-fulfillment-id="{{ f.fulfillmentId }}" data-source="{{ f.source }}" data-record-type="{{ f.recordType }}">
-            <td>{{ f.productName }}</td>
-            <td>{{ f.recordTypeLabel }}</td>
-            <td>{{ f.sourceLabel }}</td>
-            <td class="kw-text-right kw-mono">{{ f.signedQuantity }}</td>
-            <td>{{ f.actorLabel or f.actorAccountId }}</td>
-            <td>{{ format_date(f.createdAt) or f.createdAt }}</td>
-            <td class="kw-text-right">
+            <td data-label="Product">{{ f.productName }}</td>
+            <td data-label="Type">{{ f.recordTypeLabel }}</td>
+            <td data-label="Source">{{ f.sourceLabel }}</td>
+            <td class="kw-text-right kw-mono" data-label="Quantity">{{ f.signedQuantity }}</td>
+            <td data-label="Actor">{{ f.actorLabel or f.actorAccountId }}</td>
+            <td data-label="Date">{{ format_date(f.createdAt) or f.createdAt }}</td>
+            <td class="kw-text-right kw-td--actions" data-label="Action">
               {% if f.recordType == 'FULFILLMENT' and f.fulfillmentId not in order.reversedFulfillmentIds %}
               <button
                 type="button"

@@ -108,10 +108,22 @@
               class="kw-input"
               type="text"
               name="timezone"
+              list="kw-us-timezones"
               value="{{ unit.timezone }}"
               required
             >
           </div>
+          <datalist id="kw-us-timezones">
+            <option value="America/New_York">Eastern Time</option>
+            <option value="America/Chicago">Central Time</option>
+            <option value="America/Denver">Mountain Time</option>
+            <option value="America/Phoenix">Arizona (no DST)</option>
+            <option value="America/Los_Angeles">Pacific Time</option>
+            <option value="America/Anchorage">Alaska Time</option>
+            <option value="Pacific/Honolulu">Hawaii Time</option>
+            <option value="America/Puerto_Rico">Atlantic / Puerto Rico</option>
+            <option value="UTC">UTC</option>
+          </datalist>
           <p class="kw-caption">Schedules for this unit's campaigns are interpreted in this timezone.</p>
         </div>
       </div>

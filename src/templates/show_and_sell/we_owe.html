@@ -32,7 +32,7 @@
 
     {% if obligations %}
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="We Owe obligations table">
-      <table class="kw-table kw-table--compact">
+      <table class="kw-table kw-table--compact kw-table--stack-mobile">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Buyer</th>
@@ -50,19 +50,19 @@
           {% for ow in obligations %}
           {% set wid_enc = ow.weOweId | url_id %}
           <tr data-testid="we-owe-row-{{ ow.weOweId | urlencode }}">
-            <td>
+            <td data-label="Buyer">
               <div class="kw-font-bold">{{ ow.buyerName }}</div>
               {% if ow.get('buyerPhone') %}<div class="kw-caption kw-text-muted">{{ ow.get('buyerPhone') }}</div>{% endif %}
               {% if ow.get('buyerEmail') %}<div class="kw-caption kw-text-muted">{{ ow.get('buyerEmail') }}</div>{% endif %}
             </td>
-            <td>{{ ow.locationName }}</td>
-            <td>{{ ow.productName }}</td>
-            <td><span class="kw-status-chip kw-status-chip--{{ ow.statusClass }}">{{ ow.statusLabel }}</span></td>
-            <td class="kw-text-right kw-mono">{{ ow.originalQty }}</td>
-            <td class="kw-text-right kw-mono">{{ ow.remainingQty }}</td>
-            <td class="kw-text-right kw-mono">{{ ow.reservedQty }}</td>
-            <td class="kw-text-right kw-mono">{{ ow.totalValueCents | format_cents }}</td>
-            <td>
+            <td data-label="Event">{{ ow.locationName }}</td>
+            <td data-label="Product">{{ ow.productName }}</td>
+            <td data-label="Status"><span class="kw-status-chip kw-status-chip--{{ ow.statusClass }}">{{ ow.statusLabel }}</span></td>
+            <td class="kw-text-right kw-mono" data-label="Original">{{ ow.originalQty }}</td>
+            <td class="kw-text-right kw-mono" data-label="Remaining">{{ ow.remainingQty }}</td>
+            <td class="kw-text-right kw-mono" data-label="Reserved">{{ ow.reservedQty }}</td>
+            <td class="kw-text-right kw-mono" data-label="Total Value">{{ ow.totalValueCents | format_cents }}</td>
+            <td class="kw-td--actions" data-label="Actions &amp; History">
               <div id="{{ ow.errorId }}" class="kw-error-slot"></div>
               {% if ow.status == 'OPEN' %}
               <div class="kw-stack kw-stack--sm">

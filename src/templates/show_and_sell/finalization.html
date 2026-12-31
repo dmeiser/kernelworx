@@ -20,7 +20,7 @@
     <h2 id="kw-ss-fin-history-heading" class="kw-h6">Finalization History</h2>
     {% if finalizations %}
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Finalization snapshot history table">
-      <table class="kw-table kw-table--compact">
+      <table class="kw-table kw-table--compact kw-table--stack-mobile">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Version</th>
@@ -35,20 +35,20 @@
           {% for fin in finalizations %}
           {% set cash = fin.get('cash') or {} %}
           <tr data-testid="ss-fin-row-v{{ fin.versionNumber }}">
-            <td class="kw-mono">v{{ fin.versionNumber }}</td>
-            <td><span class="kw-status-chip kw-status-chip--{{ fin.statusClass }}">{{ fin.status }}</span></td>
-            <td class="kw-text-right kw-mono">{{ fin.wholePoolCents | format_cents }}</td>
-            <td>
+            <td class="kw-mono" data-label="Version">v{{ fin.versionNumber }}</td>
+            <td data-label="Status"><span class="kw-status-chip kw-status-chip--{{ fin.statusClass }}">{{ fin.statusLabel }}</span></td>
+            <td class="kw-text-right kw-mono" data-label="Whole Pool">{{ fin.wholePoolCents | format_cents }}</td>
+            <td data-label="Cash Summary">
               <div class="kw-caption">Expected: {{ cash.get('adjustedExpectedCashCents', 0) | format_cents }}</div>
               <div class="kw-caption">Actual: {{ cash.get('actualCashCents', 0) | format_cents }}</div>
               <div class="kw-caption">Discrepancy: {{ cash.get('discrepancyCents', 0) | format_cents }}</div>
             </td>
-            <td>
+            <td data-label="Scout Credits">
               {% for credit in fin.credits %}
               <div class="kw-caption">{{ credit.displayName }}: {{ credit.get('amountCents', 0) | format_cents }}</div>
               {% endfor %}
             </td>
-            <td>
+            <td data-label="Notes">
               <div class="kw-caption">{{ fin.approvedAtLocal }}</div>
               {% if fin.get('suspensionReason') %}
               <div class="kw-caption kw-text-muted">Suspended: {{ fin.get('suspensionReason') }}</div>

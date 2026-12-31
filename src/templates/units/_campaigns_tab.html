@@ -51,6 +51,13 @@
           <div class="kw-unit-actions kw-row--sm">
             <button
               type="button"
+              class="kw-btn kw-btn--primary kw-btn--sm"
+              data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ uc.unitCampaignId | url_id }}"
+            >
+              Open Campaign
+            </button>
+            <button
+              type="button"
               class="kw-btn kw-btn--outlined kw-btn--sm"
               data-dialog-open="kw-join-invite-dialog-{{ uc.unitCampaignId | url_id }}"
             >
@@ -78,13 +85,6 @@
                 {{ 'Deactivate' if uc.isActive else 'Activate' }}
               </button>
             </form>
-            <button
-              type="button"
-              class="kw-btn kw-btn--primary kw-btn--sm"
-              data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ uc.unitCampaignId | url_id }}"
-            >
-              Open Campaign
-            </button>
           </div>
 
           <div class="kw-stack kw-stack--sm">
@@ -92,7 +92,7 @@
             <div id="kw-uc-roster-error-{{ uc.unitCampaignId | url_id }}" class="kw-error-slot kw-mb-2"></div>
             {% if uc.members %}
             <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Seller roster table">
-              <table class="kw-table kw-table--compact">
+              <table class="kw-table kw-table--compact kw-table--stack-mobile">
                 <thead class="kw-table-head-muted">
                   <tr>
                     <th scope="col">Scout</th>
@@ -104,16 +104,16 @@
                 <tbody>
                   {% for m in uc.members %}
                   <tr>
-                    <td>{{ m.sellerName }}</td>
-                    <td>
+                    <td data-label="Scout">{{ m.sellerName }}</td>
+                    <td data-label="Status">
                       {% if m.status == 'ACTIVE' %}
-                      {{ chip('ACTIVE', variant='success') }}
+                      {{ chip('Active', variant='success') }}
                       {% else %}
                       {{ chip('Removed', variant='filled-default') }}
                       {% endif %}
                     </td>
-                    <td class="kw-col-hide-sm">{{ format_date(m.joinedAt) }}</td>
-                    <td class="kw-text-right">
+                    <td class="kw-col-hide-sm" data-label="Joined">{{ format_date(m.joinedAt) }}</td>
+                    <td class="kw-text-right kw-td--actions" data-label="Action">
                       {% if m.status == 'ACTIVE' %}
                       <button
                         type="button"

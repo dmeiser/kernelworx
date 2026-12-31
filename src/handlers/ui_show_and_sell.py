@@ -1587,8 +1587,13 @@ def _decorate_sale_row(sale: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
         "paymentDisplayName": payment_display,
         "otherDetails": other_details,
         "statusClass": _status_class(str(sale["status"])),
+        "statusLabel": str(sale["status"]).replace("_", " ").title(),
         "editPayload": _sale_edit_payload(sale, payment_display, other_details),
     }
+
+
+def _sale_item_labels(sale: Mapping[str, Any], prods: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    return [common._print_line_label(ln, prods) for ln in common.as_list(sale, "lineItems") if isinstance(ln, Mapping)]
 
 
 def _ui_event_sales(req: HttpRequest) -> HttpResponse:
@@ -1610,7 +1615,12 @@ def _ui_event_sales(req: HttpRequest) -> HttpResponse:
         ),
         "paymentMethods": _custom_payment_options(detail["paymentMethods"]),
     }
-    sales = [_decorate_sale_row(s, tz_name) for s in detail["sales"]]
+    prods = {str(p["productId"]): p for p in detail["products"]}
+    sales = []
+    for s in detail["sales"]:
+        row = _decorate_sale_row(s, tz_name)
+        row["itemLabels"] = _sale_item_labels(s, prods)
+        sales.append(row)
     return render_ui(
         "show_and_sell/sales.html",
         cache_control=_NO_STORE,
@@ -1747,6 +1757,7 @@ def _decorate_finalization(fin: Mapping[str, Any], scout_names: Mapping[str, str
     return {
         **dict(fin),
         "statusClass": _status_class(str(fin.get("status", ""))),
+        "statusLabel": str(fin.get("status", "")).replace("_", " ").title(),
         "approvedAtLocal": format_unit_local_datetime(str(fin.get("approvedAt", "")), tz_name),
         "credits": credits,
         "warnings": warnings,

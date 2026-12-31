@@ -1,22 +1,24 @@
-{# cspell:ignore endmacro hx kw #}
-{% from 'partials/macros.html' import chip %}
+{# cspell:ignore hx kw #}
 <div class="kw-stack kw-stack--lg" data-testid="scout-credits-panel">
   {% if scouts %}
-  {% for scout in scouts %}
-  <section class="kw-paper kw-paper--padded kw-stack kw-stack--sm" aria-labelledby="kw-scout-credit-{{ scout.profileId | url_id }}">
-    <div class="kw-row kw-row--sm">
-      <h2 id="kw-scout-credit-{{ scout.profileId | url_id }}" class="kw-h6">{{ scout.sellerName }}</h2>
-      {{ chip(scout.approvedAmountCents | format_cents, variant='default') }}
-      {{ chip(scout.eventCount ~ ' credit event' ~ ('s' if scout.eventCount != 1 else ''), variant='default') }}
-    </div>
-    <ul class="kw-credits-event-list">
-      {% for ev in scout.events %}
-      <li class="kw-body2">{{ ev.locationName }} ({{ ev.eventDate }}) · {{ ev.actualMinutes }} min · {{ ev.amountCents | format_cents }}</li>
-      {% endfor %}
-    </ul>
+  <section class="kw-stack" aria-labelledby="kw-scout-credits-heading">
+    <h2 id="kw-scout-credits-heading" class="kw-h6">Scout Credits</h2>
+    {% for scout in scouts %}
+    <section class="kw-paper kw-paper--padded kw-stack kw-stack--sm" aria-labelledby="kw-scout-credit-{{ scout.profileId | url_id }}">
+      <div class="kw-row kw-row--sm">
+        <h2 id="kw-scout-credit-{{ scout.profileId | url_id }}" class="kw-h6">{{ scout.sellerName }}</h2>
+        <span class="kw-badge-tag">{{ scout.approvedAmountCents | format_cents }}</span>
+        <span class="kw-badge-tag">{{ scout.eventCount }} credit event{{ 's' if scout.eventCount != 1 else '' }}</span>
+      </div>
+      <ul class="kw-credits-event-list">
+        {% for ev in scout.events %}
+        <li class="kw-body2">{{ ev.locationName }} ({{ ev.eventDate }}) · {{ ev.actualMinutes }} min{% if scout.eventCount != 1 %} · {{ ev.amountCents | format_cents }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endfor %}
+    <div class="kw-credits-footer">Total approved Show &amp; Sell credit: {{ total_approved_cents | format_cents }}</div>
   </section>
-  {% endfor %}
-  <div class="kw-credits-footer">Total approved Show &amp; Sell credit: {{ total_approved_cents | format_cents }}</div>
   {% else %}
   <p class="kw-body2 kw-text-muted">No approved Show &amp; Sell credits yet.</p>
   {% endif %}

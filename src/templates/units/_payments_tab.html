@@ -8,7 +8,7 @@
 
   <div class="kw-unit-actions kw-mb-2">
     {% for pm in builtin_payment_methods %}
-    {{ chip(pm.displayName ~ ' (Built-in)', variant='success') }}
+    {{ chip(pm.displayName ~ ' (Built-in)', variant='default') }}
     {% endfor %}
   </div>
 
@@ -43,7 +43,7 @@
 
   {% if custom_payment_methods %}
   <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Shared unit payment methods table">
-    <table class="kw-table kw-table--compact">
+    <table class="kw-table kw-table--compact kw-table--stack-mobile">
       <thead class="kw-table-head-muted">
         <tr>
           <th scope="col">Method</th>
@@ -55,15 +55,15 @@
       <tbody>
         {% for pm in custom_payment_methods %}
         <tr>
-          <td>{{ pm.displayName }}</td>
-          <td>
+          <td data-label="Method">{{ pm.displayName }}</td>
+          <td data-label="Status">
             {% if pm.isActive %}
             {{ chip('Active', variant='success') }}
             {% else %}
             {{ chip('Inactive', variant='filled-default') }}
             {% endif %}
           </td>
-          <td>
+          <td data-label="QR Code">
             {% if pm.qrCodeUrl %}
             <button
               type="button"
@@ -84,10 +84,10 @@
               >
             </button>
             {% else %}
-            <span class="kw-caption kw-text-muted">None</span>
+            <span class="kw-caption kw-text-muted">Not uploaded</span>
             {% endif %}
           </td>
-          <td class="kw-text-right">
+          <td class="kw-text-right kw-td--actions" data-label="Actions">
             <div class="kw-unit-actions kw-row--right">
               {% if pm.qrCodeUrl %}
               <button

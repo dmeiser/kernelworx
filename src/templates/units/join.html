@@ -30,7 +30,7 @@
       hx-target-422="#kw-join-preview"
     >
       {% if is_embedded %}<input type="hidden" name="embedded" value="1">{% endif %}
-      <div class="kw-field">
+      <div class="kw-field kw-field--compact">
         <label class="kw-label" for="kw-join-code-input">Join Code</label>
         <div class="kw-input-box">
           <input
@@ -39,6 +39,7 @@
             type="text"
             name="joinCode"
             value="{{ initial_code }}"
+            placeholder="e.g. AB12CD34"
             autocomplete="off"
             required
           >
@@ -60,30 +61,30 @@
     <h2 id="kw-join-memberships-heading" class="kw-h6 kw-gutter-bottom">Current Memberships</h2>
     {% if memberships %}
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Current unit campaign memberships table">
-      <table class="kw-table kw-table--compact">
+      <table class="kw-table kw-table--compact kw-table--stack-mobile">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Scout</th>
             <th scope="col">Unit</th>
             <th scope="col">Unit Campaign</th>
             <th scope="col">Status</th>
-            <th scope="col" class="kw-col-hide-sm">Joined</th>
+            <th scope="col">Joined</th>
           </tr>
         </thead>
         <tbody>
           {% for m in memberships %}
           <tr>
-            <td>{{ m.sellerName }}</td>
-            <td>{{ m.unitDisplayName }}</td>
-            <td>{% if m.campaignYear and (m.campaignYear | string) not in m.campaignName %}{{ m.campaignName }} ({{ m.campaignYear }}){% else %}{{ m.campaignName }}{% endif %}</td>
-            <td>
+            <td data-label="Scout">{{ m.sellerName }}</td>
+            <td data-label="Unit">{{ m.unitDisplayName }}</td>
+            <td data-label="Unit Campaign">{% if m.campaignYear and (m.campaignYear | string) not in m.campaignName %}{{ m.campaignName }} ({{ m.campaignYear }}){% else %}{{ m.campaignName }}{% endif %}</td>
+            <td data-label="Status">
               {% if m.status == 'ACTIVE' %}
-              {{ chip('ACTIVE', variant='success') }}
+              {{ chip('Active', variant='success') }}
               {% else %}
-              {{ chip('REMOVED', variant='filled-default') }}
+              {{ chip('Removed', variant='filled-default') }}
               {% endif %}
             </td>
-            <td class="kw-col-hide-sm">{{ format_date(m.joinedAt) }}</td>
+            <td data-label="Joined">{{ format_date(m.joinedAt) }}</td>
           </tr>
           {% endfor %}
         </tbody>

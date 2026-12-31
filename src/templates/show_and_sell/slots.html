@@ -55,7 +55,7 @@
 
         {% if slot.signups %}
         <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Signups for {{ slot.windowLabel }}">
-          <table class="kw-table kw-table--compact">
+          <table class="kw-table kw-table--compact kw-table--stack-mobile">
             <thead class="kw-table-head-muted">
               <tr>
                 <th scope="col">Scout</th>
@@ -67,10 +67,11 @@
             <tbody>
               {% for su in slot.signups %}
               <tr>
-                <td>{{ su.sellerName }}</td>
-                <td><span class="kw-body2">Confirmed: {{ su.actualMinutes }} min</span></td>
-                <td>
+                <td data-label="Scout">{{ su.sellerName }}</td>
+                <td data-label="Confirmed Minutes"><span class="kw-body2">{{ su.actualMinutes }} min</span></td>
+                <td data-label="Calendar">
                   <kw-ics-button
+                    data-label="Download .ics"
                     data-show-and-sell-id="{{ event.showAndSellId }}"
                     data-slot-id="{{ slot.slotId }}"
                     data-profile-id="{{ su.profileId }}"
@@ -83,7 +84,7 @@
                   ></kw-ics-button>
                 </td>
                 {% if can_manage_signups %}
-                <td>
+                <td class="kw-td--actions" data-label="Action">
                   <form
                     hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots/{{ slot_enc }}/signups/{{ su.profileId | urlencode }}/cancel"
                     hx-target="#kw-ss-tab-panel"
@@ -95,7 +96,7 @@
                     hx-target-error="#{{ slot.errorId }}"
                     hx-disabled-elt="find button[type='submit']"
                   >
-                    <button type="submit" class="kw-btn kw-btn--danger kw-btn--sm">Cancel</button>
+                    <button type="submit" class="kw-btn kw-btn--outlined-danger kw-btn--sm" aria-label="Remove {{ su.sellerName }} from {{ slot.windowLabel }}">Remove</button>
                   </form>
                 </td>
                 {% endif %}
@@ -132,7 +133,7 @@
         {% endif %}
 
         {% if can_edit_slots %}
-        <div class="kw-row kw-row--sm">
+        <div class="kw-row kw-row--sm kw-slot-card__actions">
           <button
             type="button"
             class="kw-btn kw-btn--outlined kw-btn--sm"

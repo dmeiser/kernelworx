@@ -2,12 +2,12 @@
 {% macro movement_rows(movements, product_names, movement_labels) %}
 {% for m in movements %}
 <tr data-movement-id="{{ m.movementId }}">
-  <td>{{ m.occurredAtDisplay }}</td>
-  <td>{{ product_names.get(m.productId, m.productId) }}</td>
-  <td>{{ movement_labels.get(m.movementType, m.movementType) }}</td>
-  <td class="kw-text-right kw-mono {{ m.deltaClass }}">{{ m.deltaText }}</td>
-  <td>{{ m.actorLabel }}</td>
-  <td>{{ m.reason or '—' }}</td>
+  <td data-label="Timestamp">{{ m.occurredAtDisplay }}</td>
+  <td data-label="Product">{{ product_names.get(m.productId, m.productId) }}</td>
+  <td data-label="Movement Type">{{ movement_labels.get(m.movementType, m.movementType) }}</td>
+  <td class="kw-text-right kw-mono {{ m.deltaClass }}" data-label="Deltas">{{ m.deltaText }}</td>
+  <td data-label="Actor">{{ m.actorLabel }}</td>
+  <td data-label="Note">{{ m.displayReason or '—' }}</td>
 </tr>
 {% endfor %}
 {% endmacro %}
@@ -39,7 +39,7 @@
 <div id="kw-movements-table-wrap">
   {% if movements %}
   <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Inventory movements table">
-    <table class="kw-table kw-table--compact">
+    <table class="kw-table kw-table--compact kw-table--stack-mobile">
       <thead class="kw-table-head-muted">
         <tr>
           <th scope="col">Timestamp</th>

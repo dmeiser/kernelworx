@@ -4,16 +4,7 @@
 {{ ss_shell_header(unit, campaign, event, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
   <section class="kw-stack" aria-labelledby="kw-ss-sales-desk-heading">
-    <div class="kw-row kw-row--sm">
-      <h2 id="kw-ss-sales-desk-heading" class="kw-h6">Sales Desk</h2>
-      <button
-        type="button"
-        class="kw-btn kw-btn--outlined kw-btn--sm"
-        data-testid="sales-open-print-sheets"
-        data-open-print-sheets-dialog="kw-print-sheets-dialog"
-        data-print-url="/api/ui/show-and-sells/{{ ev_enc }}/print"
-      >Printable Sheets</button>
-    </div>
+    <h2 id="kw-ss-sales-desk-heading" class="kw-h6">Sales Desk</h2>
     <kw-sales-desk data-config="{{ sales_desk_config | tojson | forceescape }}"></kw-sales-desk>
   </section>
 
@@ -21,7 +12,7 @@
     <h2 id="kw-ss-sales-history-heading" class="kw-h6">Recorded Sales</h2>
     {% if sales %}
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Recorded sales table">
-      <table class="kw-table kw-table--compact">
+      <table class="kw-table kw-table--compact kw-table--stack-mobile">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Time</th>
@@ -36,25 +27,23 @@
         <tbody>
           {% for sale in sales %}
           <tr data-testid="ss-sale-row-{{ sale.saleId | url_id }}">
-            <td>{{ sale.saleAtLocal }}</td>
-            <td>
+            <td data-label="Time">{{ sale.saleAtLocal }}</td>
+            <td data-label="Buyer">
               <span>{{ sale.buyerDisplayName }}</span>
               {% if sale.revision > 1 %}<span class="kw-chip kw-chip--default"><span class="kw-chip__label">Rev {{ sale.revision }}</span></span>{% endif %}
             </td>
-            <td><span class="kw-status-chip kw-status-chip--{{ sale.statusClass }}">{{ sale.status }}</span></td>
-            <td>
+            <td data-label="Status"><span class="kw-status-chip kw-status-chip--{{ sale.statusClass }}">{{ sale.statusLabel }}</span></td>
+            <td data-label="Payment Method">
               <div>{{ sale.paymentDisplayName }}</div>
               {% if sale.get('otherDetails') %}<div class="kw-caption kw-text-muted">{{ sale.get('otherDetails') }}</div>{% endif %}
             </td>
-            <td>
-              {% for line in sale.lineItems %}
-              <div class="kw-caption">
-                {{ line.productNameSnapshot }}: {{ line.immediateQty }} immediate{% if line.weOweQty %}, {{ line.weOweQty }} We Owe{% endif %}
-              </div>
+            <td data-label="Items">
+              {% for item_label in sale.itemLabels %}
+              <div class="kw-caption">{{ item_label }}</div>
               {% endfor %}
             </td>
-            <td class="kw-text-right kw-mono">{{ sale.totalCents | format_cents }}</td>
-            <td class="kw-text-right">
+            <td class="kw-text-right kw-mono" data-label="Total">{{ sale.totalCents | format_cents }}</td>
+            <td class="kw-text-right kw-td--actions" data-label="Action">
               {% if sale.status == 'ACTIVE' and can_void_sales %}
               <div class="kw-sales-desk__actions">
                 <button

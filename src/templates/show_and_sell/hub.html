@@ -1,15 +1,19 @@
 <div class="kw-stack kw-stack--lg" id="kw-show-sells-hub" data-testid="ss-hub-page" data-include-past="{{ 'true' if include_past else 'false' }}">
-  <div class="kw-hub-header kw-page-header__row">
-    <div class="kw-page-header__main">
-      <h1 class="kw-h4 kw-page-header__title">Show &amp; Sells</h1>
+  <div class="kw-card kw-page-header-card kw-hub-header">
+    <div class="kw-card-content kw-page-header-content">
+      <div class="kw-page-header__row">
+        <div class="kw-page-header__main">
+          <h1 class="kw-h4 kw-page-header__title">Show &amp; Sells</h1>
+        </div>
+        <label class="kw-check-label" for="kw-hub-include-past">
+          <span class="kw-switch kw-switch--md">
+            <input type="checkbox" role="switch" id="kw-hub-include-past" data-testid="hub-include-past-switch" data-nav-checked="/show-sells/past" data-nav-unchecked="/show-sells"{% if include_past %} checked{% endif %}>
+            <span class="kw-switch-track"><span class="kw-switch-thumb"></span></span>
+          </span>
+          <span class="kw-body1">Include past Show &amp; Sells</span>
+        </label>
+      </div>
     </div>
-    <label class="kw-check-label" for="kw-hub-include-past">
-      <span class="kw-switch kw-switch--md">
-        <input type="checkbox" role="switch" id="kw-hub-include-past" data-testid="hub-include-past-switch" data-nav-checked="/show-sells/past" data-nav-unchecked="/show-sells"{% if include_past %} checked{% endif %}>
-        <span class="kw-switch-track"><span class="kw-switch-thumb"></span></span>
-      </span>
-      <span class="kw-body1">Include past Show &amp; Sells</span>
-    </label>
   </div>
 
   {% if events %}
@@ -29,7 +33,7 @@
       {% if ev.scoutChips %}
       <div class="kw-ss-card__chips kw-row">
         {% for chip in ev.scoutChips %}
-        <span class="kw-chip kw-chip--default" data-testid="hub-event-scout-chip"><span class="kw-chip__label">{{ chip.sellerName }} · {{ chip.shiftLabel }}</span></span>
+        <span class="kw-badge-tag" data-testid="hub-event-scout-chip">{{ chip.sellerName }} · {{ chip.shiftLabel }}</span>
         {% endfor %}
       </div>
       {% endif %}

@@ -7,11 +7,13 @@
     <div class="kw-card-content kw-page-header-content">
       <div class="kw-page-header__row">
         <div class="kw-page-header__main">
-          <h1 class="kw-h4 kw-page-header__title">{{ ev.locationName }}</h1>
+          <div class="kw-page-header__title-row">
+            <h1 class="kw-h4 kw-page-header__title">{{ ev.locationName }}</h1>
+            <span class="kw-status-chip kw-status-chip--{{ ev.statusClass }}">{{ ev.friendlyStatus }}</span>
+          </div>
           <p class="kw-body1 kw-page-header__subtitle">{{ unit.displayName }} · {{ campaign.campaignName }}</p>
           <p class="kw-body2 kw-text-muted">{{ ev.windowDisplay }}{% if ev.get('address') %} · {{ ev.get('address') }}{% endif %}</p>
         </div>
-        <span class="kw-status-chip kw-status-chip--{{ ev.statusClass }}">{{ ev.friendlyStatus }}</span>
       </div>
     </div>
   </div>
@@ -23,7 +25,7 @@
     {% for slot in slots %}
     <div class="kw-slot-card kw-hub-slot-row" data-testid="hub-slot-{{ slot.slotId | url_id }}">
       <div class="kw-slot-card__header">
-        <h2 class="kw-h6">{{ slot.timeRange }}{% if slot.openSpots == 0 %} · Full{% else %} · {{ slot.openSpots }} of {{ slot.capacity }} open{% endif %}</h2>
+        <h2 class="kw-h6">{{ slot.timeRange }} · {{ slot.openSpots }} of {{ slot.capacity }} open{% if slot.openSpots == 0 %} (Full){% endif %}</h2>
       </div>
       {% if slot.label %}
       <p class="kw-caption kw-text-muted">{{ slot.label }}</p>
@@ -37,39 +39,42 @@
           {% if su.actualMinutes > 0 %}
           <span class="kw-status-chip kw-status-chip--fulfilled">Confirmed: {{ su.actualMinutes }} min</span>
           {% endif %}
-          <kw-ics-button
-            data-label="Download .ics"
-            data-show-and-sell-id="{{ ev.showAndSellId }}"
-            data-slot-id="{{ slot.slotId }}"
-            data-profile-id="{{ su.profileId }}"
-            data-summary="{{ ev.locationName }} - {{ slot.timeRange }}"
-            data-location="{{ ev.locationName }}"
-            data-address="{{ ev.get('address') or '' }}"
-            data-start-at="{{ slot.startAt }}"
-            data-end-at="{{ slot.endAt }}"
-            data-timezone="{{ unit.timezone }}"
-            data-unit-name="{{ unit.displayName }}"
-            data-campaign-name="{{ campaign.campaignName }}"
-            data-slot-label="{{ slot.label or '' }}"
-            data-slot-window="{{ slot.timeRange }}"
-          ></kw-ics-button>
-          {% if su.canWrite and slot.selfServiceOpen %}
-          <button
-            type="button"
-            class="kw-btn kw-btn--danger kw-btn--sm"
-            hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ slot.slot_bare }}/cancel"
-            hx-vals='{"profileId": "{{ su.profileId }}"}'
-            hx-target="#kw-hub-event-detail"
-            hx-swap="outerHTML"
-            hx-target-400="#kw-hub-error"
-            hx-target-403="#kw-hub-error"
-            hx-target-404="#kw-hub-error"
-            hx-target-409="#kw-hub-error"
-            hx-target-422="#kw-hub-error"
-            hx-target-error="#kw-hub-error"
-            hx-disabled-elt="this"
-          >Cancel</button>
-          {% endif %}
+          <div class="kw-row kw-row--sm">
+            <kw-ics-button
+              data-label="Download .ics"
+              data-show-and-sell-id="{{ ev.showAndSellId }}"
+              data-slot-id="{{ slot.slotId }}"
+              data-profile-id="{{ su.profileId }}"
+              data-summary="{{ ev.locationName }} - {{ slot.timeRange }}"
+              data-location="{{ ev.locationName }}"
+              data-address="{{ ev.get('address') or '' }}"
+              data-start-at="{{ slot.startAt }}"
+              data-end-at="{{ slot.endAt }}"
+              data-timezone="{{ unit.timezone }}"
+              data-unit-name="{{ unit.displayName }}"
+              data-campaign-name="{{ campaign.campaignName }}"
+              data-slot-label="{{ slot.label or '' }}"
+              data-slot-window="{{ slot.timeRange }}"
+            ></kw-ics-button>
+            {% if su.canWrite and slot.selfServiceOpen %}
+            <button
+              type="button"
+              class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+              aria-label="Cancel {{ su.sellerName }}'s shift"
+              hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ slot.slot_bare }}/cancel"
+              hx-vals='{"profileId": "{{ su.profileId }}"}'
+              hx-target="#kw-hub-event-detail"
+              hx-swap="outerHTML"
+              hx-target-400="#kw-hub-error"
+              hx-target-403="#kw-hub-error"
+              hx-target-404="#kw-hub-error"
+              hx-target-409="#kw-hub-error"
+              hx-target-422="#kw-hub-error"
+              hx-target-error="#kw-hub-error"
+              hx-disabled-elt="this"
+            >Cancel Shift</button>
+            {% endif %}
+          </div>
         </div>
         {% endfor %}
       </div>
@@ -136,7 +141,8 @@
       {% if orphan.canCancel %}
       <button
         type="button"
-        class="kw-btn kw-btn--danger kw-btn--sm"
+        class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+        aria-label="Cancel {{ orphan.sellerName }}'s shift"
         hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ orphan.slot_bare }}/cancel"
         hx-vals='{"profileId": "{{ orphan.profileId }}"}'
         hx-target="#kw-hub-event-detail"
@@ -148,7 +154,7 @@
         hx-target-422="#kw-hub-error"
         hx-target-error="#kw-hub-error"
         hx-disabled-elt="this"
-      >Cancel</button>
+      >Cancel Shift</button>
       {% endif %}
     </div>
     {% endfor %}
