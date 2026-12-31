@@ -70,12 +70,21 @@ def _council_basis(meta: Mapping[str, Any]) -> str:
     return str(raw) if raw else "PHYSICAL_STOCK"
 
 
+def _valid_version_param(raw: str | None) -> str:
+    cleaned = raw.strip() if isinstance(raw, str) else ""
+    return cleaned if cleaned.isascii() and cleaned.isdigit() and int(cleaned) >= 1 else ""
+
+
 def _show_and_sell_report_ui(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     meta, uc, event = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
+    common.assert_event_matches_route_scope(
+        event, req.query_params.get("unitId"), req.query_params.get("unitCampaignId")
+    )
     unit_ctx, campaign_ctx = _shell_unit_and_campaign(meta, uc)
     event_ctx = common.format_event(event)
-    event_ctx["statusClass"] = _EVENT_STATUS_CLASSES.get(str(event_ctx["status"]), "default")
+    status_class = _EVENT_STATUS_CLASSES.get(str(event_ctx["status"]), "default")
+    common.enrich_event_header(event_ctx, unit_ctx["timezone"], status_class=status_class)
     return render_ui(
         "datasets/show_and_sell_report.html",
         cache_control=_NO_STORE,
@@ -84,6 +93,7 @@ def _show_and_sell_report_ui(req: HttpRequest) -> HttpResponse:
         event=event_ctx,
         show_and_sell_id=str(event["showAndSellId"]),
         unit_campaign_id=str(uc["unitCampaignId"]),
+        finalization_version=_valid_version_param(req.query_params.get("version")),
     )
 
 

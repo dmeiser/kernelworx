@@ -105,9 +105,9 @@ function effectiveDurationValue(state: BulkSlotGeneratorState): number {
 
 function durationError(state: BulkSlotGeneratorState): string {
   const duration = effectiveDurationValue(state);
-  return Number.isInteger(duration) && duration >= 1 && duration <= 720
+  return Number.isInteger(duration) && duration >= 5 && duration <= 720
     ? ''
-    : 'Duration must be a whole number between 1 and 720 minutes.';
+    : 'Duration must be a whole number between 5 and 720 minutes.';
 }
 
 function capacityError(capacity: number | string): string {

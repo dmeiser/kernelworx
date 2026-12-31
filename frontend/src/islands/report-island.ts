@@ -454,7 +454,7 @@ export class KwReportViewer extends HTMLElement {
     this.ssDataset = null;
     this.scoutDataset = null;
     this.scoutError = false;
-    this.selectedVersion = '';
+    this.selectedVersion = (this.getAttribute('data-finalization-version') ?? '').trim();
     this.activeTab = 'Show & Sells';
     this.render();
     this.startLoad();
@@ -649,7 +649,7 @@ export class KwReportViewer extends HTMLElement {
   private applyShowAndSellData(raw: unknown): void {
     const data = raw as ShowAndSellDataset;
     this.ssDataset = data;
-    if (!this.selectedVersion) {
+    if (!this.selectedVersion || this.availableVersions.length === 0) {
       this.availableVersions = arrOrEmpty(data.availableFinalizationVersions);
     }
   }

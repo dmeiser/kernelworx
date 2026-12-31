@@ -1396,6 +1396,7 @@ def test_phase9_work_confirmation_and_persistent_alloc_warning(
         run = uuid.uuid4().hex[:6]
         catalog_id, products = _create_catalog(contributor_page, tracker, run)
         caramel_id = products["Caramel"]
+        butter_id = products["Butter"]
         unit_id = _create_denver_unit(contributor_page, tracker, f"Golden-{run}")
         uc_id, join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, f"P9 Work {run}")
 
@@ -1403,7 +1404,7 @@ def test_phase9_work_confirmation_and_persistent_alloc_warning(
         blake_pid, _ = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, f"Blake-{run}")
 
         inv = InventoryPage(contributor_page)
-        _seed_stock(inv, unit_id, uc_id, {caramel_id: 6})
+        _seed_stock(inv, unit_id, uc_id, {caramel_id: 6, butter_id: 10})
 
         # SCHEDULED work gate shows callout and disables batch inputs + submit.
         sched_event = _create_event_api(
@@ -1524,6 +1525,49 @@ def test_phase9_work_confirmation_and_persistent_alloc_warning(
         expect(help_body).to_be_visible(timeout=10_000)
         contributor_page.keyboard.press("Enter")
         expect(help_body).to_be_hidden(timeout=10_000)
+
+        # Two non-overlapping events (Butter sellable = 10, Morning 6 + Afternoon 6): POST renders
+        # 1 Butter warning (no duplicate) and GET reload preserves Assigned Open = 12, Overage = 2.
+        morning_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Morning Butter {run}",
+            start_utc=_denver_at(2, 9),
+            end_utc=_denver_at(2, 12),
+            product_ids=[butter_id],
+            slots=[],
+        )
+        afternoon_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Afternoon Butter {run}",
+            start_utc=_denver_at(3, 9),
+            end_utc=_denver_at(3, 12),
+            product_ids=[butter_id],
+            slots=[],
+        )
+        ss.goto_event(unit_id, uc_id, str(morning_ev["showAndSellId"]), tab="allocations")
+        ss.set_allocations({butter_id: 6})
+        ss.goto_event(unit_id, uc_id, str(afternoon_ev["showAndSellId"]), tab="allocations")
+        ss.set_allocations({butter_id: 6})
+        butter_warnings = ss.page.get_by_test_id("alloc-warning-SEQUENTIAL_OVER_ASSIGNMENT").filter(has_text="Butter")
+        expect(butter_warnings).to_have_count(1, timeout=10_000)
+        expect(butter_warnings).to_contain_text("assigned 12")
+        expect(butter_warnings).to_contain_text("available 10")
+        expect(butter_warnings).to_have_attribute("role", "alert")
+        expect(ss.allocation_row(butter_id).locator("td").nth(2)).to_have_text("12")
+        expect(ss.allocation_row(butter_id).locator("td").nth(3)).to_have_text("2")
+
+        contributor_page.reload()
+        expect(ss.allocations_form()).to_be_visible(timeout=15_000)
+        butter_warnings = ss.page.get_by_test_id("alloc-warning-SEQUENTIAL_OVER_ASSIGNMENT").filter(has_text="Butter")
+        expect(butter_warnings).to_have_count(1, timeout=10_000)
+        expect(butter_warnings).to_contain_text("assigned 12")
+        expect(butter_warnings).to_contain_text("available 10")
+        expect(ss.allocation_row(butter_id).locator("td").nth(2)).to_have_text("12")
+        expect(ss.allocation_row(butter_id).locator("td").nth(3)).to_have_text("2")
     finally:
         tracker.teardown()
 

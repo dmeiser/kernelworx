@@ -1464,6 +1464,10 @@ def test_finalize_status_gate_complete_snapshot_and_variance_movements(monkeypat
     assert len(rv_movements) == 1
     assert rv_movements[0]["productId"] == CARAMEL and rv_movements[0]["reason"] == "One bar unaccounted"
     assert int(rv_movements[0]["quantityDelta"]) == -1 and int(rv_movements[0]["physicalDelta"]) == -1
+    assert _mov_items(eid, "SHOW_AND_SELL_FINALIZATION_VARIANCE") == []
+    caramel_bal_v1 = _get_item(f"BAL#{CARAMEL}")
+    caramel_mov_sum_v1 = sum(int(m["physicalDelta"]) for m in _mov_items() if m.get("productId") == CARAMEL)
+    assert caramel_bal_v1 is not None and 20 + caramel_mov_sum_v1 == int(caramel_bal_v1["kernelPhysicalQty"])
 
     assert fin["event"]["status"] == "FINALIZED" and fin["event"]["roundingDraftByProfileId"] == {AVERY: 2}
     # FINALIZED event disallows rounding draft updates.
@@ -1476,6 +1480,61 @@ def test_finalize_status_gate_complete_snapshot_and_variance_movements(monkeypat
     st_rep, fin_rep = _call("POST", _fin_path(eid), body=fin_body)
     assert st_rep == 200 and fin_rep["finalization"]["finalizationId"] == f["finalizationId"]
     assert fin_rep["warnings"] == fin["warnings"]
+
+    # Reopen + v2 unchanged actualReturnQty (pd == 0): 0 new variance MOV# rows, balance matches MOV# sum.
+    st_re2, _ = _call("POST", _fin_path(eid, "reopen"), body={"expectedVersion": _ev_ver(eid), "reason": "Check v2"})
+    assert st_re2 == 200
+    st_v2, _ = _call(
+        "POST",
+        _fin_path(eid),
+        body=_finalize_body(
+            eid,
+            returnLines=[
+                {"productId": CARAMEL, "actualReturnQty": 4, "varianceReason": "One bar unaccounted"},
+                {"productId": BUTTER, "actualReturnQty": 1},
+            ],
+            actualCashCents=4900,
+            manualCashAdjustmentCents=200,
+            manualCashAdjustmentReason="Found extra",
+            cashDiscrepancyReason="Short till",
+            roundingAssignments={AVERY: 2},
+        ),
+    )
+    assert st_v2 == 200
+    assert len(_mov_items(eid, "EVENT_RETURN_VARIANCE")) == 1
+    assert _mov_items(eid, "SHOW_AND_SELL_FINALIZATION_VARIANCE") == []
+    assert 20 + sum(int(m["physicalDelta"]) for m in _mov_items() if m.get("productId") == CARAMEL) == int(
+        (_get_item(f"BAL#{CARAMEL}") or {})["kernelPhysicalQty"]
+    )
+
+    # Reopen + v3 restoring actualReturnQty == expectedReturnQty (pd == +1): 1 EVENT_RETURN_VARIANCE +1 with fallback reason.
+    st_re3, _ = _call("POST", _fin_path(eid, "reopen"), body={"expectedVersion": _ev_ver(eid), "reason": "Found bar"})
+    assert st_re3 == 200
+    st_v3, _ = _call(
+        "POST",
+        _fin_path(eid),
+        body=_finalize_body(
+            eid,
+            returnLines=[
+                {"productId": CARAMEL, "actualReturnQty": 5},
+                {"productId": BUTTER, "actualReturnQty": 1},
+            ],
+            actualCashCents=4900,
+            manualCashAdjustmentCents=200,
+            manualCashAdjustmentReason="Found extra",
+            cashDiscrepancyReason="Short till",
+            roundingAssignments={AVERY: 2},
+        ),
+    )
+    assert st_v3 == 200
+    rv_v3 = sorted(_mov_items(eid, "EVENT_RETURN_VARIANCE"), key=lambda m: int(m["quantityDelta"]))
+    assert len(rv_v3) == 2
+    assert int(rv_v3[0]["physicalDelta"]) == -1 and rv_v3[0]["reason"] == "One bar unaccounted"
+    assert int(rv_v3[1]["physicalDelta"]) == 1 and "Return reconciliation adjustment" in rv_v3[1]["reason"]
+    assert _mov_items(eid, "SHOW_AND_SELL_FINALIZATION_VARIANCE") == []
+    assert 20 + sum(int(m["physicalDelta"]) for m in _mov_items() if m.get("productId") == CARAMEL) == int(
+        (_get_item(f"BAL#{CARAMEL}") or {})["kernelPhysicalQty"]
+    )
 
 
 def test_finalize_parser_and_pure_helper_branches(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2015,8 +2074,13 @@ def test_reopened_second_finalize_and_ow_reconcile(monkeypatch: pytest.MonkeyPat
     assert ow6_after is not None and int(ow6_after["version"]) == 1  # no-op reconcile left version untouched
     s3_ows = [r for r in ledger.query_ledger_prefix(UC_PK, "WE_OWE#") if r.get("saleId") == sid3]
     assert len(s3_ows) == 1 and int(s3_ows[0]["originalQty"]) == 1
-    rv2 = [m for m in _mov_items(eid, "EVENT_RETURN_VARIANCE") if m["reason"] == "Recounted CHOC"]
-    assert len(rv2) == 1 and int(rv2[0]["quantityDelta"]) == -1
+    assert _mov_items(eid, "EVENT_RETURN_VARIANCE") == []
+    assert _mov_items(eid, "SHOW_AND_SELL_FINALIZATION_VARIANCE") == []
+    assert (
+        30 + sum(int(m["physicalDelta"]) for m in _mov_items() if m.get("productId") == CHOC)
+        == int((_get_item(f"BAL#{CHOC}") or {})["kernelPhysicalQty"])
+        == 29
+    )
     assert f2["event"]["status"] == "FINALIZED"
     f2_rl = {r["productId"]: r for r in f2_snap["returnLines"]}
     assert f2_rl[CHOC]["varianceReason"] == "Recounted CHOC" and f2_rl[BUTTER]["varianceReason"] is None

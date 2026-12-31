@@ -139,11 +139,13 @@ describe('shell/alpineComponents', () => {
     state.endTime = '10:00';
 
     state.durationPreset = 'custom';
-    for (const bad of [0, -5, 1.5, 'abc', 721, Number.NaN]) {
+    for (const bad of [0, -5, 4, 1.5, 'abc', 721, Number.NaN]) {
       state.customMinutes = bad;
-      expect(state.errorMessage()).toBe('Duration must be a whole number between 1 and 720 minutes.');
+      expect(state.errorMessage()).toBe('Duration must be a whole number between 5 and 720 minutes.');
       expect(state.effectiveDuration()).toBe(Number(bad));
     }
+    state.customMinutes = 5;
+    expect(state.errorMessage()).toBe('');
     state.customMinutes = '45';
     expect(state.effectiveDuration()).toBe(45);
     expect(state.errorMessage()).toBe('');

@@ -40,7 +40,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.jinja import url_id
     from src.utils.ui_helpers import (
         child_request,
-        format_friendly_status,
         format_time_range_in_timezone,
         format_unit_local_datetime,
         format_window_in_timezone,
@@ -62,7 +61,6 @@ else:  # pragma: no cover
         from utils.jinja import url_id
         from utils.ui_helpers import (
             child_request,
-            format_friendly_status,
             format_time_range_in_timezone,
             format_unit_local_datetime,
             format_window_in_timezone,
@@ -83,7 +81,6 @@ else:  # pragma: no cover
         from ..utils.jinja import url_id
         from ..utils.ui_helpers import (
             child_request,
-            format_friendly_status,
             format_time_range_in_timezone,
             format_unit_local_datetime,
             format_window_in_timezone,
@@ -242,25 +239,8 @@ def _extract_dict_list(raw: Any, label: str) -> list[dict[str, Any]] | None:
     return None
 
 
-def _event_header_subtitle(ev: Mapping[str, Any], tz_name: str) -> str:
-    base = f"{format_window_in_timezone(str(ev['startAt']), str(ev['endAt']), tz_name)} · {tz_name}"
-    addr = _opt_text(ev, "address")
-    return f"{base} · {addr}" if addr is not None else base
-
-
 def _enrich_event_header(ev_ctx: dict[str, Any], tz_name: str) -> dict[str, Any]:
-    eff = str(ev_ctx["status"])
-    edit_date, edit_start = split_iso_to_local_date_time(str(ev_ctx["startAt"]), tz_name)
-    _, edit_end = split_iso_to_local_date_time(str(ev_ctx["endAt"]), tz_name)
-    ev_ctx["effectiveStatus"] = eff
-    ev_ctx["friendlyStatus"] = format_friendly_status(eff)
-    ev_ctx["statusClass"] = _status_class(eff)
-    ev_ctx["windowDisplay"] = format_window_in_timezone(str(ev_ctx["startAt"]), str(ev_ctx["endAt"]), tz_name)
-    ev_ctx["headerSubtitle"] = _event_header_subtitle(ev_ctx, tz_name)
-    ev_ctx["editDate"] = edit_date
-    ev_ctx["editStartTime"] = edit_start
-    ev_ctx["editEndTime"] = edit_end
-    return ev_ctx
+    return common.enrich_event_header(ev_ctx, tz_name, status_class=_status_class(str(ev_ctx["status"])))
 
 
 def _not_found_response(req: HttpRequest) -> HttpResponse:
@@ -917,7 +897,7 @@ def _ui_bulk_slots(req: HttpRequest) -> HttpResponse:
     payload: dict[str, Any] = {
         "startTime": data.get("startTime"),
         "endTime": data.get("endTime"),
-        "durationMinutes": parse_int_field(data, "durationMinutes", "durationMinutes", minimum=1, maximum=720),
+        "durationMinutes": parse_int_field(data, "durationMinutes", "durationMinutes", minimum=5, maximum=720),
         "capacity": parse_int_field(data, "capacity", "capacity", default=2, minimum=1, maximum=100),
         "remainderMode": data.get("remainderMode") or "SKIP",
         "expectedVersion": parse_int_field(data, "expectedVersion", "expectedVersion", minimum=1),
@@ -1109,6 +1089,19 @@ def _parse_alloc_pairs(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [_alloc_qty_pair(pid, _at(quantities, idx), qty_key) for idx, pid in enumerate(product_ids)]
 
 
+def _merge_alloc_warnings(
+    primary: Sequence[Mapping[str, Any]], extra: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str]] = set()
+    merged: list[dict[str, Any]] = []
+    for row in (*primary, *extra):
+        key = (str(row.get("code") or ""), str(row.get("productId") or ""))
+        if key not in seen:
+            seen.add(key)
+            merged.append(dict(row))
+    return merged
+
+
 def _render_allocations(
     req: HttpRequest,
     *,
@@ -1118,7 +1111,7 @@ def _render_allocations(
     extra_headers: Mapping[str, str] | None = None,
 ) -> HttpResponse:
     unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req, sections=frozenset({"allocations"}))
-    warnings = [dict(w) for w in detail["overAssignmentWarnings"]] + [dict(w) for w in extra_warnings]
+    warnings = _merge_alloc_warnings(detail["overAssignmentWarnings"], extra_warnings)
     return render_ui(
         "show_and_sell/allocations.html",
         status_code=status_code,
@@ -1328,11 +1321,11 @@ def _ui_event_print(req: HttpRequest) -> HttpResponse:
     )
 
 
-def _prior_return_qty(finalizations: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+def _prior_return_lines(finalizations: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     if not finalizations:
         return {}
     return {
-        str(line["productId"]): int(line["actualReturnQty"])
+        str(line["productId"]): line
         for line in common.as_list(finalizations[0], "returnLines")
         if line.get("productId") and line.get("actualReturnQty") is not None
     }
@@ -1346,23 +1339,26 @@ def _return_products(
 ) -> list[dict[str, Any]]:
     alloc_by_pid = {str(a["productId"]): int(a["allocatedQty"]) for a in allocations}
     sold_by_pid = common.sold_immediate_by_product(sales)
-    prior_by_pid = _prior_return_qty(finalizations)
+    prior_by_pid = _prior_return_lines(finalizations)
     out: list[dict[str, Any]] = []
     for prod in products:
         pid = str(prod["productId"])
         allocated = alloc_by_pid.get(pid, 0)
         sold = sold_by_pid.get(pid, 0)
         expected = max(0, allocated - sold)
-        out.append(
-            {
-                "productId": pid,
-                "productName": str(prod.get("productName") or pid),
-                "allocatedQty": allocated,
-                "soldImmediateQty": sold,
-                "expectedReturnQty": expected,
-                "actualReturnQty": prior_by_pid.get(pid, expected),
-            }
-        )
+        prior_line = prior_by_pid.get(pid)
+        row: dict[str, Any] = {
+            "productId": pid,
+            "productName": str(prod.get("productName") or pid),
+            "allocatedQty": allocated,
+            "soldImmediateQty": sold,
+            "expectedReturnQty": expected,
+            "actualReturnQty": int(prior_line["actualReturnQty"]) if prior_line is not None else expected,
+        }
+        prior_reason = str(prior_line.get("varianceReason") or "").strip() if prior_line is not None else ""
+        if prior_reason:
+            row["varianceReason"] = prior_reason
+        out.append(row)
     return out
 
 

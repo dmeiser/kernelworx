@@ -72,6 +72,7 @@ export interface FinalizationReturnProduct {
   soldImmediateQty: number;
   expectedReturnQty?: number;
   actualReturnQty?: number;
+  varianceReason?: string | null;
 }
 
 export interface FinalizationEligibleScout {
@@ -2112,6 +2113,7 @@ export class KwFinalizationForm extends HTMLElement {
       attrs: {
         type: 'text',
         maxlength: '500',
+        value: product.varianceReason ?? '',
         'data-variance-reason-for': product.productId,
         'aria-label': `${product.productName} variance reason`,
       },

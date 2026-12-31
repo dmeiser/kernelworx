@@ -833,7 +833,35 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         _wait_viewer_table(viewer)
         violations = run_axe_aaa(owner_page, "kw-report-viewer")
         assert not violations, f"Axe WCAG AAA violations on Show & Sell report: {violations}"
+
+        # Direct navigation to /report/v/1 loads snapshot v1 and retains Title-Case header + Denver window.
+        with owner_page.expect_response(
+            lambda r: "finalizationVersion=1" in r.url and f"/show-and-sells/{seg(sc.event_id)}" in r.url,
+            timeout=20_000,
+        ):
+            owner_page.goto(
+                f"{_base_url()}/units/{seg(sc.unit_id.split('#')[-1])}/campaigns/{seg(sc.uc_id.split('#')[-1])}/show-sells/{seg(sc.event_id.split('#')[-1])}/report/v/1",
+                wait_until="domcontentloaded",
+            )
+        _wait_viewer_table(viewer)
+        expect(viewer.locator("[data-snapshot-select]")).to_have_value("1")
+        assert _summary_metric_value(viewer, "Event Status / Version") == "SUPERSEDED / v1"
+        header = owner_page.locator("#kw-ss-shell-header")
+        expect(header).to_contain_text("Finalized")
+        expect(header).to_contain_text("America/Denver")
+        header_text = header.inner_text()
+        assert "FINALIZED" not in header_text, header_text
+        assert "Split:" not in header_text, header_text
+
         guards.assert_strict_csp_and_clean()
+
+        # Mismatched unitId scope on UI report endpoint returns 404 (after console-error guard).
+        bad_status, _ = browser_api_fetch(
+            owner_page,
+            "GET",
+            f"/api/ui/datasets/show-and-sells/{seg(sc.event_id)}/report?unitId=u-other",
+        )
+        assert bad_status == 404, f"Expected 404 for mismatched unitId, got {bad_status}"
     finally:
         tracker.teardown()
 

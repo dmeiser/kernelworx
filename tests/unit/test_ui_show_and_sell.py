@@ -14,6 +14,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from src.handlers import rest_show_and_sell, ui_show_and_sell
+from src.handlers import show_sell_common as common
 from src.utils import ui_helpers
 from src.utils.errors import AppError, ErrorCode
 from src.utils.http_router import HttpRequest
@@ -1284,13 +1285,14 @@ def test_slots_dialog_bulk_delete_signups_and_stale() -> None:
         assert "updated elsewhere" in resp["body"]
         assert BeautifulSoup(resp["body"], "html.parser").select_one(".kw-callout--warning") is not None
 
-    # Non-stale bulk validation error re-raises (not stale banner).
-    bad_bulk = _ui(
-        "POST",
-        f"/api/ui/show-and-sells/{ev_b['showAndSellId']}/slots/bulk",
-        form={"startTime": ls_b, "endTime": le_b, "durationMinutes": "9999", "expectedVersion": str(cur_ver)},
-    )
-    assert bad_bulk["statusCode"] in (400, 422) and "updated elsewhere" not in bad_bulk["body"]
+    # Non-stale bulk validation errors (below minimum 5 and above maximum 720) re-raise (not stale banner).
+    for bad_dur in ("4", "9999"):
+        bad_bulk = _ui(
+            "POST",
+            f"/api/ui/show-and-sells/{ev_b['showAndSellId']}/slots/bulk",
+            form={"startTime": ls_b, "endTime": le_b, "durationMinutes": bad_dur, "expectedVersion": str(cur_ver)},
+        )
+        assert bad_bulk["statusCode"] in (400, 422) and "updated elsewhere" not in bad_bulk["body"], bad_dur
 
 
 def test_tab_sections_passed_to_get_show_and_sell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1445,10 +1447,11 @@ def test_allocations_full_catalog_target_remaining_and_warnings() -> None:
     s_late, e_late = _future_window(hours=72, duration=4)
     ev_late = _create_event(location="Later NonOverlap", start_at=s_late, end_at=e_late, slots=[])
     # Sequential warning from set_event_allocations when sum of sequential open allocations > sellable but concurrent peak <= sellable.
-    # PROD_2 currently has 2 on ev1; raise to 10 on ev_late -> sequential total 12 > 10 while concurrent peak is 10 <= 10.
+    # PROD_2 currently has 2 on ev1 and 7 on ev_overlap; raise to 10 on ev_late -> sequential total 19 > 10 while concurrent peak is 10 <= 10.
+    bare_late = ev_late["showAndSellId"].removeprefix("EVENT#")
     seq_resp = _ui(
         "POST",
-        f"/api/ui/show-and-sells/{ev_late['showAndSellId'].removeprefix('EVENT#')}/allocations",
+        f"/api/ui/show-and-sells/{bare_late}/allocations",
         form={
             "expectedVersion": str(_ev_version(quote(ev_late["showAndSellId"], safe=""))),
             "productId": PROD_2,
@@ -1456,6 +1459,17 @@ def test_allocations_full_catalog_target_remaining_and_warnings() -> None:
         },
     )
     assert seq_resp["statusCode"] == 200, seq_resp["body"]
+    seq_soup = BeautifulSoup(seq_resp["body"], "html.parser")
+    seq_alerts = seq_soup.select('[data-testid="alloc-warning-SEQUENTIAL_OVER_ASSIGNMENT"]')
+    assert len(seq_alerts) == 1
+    g_late = _ui("GET", f"/api/ui/show-and-sells/{bare_late}/allocations")
+    assert g_late["statusCode"] == 200
+    late_soup = BeautifulSoup(g_late["body"], "html.parser")
+    assert len(late_soup.select('[data-testid="alloc-warning-SEQUENTIAL_OVER_ASSIGNMENT"]')) == 1
+    late_cells = [
+        td.get_text(strip=True) for td in late_soup.select_one(f'tr[data-product-id="{PROD_2}"]').select("td")
+    ]
+    assert late_cells[2] == "19" and late_cells[3] == "9", late_cells
 
     # Persistent assignmentOverageQty warning re-derived on GET: drop kernelPhysicalQty below remainingQty on PROD_1.
     _table("unit_campaign_ledger").update_item(
@@ -1859,7 +1873,10 @@ def test_finalization_config_snapshot_and_history(monkeypatch: pytest.MonkeyPatc
         f"/api/v1/show-and-sells/{enc_ev}/finalize",
         body={
             "expectedVersion": _ev_version(enc_ev),
-            "returnsByProductId": {PROD_1: expected_ret},
+            "returnLines": [
+                {"productId": PROD_1, "actualReturnQty": expected_ret - 1, "varianceReason": "Crushed tin"},
+                {"productId": PROD_2, "actualReturnQty": 0},
+            ],
             "actualCashCents": cfg1["calculatedExpectedCashCents"],
             "roundingAssignments": {SCOUT_1: 0},
         },
@@ -1915,6 +1932,9 @@ def test_finalization_config_snapshot_and_history(monkeypatch: pytest.MonkeyPatc
     cfg3 = json.loads(BeautifulSoup(fin_re["body"], "html.parser").select_one("kw-finalization-form")["data-config"])
     assert cfg3["isReopen"] is True and cfg3["status"] == "REOPENED" and cfg3["effectiveStatus"] == "REOPENED"
     assert "approvedSnapshot" not in cfg3 and isinstance(cfg3["roundingDraftByProfileId"], dict)
+    re_ret = {r["productId"]: r for r in cfg3["returnProducts"]}
+    assert re_ret[PROD_1]["varianceReason"] == "Crushed tin"
+    assert "varianceReason" not in re_ret[PROD_2]
 
     # SCHEDULED / ACTIVE gate config exposes effectiveStatus so island renders status gate message.
     ev_s = _create_event(
@@ -2256,8 +2276,8 @@ def test_pure_helper_branch_sweep() -> None:
         "status": "SCHEDULED",
         "statusClass": "scheduled",
     }
-    sub_addr = ui_show_and_sell._event_header_subtitle(ev_base, "America/Denver")
-    sub_no_addr = ui_show_and_sell._event_header_subtitle({**ev_base, "address": "  "}, "America/Denver")
+    sub_addr = common.event_header_subtitle(ev_base, "America/Denver")
+    sub_no_addr = common.event_header_subtitle({**ev_base, "address": "  "}, "America/Denver")
     assert sub_addr.endswith(" · 5 Main St") and "America/Denver" in sub_addr
     assert sub_no_addr.count(" · ") == 1
     enr = ui_show_and_sell._enrich_event_header({**ev_base}, "America/Denver")
@@ -2384,21 +2404,21 @@ def test_pure_helper_branch_sweep() -> None:
     )
     assert pp[0]["productName"] == "P1" and pp[0]["allocatedQty"] == 0
 
-    assert ui_show_and_sell._prior_return_qty([]) == {}
-    prq = ui_show_and_sell._prior_return_qty(
+    assert ui_show_and_sell._prior_return_lines([]) == {}
+    prl = ui_show_and_sell._prior_return_lines(
         [
             {
                 "returnLines": [
                     {"productId": "P1", "actualReturnQty": None},
                     {"actualReturnQty": 2},
-                    {"productId": "P2", "actualReturnQty": 4},
+                    {"productId": "P2", "actualReturnQty": 4, "varianceReason": "Torn bag"},
                 ]
             }
         ]
     )
-    assert prq == {"P2": 4}
+    assert prl == {"P2": {"productId": "P2", "actualReturnQty": 4, "varianceReason": "Torn bag"}}
     rp = ui_show_and_sell._return_products([{"productId": "P1"}], [], [], [])
-    assert rp[0]["productName"] == "P1" and rp[0]["actualReturnQty"] == 0
+    assert rp[0]["productName"] == "P1" and rp[0]["actualReturnQty"] == 0 and "varianceReason" not in rp[0]
 
     assert ui_show_and_sell._eligible_scouts(
         [

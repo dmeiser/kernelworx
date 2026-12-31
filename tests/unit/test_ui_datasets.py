@@ -155,12 +155,38 @@ def test_unit_campaign_and_show_and_sell_report_ui_coverage() -> None:
     resp_ev = _get(f"/api/ui/datasets/show-and-sells/{EID.removeprefix('EVENT#')}/report")
     assert resp_ev["statusCode"] == 200
     assert 'data-mode="show-and-sell"' in resp_ev["body"]
+    assert 'data-finalization-version=""' in resp_ev["body"]
     soup = BeautifulSoup(resp_ev["body"], "html.parser")
     for el in soup.select("[data-nav]"):
         nav = el.get("data-nav") or ""
         assert "#" not in nav and "%23" not in nav and "UNIT#" not in nav and "EVENT#" not in nav
     assert soup.select_one("[data-nav='/units/u-ui-ds-1']") is not None
     assert soup.select_one("[data-nav='/units/u-ui-ds-1/campaigns/uc-ui-ds-1/show-sells']") is not None
+    header = soup.select_one("#kw-ss-shell-header")
+    assert header is not None
+    assert "Scheduled" in header.get_text(" ", strip=True)
+    assert "SCHEDULED" not in header.get_text(" ", strip=True)
+    assert "America/Denver" in header.get_text(" ", strip=True)
+    assert "Split: EQUAL" not in header.get_text(" ", strip=True)
+
+    resp_v2 = _get(f"/api/ui/datasets/show-and-sells/{EID.removeprefix('EVENT#')}/report", query={"version": "2"})
+    assert resp_v2["statusCode"] == 200 and 'data-finalization-version="2"' in resp_v2["body"]
+    for bad_ver in ("0", "-1", "abc", "2.5"):
+        resp_bad = _get(
+            f"/api/ui/datasets/show-and-sells/{EID.removeprefix('EVENT#')}/report", query={"version": bad_ver}
+        )
+        assert resp_bad["statusCode"] == 200 and 'data-finalization-version=""' in resp_bad["body"]
+
+    mismatch = _get(
+        f"/api/ui/datasets/show-and-sells/{EID.removeprefix('EVENT#')}/report",
+        query={"unitId": "u-other"},
+    )
+    assert mismatch["statusCode"] == 404
+    mismatch_uc = _get(
+        f"/api/ui/datasets/show-and-sells/{EID.removeprefix('EVENT#')}/report",
+        query={"unitCampaignId": "uc-other"},
+    )
+    assert mismatch_uc["statusCode"] == 404
 
     stranger = _get(uc_path, sub="someone-else")
     assert stranger["statusCode"] == 404

@@ -863,13 +863,22 @@ class _AllocOutcome:
     over_row: dict[str, Any]
 
 
-def _over_row(alloc_row: Mapping[str, Any], name: str, sellable: int) -> dict[str, Any]:
+def _other_open_sum_by_pid(others: Sequence[inv_d.AllocationWindow]) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for win in others:
+        totals[win.product_id] = totals.get(win.product_id, 0) + win.remaining_qty
+    return totals
+
+
+def _over_row(alloc_row: Mapping[str, Any], name: str, sellable: int, *, other_open_sum: int = 0) -> dict[str, Any]:
+    own_open = ledger.as_int(alloc_row.get("remainingQty")) if alloc_row.get("status") == "OPEN" else 0
+    assigned = other_open_sum + own_open
     return {
         "productId": str(alloc_row["productId"]),
         "productName": name,
         "sellableKernelQty": sellable,
-        "assignedOpenQty": ledger.as_int(alloc_row.get("remainingQty")),
-        "assignmentOverageQty": max(0, ledger.as_int(alloc_row.get("remainingQty")) - sellable),
+        "assignedOpenQty": assigned,
+        "assignmentOverageQty": max(0, assigned - max(0, sellable)),
     }
 
 
@@ -881,11 +890,12 @@ def _noop_alloc_outcome(
     existing: Mapping[str, Any] | None,
     sold: int,
     sellable: int,
+    other_open_sum: int,
     now: str,
 ) -> _AllocOutcome:
     base = existing if existing is not None else _synthetic_zero_alloc(uc_pk, event, pid, sold, now)
     row = common.format_allocation(base, product_name=product_name, sellable_kernel_qty=sellable)
-    return _AllocOutcome(row, None, _over_row(base, product_name, sellable))
+    return _AllocOutcome(row, None, _over_row(base, product_name, sellable, other_open_sum=other_open_sum))
 
 
 def _alloc_item_dict(
@@ -952,6 +962,7 @@ def _apply_one_alloc(
     bal_item: Mapping[str, Any] | None,
     guard_item: Mapping[str, Any] | None,
     others: Sequence[inv_d.AllocationWindow],
+    other_open_sum: int,
     seeded_sold: Mapping[str, int],
     now: str,
 ) -> _AllocOutcome:
@@ -960,7 +971,7 @@ def _apply_one_alloc(
     sold = _sold_for_alloc(existing, pid, seeded_sold)
     plan = _plan_for_alloc(event, pid, qty, is_remaining, sold, existing)
     if plan is None:
-        return _noop_alloc_outcome(uc_pk, event, pid, product_name, existing, sold, sellable, now)
+        return _noop_alloc_outcome(uc_pk, event, pid, product_name, existing, sold, sellable, other_open_sum, now)
     warning = _check_alloc_win(pid, product_name, event, sellable, others, plan[2])
     ver = _existing_int(existing, "version") + 1
     item = _alloc_item_dict(uc_pk, eid, event, pid, plan, sold, ver, now)
@@ -970,7 +981,7 @@ def _apply_one_alloc(
     return _AllocOutcome(
         common.format_allocation(item, product_name=product_name, sellable_kernel_qty=sellable),
         warning,
-        _over_row(item, product_name, sellable),
+        _over_row(item, product_name, sellable, other_open_sum=other_open_sum),
     )
 
 
@@ -1043,6 +1054,7 @@ def _apply_alloc_entries(
     now: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     others = _other_open_windows(all_allocs, op.event_id)
+    other_sums = _other_open_sum_by_pid(others)
     by_pid = _existing_allocs_by_pid(all_allocs, op.event_id)
     seeded_sold = _seeded_sold_for_entries(op, entries, by_pid)
     balances, guards = _prefetch_balances_and_guards(op.uc_pk, [pid for pid, _, _ in entries])
@@ -1063,6 +1075,7 @@ def _apply_alloc_entries(
             balances.get(pid),
             guards.get(pid),
             others,
+            other_sums.get(pid, 0),
             seeded_sold,
             now,
         )

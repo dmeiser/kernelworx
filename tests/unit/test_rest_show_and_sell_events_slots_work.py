@@ -653,10 +653,8 @@ def test_get_detail_enrichment_and_sections_and_list() -> None:
     )
     _set_alloc_raw(UC_1, "PRODUCT#gone", ev_neg["showAndSellId"], 2, 0, 0, "OPEN")
     d_neg = _payload(events_ops.get_show_and_sell(_ev_req(ev_neg["showAndSellId"], method="GET")))
-    assert (
-        d_neg["overAssignmentWarnings"][0]["available"] == 0
-        and d_neg["overAssignmentWarnings"][0]["productName"] == "PRODUCT#gone"
-    )
+    gone_warn = next(w for w in d_neg["overAssignmentWarnings"] if w["productId"] == "PRODUCT#gone")
+    assert gone_warn["available"] == 0 and gone_warn["productName"] == "PRODUCT#gone"
 
     # Narrow sections matrix (verified_context passed).
     ctx = common.load_event_for_admin(f"ACCOUNT#{ADMIN_SUB}", ev["showAndSellId"])
@@ -3601,6 +3599,38 @@ def test_alloc_sweep_line_sequential_warnings_and_seeded_sold() -> None:
         and b_seq["warnings"][0]["code"] == "SEQUENTIAL_OVER_ASSIGNMENT"
         and b_seq["warnings"][0]["overage"] == 3
     )
+    assert (
+        len(b_seq["overAssignmentWarnings"]) == 1
+        and b_seq["overAssignmentWarnings"][0]["assigned"] == 8
+        and b_seq["overAssignmentWarnings"][0]["overage"] == 3
+    )
+    # GET load_event_detail preserves UC-wide assignedOpenQty=8, overage=3, own remainingQty=4, and 1 warning.
+    d_seq = _payload(events_ops.get_show_and_sell(_ev_req(ev_mine, method="GET")))
+    c_seq = next(p for p in d_seq["products"] if p["productId"] == CARAMEL)
+    assert c_seq["assignedOpenQty"] == 8 and c_seq["assignmentOverageQty"] == 3 and c_seq["remainingQty"] == 4
+    assert len(d_seq["overAssignmentWarnings"]) == 1 and d_seq["overAssignmentWarnings"][0]["overage"] == 3
+
+    # Re-check exact 6 + 6 > 10 with no-op PUT and RELEASED sibling ignored.
+    _seed_stock(UC_1, BUTTER, 10)
+    ev_m = _create_event(start="2026-10-11T15:00:00Z", end="2026-10-11T17:00:00Z")["showAndSellId"]
+    ev_a = _create_event(start="2026-10-11T19:00:00Z", end="2026-10-11T21:00:00Z")["showAndSellId"]
+    ev_rel = _create_event(start="2026-10-11T22:00:00Z", end="2026-10-11T23:00:00Z")["showAndSellId"]
+    _set_alloc_raw(UC_1, BUTTER, ev_rel, 5, 0, 5, "RELEASED", start="2026-10-11T22:00:00Z", end="2026-10-11T23:00:00Z")
+    assert _set_alloc(ev_m, [{"productId": BUTTER, "remainingQty": 6}], ver=1).status_code == 200
+    r_a = _payload(_set_alloc(ev_a, [{"productId": BUTTER, "remainingQty": 6}], ver=1))
+    assert (
+        len(r_a["overAssignmentWarnings"]) == 1
+        and r_a["overAssignmentWarnings"][0]["assigned"] == 12
+        and r_a["overAssignmentWarnings"][0]["overage"] == 2
+    )
+    d_a = _payload(events_ops.get_show_and_sell(_ev_req(ev_a, method="GET")))
+    b_a = next(p for p in d_a["products"] if p["productId"] == BUTTER)
+    assert b_a["assignedOpenQty"] == 12 and b_a["assignmentOverageQty"] == 2 and b_a["remainingQty"] == 6
+    butter_warns = [w for w in d_a["overAssignmentWarnings"] if w["productId"] == BUTTER]
+    assert len(butter_warns) == 1 and butter_warns[0]["overage"] == 2
+    # No-op PUT preserves UC-wide over-assignment warning.
+    r_noop = _payload(_set_alloc(ev_a, [{"productId": BUTTER, "remainingQty": 6}], ver=2))
+    assert len(r_noop["overAssignmentWarnings"]) == 1 and r_noop["overAssignmentWarnings"][0]["overage"] == 2
 
     # Concurrent overlap exceeding sellable: third event overlapping ours with CARAMEL rem 2 -> peak 4+2=6 > sellable 5 -> 409 CONCURRENT_OVER_ASSIGNMENT.
     ev_conc = _create_event(start="2026-10-10T16:00:00Z", end="2026-10-10T17:00:00Z")["showAndSellId"]

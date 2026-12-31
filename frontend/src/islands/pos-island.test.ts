@@ -2126,6 +2126,28 @@ describe('islands/pos-island phase 9 wave 1 parity', () => {
     await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
     const zeroPayload = JSON.parse(String(fetchSpy.mock.calls[1][1]!.body));
     expect(zeroPayload.returnLines[0]).not.toHaveProperty('varianceReason');
+
+    const prefilledFin = mountFinalization(
+      finalizationConfig({
+        isReopen: true,
+        status: 'REOPENED',
+        returnProducts: [
+          {
+            productId: 'p-1',
+            productName: 'Classic Corn',
+            allocatedQty: 8,
+            soldImmediateQty: 2,
+            expectedReturnQty: 6,
+            actualReturnQty: 5,
+            varianceReason: 'Prior crushed bag',
+          },
+        ],
+      }),
+    );
+    const prefilledReason = prefilledFin.querySelector<HTMLInputElement>('input[data-variance-reason-for="p-1"]')!;
+    expect(prefilledReason.value).toBe('Prior crushed bag');
+    expect(prefilledReason.required).toBe(true);
+    prefilledFin.remove();
   });
 
   it('hides nothing when unassignedCents override is positive and validates sum <= unassignedCents on draft and finalize', async () => {

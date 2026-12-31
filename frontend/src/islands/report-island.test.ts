@@ -1328,6 +1328,22 @@ describe('report-island extended modes', () => {
     buttonByText(node, 'Print').click();
     expect(printSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalled();
+
+    // Direct /report/v/2 load forwards data-finalization-version on the first request and populates available versions.
+    requested.length = 0;
+    const pinnedNode = document.createElement('kw-report-viewer');
+    pinnedNode.setAttribute('data-mode', 'show-and-sell');
+    pinnedNode.setAttribute('data-show-and-sell-id', 'EV#1');
+    pinnedNode.setAttribute('data-finalization-version', '2');
+    document.body.appendChild(pinnedNode);
+    await vi.waitFor(() =>
+      expect(requested).toContain('/api/v1/datasets/show-and-sells/EV%231/dataset?finalizationVersion=2'),
+    );
+    await vi.waitFor(() =>
+      expect(pinnedNode.querySelector<HTMLSelectElement>('[data-snapshot-select]')!.value).toBe('2'),
+    );
+    expect(pinnedNode.querySelectorAll('[data-snapshot-select] option')).toHaveLength(3);
+    pinnedNode.remove();
   });
 
   it('show-and-sell handles missing id, HTTP failure with no partial exports, Retry, AbortError, and fallback data-event-id', async () => {

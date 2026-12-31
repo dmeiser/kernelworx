@@ -930,8 +930,43 @@ def _detail_allocs(
     ]
 
 
+def event_header_subtitle(ev: Mapping[str, Any], tz_name: str) -> str:
+    base = f"{ui_helpers.format_window_in_timezone(str(ev['startAt']), str(ev['endAt']), tz_name)} · {tz_name}"
+    raw_addr = ev.get("address")
+    addr = raw_addr.strip() if isinstance(raw_addr, str) else ""
+    return f"{base} · {addr}" if addr else base
+
+
+def enrich_event_header(ev_ctx: dict[str, Any], tz_name: str, *, status_class: str) -> dict[str, Any]:
+    eff = str(ev_ctx["status"])
+    edit_date, edit_start = ui_helpers.split_iso_to_local_date_time(str(ev_ctx["startAt"]), tz_name)
+    _, edit_end = ui_helpers.split_iso_to_local_date_time(str(ev_ctx["endAt"]), tz_name)
+    ev_ctx["effectiveStatus"] = eff
+    ev_ctx["friendlyStatus"] = ui_helpers.format_friendly_status(eff)
+    ev_ctx["statusClass"] = status_class
+    ev_ctx["windowDisplay"] = ui_helpers.format_window_in_timezone(
+        str(ev_ctx["startAt"]), str(ev_ctx["endAt"]), tz_name
+    )
+    ev_ctx["headerSubtitle"] = event_header_subtitle(ev_ctx, tz_name)
+    ev_ctx["editDate"] = edit_date
+    ev_ctx["editStartTime"] = edit_start
+    ev_ctx["editEndTime"] = edit_end
+    return ev_ctx
+
+
 def _alloc_field_int(alloc: Mapping[str, Any] | None, key: str, fallback: int) -> int:
     return ledger.as_int(alloc.get(key)) if alloc is not None else fallback
+
+
+def _uc_assigned_open_by_pid(all_alloc_rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for row in all_alloc_rows:
+        pid = row.get("productId")
+        row_eid = row.get("showAndSellId")
+        if row.get("status") == "OPEN" and pid and row_eid and row.get("sk") == f"ALLOC#{pid}#{row_eid}":
+            pid_str = str(pid)
+            totals[pid_str] = totals.get(pid_str, 0) + ledger.as_int(row.get("remainingQty"))
+    return totals
 
 
 def _detail_product_row(
@@ -939,14 +974,15 @@ def _detail_product_row(
     alloc: Mapping[str, Any] | None,
     *,
     sellable_qty: int,
+    assigned_open_qty: int,
     fallback_sold: int,
 ) -> dict[str, Any]:
     rem = _alloc_field_int(alloc, "remainingQty", 0) if alloc is not None and alloc.get("status") == "OPEN" else 0
     return {
         **dict(base),
         "sellableKernelQty": sellable_qty,
-        "assignedOpenQty": rem,
-        "assignmentOverageQty": max(0, rem - sellable_qty),
+        "assignedOpenQty": assigned_open_qty,
+        "assignmentOverageQty": max(0, assigned_open_qty - max(0, sellable_qty)),
         "allocatedQty": _alloc_field_int(alloc, "allocatedQty", 0),
         "soldQty": _alloc_field_int(alloc, "soldQty", fallback_sold),
         "remainingQty": rem,
@@ -970,6 +1006,7 @@ def _detail_products(
     alloc_rows: Sequence[Mapping[str, Any]],
     sales: Sequence[Mapping[str, Any]],
     sellable: Mapping[str, int],
+    uc_assigned_open: Mapping[str, int],
 ) -> list[dict[str, Any]]:
     alloc_by_pid = _alloc_map_by_pid(alloc_rows)
     sold_totals = sold_immediate_by_product(sales)
@@ -980,6 +1017,7 @@ def _detail_products(
             prods.get(pid, _default_prod(pid)),
             alloc_by_pid.get(pid),
             sellable_qty=sellable.get(pid, 0),
+            assigned_open_qty=uc_assigned_open.get(pid, 0),
             fallback_sold=sold_totals.get(pid, 0),
         )
         for pid in ordered
@@ -1127,7 +1165,9 @@ def load_event_detail(
     all_sales = _all_or_query_sales(sales, uc_pk, eid, want_sales)
     finals = _opt_ledger_query(uc_pk, f"FINAL#{eid}#", want_finals)
     sellable = sellable_by_product(uc_pk)
-    ev_alloc_rows = _query_prefix_for_event(uc_pk, "ALLOC#", eid)
+    all_uc_alloc_rows = ledger.query_ledger_prefix(uc_pk, "ALLOC#")
+    ev_alloc_rows = [r for r in all_uc_alloc_rows if r.get("showAndSellId") == eid]
+    uc_assigned_open = _uc_assigned_open_by_pid(all_uc_alloc_rows)
     allocs = _detail_alloc_block(
         uc_pk,
         eid,
@@ -1143,7 +1183,7 @@ def load_event_detail(
     )
     we_owe_rows = _query_prefix_for_event(uc_pk, "WE_OWE#", eid)
     ow_count, ow_cents = _detail_we_owe_stats(we_owe_rows)
-    products = _detail_products(prods, ev_alloc_rows, all_sales, sellable)
+    products = _detail_products(prods, ev_alloc_rows, all_sales, sellable, uc_assigned_open)
     tz = str(meta.get("timezone", "UTC"))
     eff = effective_status(event)
     friendly = ui_helpers.format_friendly_status(eff)

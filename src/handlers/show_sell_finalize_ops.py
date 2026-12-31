@@ -203,28 +203,8 @@ def _prepare_return_lines(
     return ss.validate_return_line_variance_reasons(candidates), deltas
 
 
-def _write_return_variance_movements(
-    uow: TransactUnitOfWork,
-    uc_pk: str,
-    eid: str,
-    return_lines: Sequence[Mapping[str, Any]],
-    req: HttpRequest,
-    now: str,
-) -> None:
-    for ln in return_lines:
-        variance = ledger.as_int(ln.get("varianceQty"))
-        if variance != 0:
-            common.put_ss_movement(
-                uow,
-                uc_pk,
-                "EVENT_RETURN_VARIANCE",
-                str(ln["productId"]),
-                variance,
-                req,
-                str(ln["varianceReason"]),
-                now,
-                event_id=eid,
-            )
+def _variance_reasons_by_pid(return_lines: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    return {str(ln["productId"]): str(ln["varianceReason"]) for ln in return_lines if ln.get("varianceReason")}
 
 
 def _prune_rounding_draft(saved: Mapping[str, Any], eligible_ids: set[str]) -> dict[str, int] | None:
@@ -603,6 +583,7 @@ def _apply_one_finalize_product(
     product_names: Mapping[str, str],
     req: HttpRequest,
     now: str,
+    variance_reason: str | None = None,
 ) -> list[dict[str, Any]]:
     bal = ledger.balance_from_item(pid, bal_item)
     balance_mutated = pd != 0 or sd != 0
@@ -612,11 +593,11 @@ def _apply_one_finalize_product(
         common.put_ss_movement(
             uow,
             uc_pk,
-            "SHOW_AND_SELL_FINALIZATION_VARIANCE",
+            "EVENT_RETURN_VARIANCE",
             pid,
             pd,
             req,
-            f"Finalization variance for {eid}",
+            variance_reason or f"Return reconciliation adjustment for {eid}",
             now,
             event_id=eid,
         )
@@ -637,6 +618,7 @@ def _apply_stock_and_reductions(
     product_names: Mapping[str, str],
     req: HttpRequest,
     now: str,
+    variance_reasons: Mapping[str, str],
 ) -> list[dict[str, Any]]:
     by_pid = {d.product_id: d for d in deltas}
     all_product_ids = sorted(set(by_pid) | set(ow_deltas) | {str(r["productId"]) for r in other_open})
@@ -658,6 +640,7 @@ def _apply_stock_and_reductions(
                 product_names,
                 req,
                 now,
+                variance_reason=variance_reasons.get(pid),
             )
         )
     return warnings
@@ -985,9 +968,9 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
         data.product_names,
         req,
         now,
+        variance_reasons=_variance_reasons_by_pid(data.return_lines),
     )
     _release_event_allocs(uow, op.uc_pk, data.ev_allocs, now)
-    _write_return_variance_movements(uow, op.uc_pk, op.event_id, data.return_lines, req, now)
     ver_num = _next_final_ver(op.uc_pk, op.event_id)
     fid = ledger.finalization_sk(op.event_id, ver_num)
     prev_id = str(data.prior["finalizationId"]) if data.prior is not None else None

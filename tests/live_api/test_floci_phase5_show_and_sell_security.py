@@ -3044,7 +3044,70 @@ def test_phase9_later_event_auto_reduce_and_variance_reasons(ctx: ShowAndSellLiv
 
     movs = _query_all(ledger, KeyConditionExpression=Key("pk").eq(uc_id) & Key("sk").begins_with("MOV#"))
     variance_movs = [m for m in movs if m.get("movementType") == "EVENT_RETURN_VARIANCE"]
-    assert variance_movs and variance_movs[0]["reason"] == "Crushed cartons", variance_movs
+    assert len(variance_movs) == 1 and variance_movs[0]["reason"] == "Crushed cartons", variance_movs
+    assert not [m for m in movs if m.get("movementType") == "SHOW_AND_SELL_FINALIZATION_VARIANCE"], movs
+    bal_v1 = ledger.get_item(Key={"pk": uc_id, "sk": f"BAL#{pid}"}, ConsistentRead=True)["Item"]
+    assert sum(int(m.get("physicalDelta", 0)) for m in movs if m.get("productId") == pid) == int(
+        bal_v1["kernelPhysicalQty"]
+    )
+
+    # Reopen + v2 unchanged actualReturnQty (pd == 0): 0 new variance MOV# rows.
+    reopen_v2 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/reopen",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, fin_eid), "reason": "Verify unchanged return"},
+    )
+    assert reopen_v2.status == 200, reopen_v2.raw
+    fin_v2 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/finalize",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, fin_eid),
+            "returnLines": [{"productId": pid, "actualReturnQty": 0, "varianceReason": "Crushed cartons"}],
+            "actualCashCents": 4000,
+        },
+    )
+    assert fin_v2.status == 200, fin_v2.raw
+    movs_v2 = _query_all(ledger, KeyConditionExpression=Key("pk").eq(uc_id) & Key("sk").begins_with("MOV#"))
+    assert len([m for m in movs_v2 if m.get("movementType") == "EVENT_RETURN_VARIANCE"]) == 1, movs_v2
+    assert not [m for m in movs_v2 if m.get("movementType") == "SHOW_AND_SELL_FINALIZATION_VARIANCE"], movs_v2
+    bal_v2 = ledger.get_item(Key={"pk": uc_id, "sk": f"BAL#{pid}"}, ConsistentRead=True)["Item"]
+    assert sum(int(m.get("physicalDelta", 0)) for m in movs_v2 if m.get("productId") == pid) == int(
+        bal_v2["kernelPhysicalQty"]
+    )
+
+    # Reopen + v3 restoring expectedReturnQty (pd == +1): 1 new EVENT_RETURN_VARIANCE +1 matching balance.
+    reopen_v3 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/reopen",
+        token=owner_token,
+        body={"expectedVersion": ctx._event_version(uc_id, fin_eid), "reason": "Recovered carton"},
+    )
+    assert reopen_v3.status == 200, reopen_v3.raw
+    fin_v3 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{f_seg}/finalize",
+        token=owner_token,
+        body={
+            "expectedVersion": ctx._event_version(uc_id, fin_eid),
+            "returnLines": [{"productId": pid, "actualReturnQty": 1}],
+            "actualCashCents": 4000,
+        },
+    )
+    assert fin_v3.status == 200, fin_v3.raw
+    movs_v3 = _query_all(ledger, KeyConditionExpression=Key("pk").eq(uc_id) & Key("sk").begins_with("MOV#"))
+    v3_vars = sorted(
+        (m for m in movs_v3 if m.get("movementType") == "EVENT_RETURN_VARIANCE"),
+        key=lambda m: int(m.get("physicalDelta", 0)),
+    )
+    assert [int(m["physicalDelta"]) for m in v3_vars] == [-1, 1], v3_vars
+    assert not [m for m in movs_v3 if m.get("movementType") == "SHOW_AND_SELL_FINALIZATION_VARIANCE"], movs_v3
+    bal_v3 = ledger.get_item(Key={"pk": uc_id, "sk": f"BAL#{pid}"}, ConsistentRead=True)["Item"]
+    assert sum(int(m.get("physicalDelta", 0)) for m in movs_v3 if m.get("productId") == pid) == int(
+        bal_v3["kernelPhysicalQty"]
+    )
 
     # Only later-starting events auto-reduce: ev_next reduces to sellable 1 (4 - 2 sold - 1 variance loss).
     next_alloc = ledger.get_item(
