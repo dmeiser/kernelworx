@@ -7281,7 +7281,7 @@ dialog.kw-dialog.kw-dialog--wide {
 .kw-report-empty-note {
   margin: 0;
   padding: 4px 0 8px;
-  color: #595959;
+  color: #444444;
   background-color: #ffffff;
   font-size: 0.9375rem;
   line-height: 1.5;
@@ -7493,4 +7493,28 @@ dialog.kw-dialog.kw-dialog--wide {
   .kw-hub-switch-label {
     width: 100%;
   }
+}
+
+/* Phase 10: WCAG 2.1 AAA (>= 7:1) contrast on Reports & Show & Sells hubs */
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-tab,
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-body2,
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-page-header__subtitle {
+  color: #444444;
+}
+
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-tab:hover,
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-tab--active,
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-tab[aria-selected='true'] {
+  color: #00447c;
+}
+
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-tab--active::after,
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-tab[aria-selected='true']::after {
+  background: #00447c;
+}
+
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-btn--outlined,
+:is(#kw-campaign-reports-hub, #kw-show-sells-hub, #kw-hub-event-detail) .kw-btn--outlined:hover {
+  color: #00447c;
+  border-color: #00447c;
 }

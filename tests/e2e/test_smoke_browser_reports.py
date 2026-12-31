@@ -353,8 +353,8 @@ def _assert_csv_matches_prefix(
     assert csv_rows[0] == expected_headers, f"{label} CSV headers mismatch: {csv_rows[0]} != {expected_headers}"
     assert len(csv_rows) == len(screen_rows), f"{label} CSV row count mismatch: {len(csv_rows)} != {len(screen_rows)}"
     sanitized = _export_expected_rows(screen_rows)
-    for idx, (csv_row, screen_row) in enumerate(zip(csv_rows, sanitized)):
-        assert csv_row[: len(expected_headers)] == screen_row[: len(expected_headers)], (
+    for idx, (csv_row, screen_row) in enumerate(zip(csv_rows[1:], sanitized[1:]), start=1):
+        assert csv_row[: len(screen_row)] == screen_row, (
             f"{label} CSV row {idx} prefix mismatch:\nCSV={csv_row}\nSCREEN={screen_row}"
         )
 
@@ -1275,7 +1275,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         empty_xlsx_info.value.save_as(empty_xlsx_path)
         empty_sheets = _read_xlsx_workbook(empty_xlsx_path)
         assert [name for name, _ in empty_sheets] == ["Scout Credits", "Return Lines", "Active Sales"]
-        assert all(len(rows) == 1 for _, rows in empty_sheets), empty_sheets
+        assert all(len(rows) == 2 and rows[1][0] == "Total" for _, rows in empty_sheets), empty_sheets
         _assert_no_xlsx_formulas(empty_xlsx_path)
 
         guards.assert_strict_csp_and_clean()

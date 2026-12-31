@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Locator, Page, expect
 
 from tests.e2e.floci_helpers import (
@@ -128,6 +129,18 @@ def _join_profile_on_page(page: Page, tracker: CleanupTracker, join_code: str, n
     pid = tracker.track_profile(str(prof["profileId"]), owner_id)
     joined = _post_ok(page, "/api/v1/units/join", {"joinCode": join_code, "profileId": pid}, expected=(200, 201))
     return pid, str(joined["campaignId"])
+
+
+def _dismiss_toasts(page: Page) -> None:
+    close_buttons = page.locator("#kw-toast-region .kw-toast button[data-toast-close]")
+    for _ in range(10):
+        if close_buttons.count() == 0:
+            break
+        try:
+            close_buttons.first.click(timeout=1_000)
+        except PlaywrightError:
+            continue
+    expect(page.locator("#kw-toast-region .kw-toast")).to_have_count(0, timeout=10_000)
 
 
 def _assert_dialog_fully_closed(page: Page, dialog: Locator) -> None:
@@ -364,6 +377,7 @@ def test_ui_geometry_show_sell_event_shell_dialogs_and_finalization(
             openers[tab]()
             if tab == "report":
                 expect(tab_controls[tab]).to_be_visible(timeout=20_000)
+            _dismiss_toasts(page)
             assert_page_geometry_clean(
                 page,
                 f"SS {tab} tab {vp_label}",

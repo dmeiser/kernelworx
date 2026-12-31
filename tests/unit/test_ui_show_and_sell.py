@@ -1,4 +1,4 @@
-# cspell:ignore doseq reswap retarget testid tojson
+# cspell:ignore doseq noslots olist orow reop reswap retarget testid tids tojson uiss
 from __future__ import annotations
 
 import json

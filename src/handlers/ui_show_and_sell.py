@@ -1,4 +1,4 @@
-# cspell:ignore reswap retarget
+# cspell:ignore pids reswap retarget
 from __future__ import annotations
 
 import json

@@ -539,12 +539,18 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
         )
         assert charlie_status == 201, charlie_body
 
-        # All 3 future slots now full: hub card shows Full availability and 2-shift / 1-shift Scout chips.
+        # All 3 future slots now full: Avery's hub card shows Full and 2-shift chip;
+        # Charlie belongs to owner_page (blake_ss), so verify Charlie's 1-shift chip there.
         avery_ss.goto_hub()
         expect(avery_ss.hub_event_availability(future_id)).to_have_text("Full", timeout=10_000)
         expect(avery_ss.hub_event_card(future_id)).to_contain_text(f"{avery_name} · 2 shifts", timeout=10_000)
-        expect(avery_ss.hub_event_card(future_id)).to_contain_text(f"{charlie_name} · 1 shift", timeout=10_000)
+        expect(avery_ss.hub_event_card(future_id)).not_to_contain_text(charlie_name)
         assert_clean_url(smoke_page, "SS-SM-06 /show-sells card")
+
+        blake_ss.goto_hub()
+        expect(blake_ss.hub_event_availability(future_id)).to_have_text("Full", timeout=10_000)
+        expect(blake_ss.hub_event_card(future_id)).to_contain_text(f"{charlie_name} · 1 shift", timeout=10_000)
+        assert_clean_url(owner_page, "SS-SM-06 /show-sells owner card")
 
         # Unjoined Emery and non-member Riley denied.
         emery_status, _ = browser_api_fetch(
@@ -2400,6 +2406,8 @@ def test_phase10_multi_kid_parent_hub_signups_switches_and_clean_urls(
             owner_page, "GET", f"/api/ui/show-and-sells/hub/{seg(f'EVENT#{uuid.uuid4()}')}"
         )
         assert real_404_status == missing_404_status == 404
-        assert "Show & Sell Not Found" in str(real_404_body) and "Show & Sell Not Found" in str(missing_404_body)
+        assert "Show &amp; Sell Not Found" in str(real_404_body) and "Show &amp; Sell Not Found" in str(
+            missing_404_body
+        )
     finally:
         tracker.teardown()

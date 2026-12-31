@@ -1,4 +1,4 @@
-# cspell:ignore manualadjustment movs weowe
+# cspell:ignore cust manualadjustment movs weowe
 from __future__ import annotations
 
 import base64
