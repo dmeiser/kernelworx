@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 
 import boto3
 import pytest
@@ -87,14 +88,23 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_DENVER = ZoneInfo("America/Denver")
+
+
 def _future_window(hours: int = 24, duration: int = 4) -> tuple[str, str]:
-    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=hours)
-    return _iso(base), _iso(base + timedelta(hours=duration))
+    days_ahead = max(1, hours // 24)
+    rem = hours % 24
+    start_hour = 9 + (4 if rem >= 4 else rem)
+    target = (datetime.now(_DENVER) + timedelta(days=days_ahead)).date()
+    start_local = datetime(target.year, target.month, target.day, start_hour, 0, tzinfo=_DENVER)
+    return _iso(start_local), _iso(start_local + timedelta(hours=duration))
 
 
 def _past_window(hours_ago: int = 6, duration: int = 4) -> tuple[str, str]:
-    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours_ago)
-    return _iso(base), _iso(base + timedelta(hours=duration))
+    days_ago = max(1, (hours_ago + 23) // 24)
+    target = (datetime.now(_DENVER) - timedelta(days=days_ago)).date()
+    start_local = datetime(target.year, target.month, target.day, 9, 0, tzinfo=_DENVER)
+    return _iso(start_local), _iso(start_local + timedelta(hours=duration))
 
 
 def _api(

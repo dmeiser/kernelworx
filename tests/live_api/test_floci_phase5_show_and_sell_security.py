@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from boto3.dynamodb.conditions import Key
@@ -2821,14 +2822,17 @@ def test_phase9_zero_slot_slots_bulk_reschedule_and_work(ctx: ShowAndSellLiveCon
     owner_token = sc.inv.owner.id_token
     uc_id = sc.inv.uc_id
 
-    # Single-day create with 0 slots and 0 initial products (minute-aligned like UI create).
-    base_future = datetime.now(UTC).replace(second=0, microsecond=0)
+    # Single-day create with 0 slots and 0 initial products (Denver daytime window avoids midnight wrap).
+    denver = ZoneInfo("America/Denver")
+    tomorrow = (datetime.now(denver) + timedelta(days=1)).date()
+    ev0_start = datetime(tomorrow.year, tomorrow.month, tomorrow.day, 9, 0, tzinfo=denver).astimezone(UTC)
+    ev0_end = datetime(tomorrow.year, tomorrow.month, tomorrow.day, 13, 0, tzinfo=denver).astimezone(UTC)
     ev0 = ctx.create_event(
         sc.inv.owner,
         uc_id,
         location_name="Phase 9 Zero Slot",
-        start_at=(base_future + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        end_at=(base_future + timedelta(hours=28)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        start_at=ev0_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        end_at=ev0_end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         product_ids=[],
         slots=[],
     )
