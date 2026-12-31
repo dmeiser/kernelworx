@@ -17,11 +17,18 @@
  * text entry. While the URLs are resolving, "Print Sheet" stays disabled;
  * the stamp on the sheet is the generation timestamp formatted in the
  * unit's timezone (PRINT-03), and "Print Sheet" calls `window.print()`.
+ *
+ * The action row also offers "Download Booth PDF", which builds the Landscape
+ * (11" x 8.5") booth workbook through `downloadBoothSheetPdf` - the sales
+ * ledger with payment checkboxes, the inventory tally sheet, and the payment
+ * QR sign(s) - reusing the same resolved QR data URLs. A generation failure
+ * surfaces as a dismissible error alert rather than crashing the dialog.
  */
 
 import React, { useEffect, useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import {
+  Alert,
   Button,
   Dialog,
   DialogActions,
@@ -39,8 +46,11 @@ import {
   Tabs,
   Typography,
 } from '@mui/material';
+import { PictureAsPdf } from '@mui/icons-material';
 
 import { UNIT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../../lib/unitGraphql';
+import { downloadBoothSheetPdf } from '../../lib/boothSheetPdf';
+import type { BoothSheetPdfInput } from '../../lib/boothSheetPdf';
 import { resolvePaymentQrDataUrls, formatPrintTimestamp } from '../../lib/printSheets';
 import type { PaymentQrMethod } from '../../lib/printSheets';
 import { formatCents } from '../../lib/money';
@@ -116,6 +126,24 @@ const activePaymentMethods = (methods: PaymentMethodRow[]): PaymentMethodRow[] =
 /** The sales that count toward the event's totals: the non-VOIDED ones. */
 const countableSales = (sales: SaleRow[]): SaleRow[] =>
   sales.filter((sale) => sale.status === 'ACTIVE');
+
+/** Assemble the Landscape Booth PDF input from the event dataset and resolved QR data URLs. */
+const buildBoothPdfInput = (
+  dataset: DatasetRow,
+  qrDataUrls: Record<string, string>,
+): BoothSheetPdfInput => ({
+  unitDisplayName: dataset.unitDisplayName,
+  campaignName: dataset.campaignName,
+  locationName: dataset.event.locationName,
+  address: dataset.event.address,
+  startAt: dataset.event.startAt,
+  endAt: dataset.event.endAt,
+  unitTimezone: dataset.unitTimezone,
+  weOweEnabled: dataset.event.weOweEnabled,
+  catalogProducts: dataset.catalogProducts,
+  paymentMethods: dataset.unitPaymentMethods,
+  qrDataUrls,
+});
 
 interface SaleSheetRowProps {
   sale: SaleRow;
@@ -230,6 +258,46 @@ const PaymentHelpPanel: React.FC<PaymentHelpPanelProps> = ({ methods, qrDataUrls
   </Stack>
 );
 
+interface SheetActionsProps {
+  onClose: () => void;
+  onPrint: () => void;
+  onDownloadPdf: () => void;
+  qrLoading: boolean;
+  pdfLoading: boolean;
+}
+
+/**
+ * The dialog's action row: Close, Print Sheet, and the Landscape Booth PDF
+ * download. Both sheet actions stay disabled while the QR data URLs are still
+ * resolving or a PDF build is in flight; the download button doubles as the
+ * in-flight indicator ("Preparing PDF...").
+ */
+const SheetActions: React.FC<SheetActionsProps> = ({
+  onClose,
+  onPrint,
+  onDownloadPdf,
+  qrLoading,
+  pdfLoading,
+}) => {
+  const busy = qrLoading || pdfLoading;
+  return (
+    <DialogActions className="no-print">
+      <Button onClick={onClose}>Close</Button>
+      <Button onClick={onPrint} variant="outlined" disabled={busy}>
+        Print Sheet
+      </Button>
+      <Button
+        onClick={onDownloadPdf}
+        variant="contained"
+        startIcon={<PictureAsPdf />}
+        disabled={busy}
+      >
+        {pdfLoading ? 'Preparing PDF...' : 'Download Booth PDF'}
+      </Button>
+    </DialogActions>
+  );
+};
+
 export interface PrintableSheetsDialogProps {
   open: boolean;
   onClose: () => void;
@@ -242,9 +310,14 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
   const [tab, setTab] = useState<SheetTab>('sales');
   const [qrDataUrls, setQrDataUrls] = useState<Record<string, string>>({});
   const [qrLoading, setQrLoading] = useState(false);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   useEffect(() => {
     setQrDataUrls({});
+    // A (re)open starts from a clean slate: a stale PDF failure from the last
+    // visit must not greet the user on the next one.
+    setPdfError(null);
     if (!open) {
       setQrLoading(false);
       return;
@@ -285,12 +358,34 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
     window.print();
   };
 
+  const handleDownloadPdf = (): void => {
+    setPdfError(null);
+    setPdfLoading(true);
+    void downloadBoothSheetPdf(buildBoothPdfInput(dataset, qrDataUrls))
+      .catch((err: unknown) => setPdfError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setPdfLoading(false));
+  };
+
   return (
     <>
       {open && <GlobalStyles styles={PRINT_STYLES} />}
       <Dialog open={open} onClose={onClose} fullWidth>
         <DialogTitle className="no-print">Printable Sheets</DialogTitle>
         <DialogContent>
+          {pdfError !== null && (
+            <Alert
+              severity="error"
+              className="no-print"
+              onClose={() => setPdfError(null)}
+              data-testid="booth-pdf-error"
+            >
+              {pdfError}
+            </Alert>
+          )}
+          <Typography className="no-print" variant="caption" color="text.secondary">
+            Need paper sheets for the booth? Download the Landscape Booth PDF (sales ledger with
+            payment checkboxes, inventory tally sheet, and payment QR sign).
+          </Typography>
           <Stack className="printable-sheet-root" spacing={2} sx={{ pt: 1 }}>
             <Typography variant="caption" color="text.secondary">
               {`Generated ${formatPrintTimestamp(new Date().toISOString(), dataset.unitTimezone)}`}
@@ -306,12 +401,13 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
             )}
           </Stack>
         </DialogContent>
-        <DialogActions className="no-print">
-          <Button onClick={onClose}>Close</Button>
-          <Button onClick={handlePrint} variant="contained" disabled={qrLoading}>
-            Print Sheet
-          </Button>
-        </DialogActions>
+        <SheetActions
+          onClose={onClose}
+          onPrint={handlePrint}
+          onDownloadPdf={handleDownloadPdf}
+          qrLoading={qrLoading}
+          pdfLoading={pdfLoading}
+        />
       </Dialog>
     </>
   );

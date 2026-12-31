@@ -1,6 +1,6 @@
 """Unit payment-method Lambda handlers (Show & Sell slice 2).
 
-The unit-operations Lambda routes the five payment-method fields here; every
+The unit-operations Lambda routes the six payment-method fields here; every
 write rides a transactional unit-of-work with an idempotency marker, and every
 S3 key stays inside the ``payment-qr-codes/units/`` prefix the role grants.
 """
@@ -32,10 +32,11 @@ try:  # pragma: no cover
         version_condition,
     )
     from utils.appsync_types import require_str
+    from utils.auth import require_profile_access
     from utils.boto import get_s3_client
     from utils.dynamodb import get_required_env, tables
     from utils.errors import AppError, ErrorCode
-    from utils.ids import ensure_account_id
+    from utils.ids import ensure_account_id, ensure_campaign_id
     from utils.logging import get_logger
     from utils.unit_auth import require_unit_admin
 except ModuleNotFoundError:  # pragma: no cover
@@ -58,10 +59,11 @@ except ModuleNotFoundError:  # pragma: no cover
         version_condition,
     )
     from ..utils.appsync_types import require_str
+    from ..utils.auth import require_profile_access
     from ..utils.boto import get_s3_client
     from ..utils.dynamodb import get_required_env, tables
     from ..utils.errors import AppError, ErrorCode
-    from ..utils.ids import ensure_account_id
+    from ..utils.ids import ensure_account_id, ensure_campaign_id
     from ..utils.logging import get_logger
     from ..utils.unit_auth import require_unit_admin
 
@@ -71,6 +73,10 @@ logger = get_logger(__name__)
 _QR_URL_TTL_SECONDS = 3600
 _MISSING_OBJECT_CODES = frozenset({"404", "NoSuchKey", "403", "AccessDenied"})
 _CONTENT_TYPE_BY_EXT = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+# The join-guard and unit-metadata key spellings (unit_campaign_ops owns the
+# canonical constants but imports this module, so they cannot be shared).
+_JOIN_GUARD_PREFIX, _GUARD_SK = "CAMPAIGN_JOIN#", "GUARD"
+_UNIT_PK_PREFIX, _METADATA_SK = "UNIT#", "METADATA"
 
 
 def _db_caller(caller_id: str) -> str:
@@ -240,7 +246,7 @@ def _commit_methods_update(
     unit = TransactUnitOfWork()
     unit.update(
         tables.units.table_name,
-        {"pk": f"UNIT#{unit_id}", "sk": "METADATA"},
+        {"pk": f"{_UNIT_PK_PREFIX}{unit_id}", "sk": _METADATA_SK},
         "SET paymentMethods = :methods, updatedAt = :updatedAt, #v = #v + :one",
         condition=condition,
         expr_names=names,
@@ -389,10 +395,77 @@ def unit_payment_method_qr_download_url(arguments: Dict[str, Any], caller_id: st
     return None
 
 
+def _seller_campaign_row(db_campaign_id: str) -> Dict[str, Any]:
+    """The seller campaign row behind one campaign id; missing is NOT_FOUND."""
+    response = tables.campaigns.query(
+        IndexName="campaignId-index",
+        KeyConditionExpression="campaignId = :cid",
+        ExpressionAttributeValues={":cid": db_campaign_id},
+        Limit=1,
+    )
+    items: List[Dict[str, Any]] = response.get("Items", [])
+    if not items:
+        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
+    return items[0]
+
+
+def _joined_unit_id(db_campaign_id: str) -> str:
+    """The unit id the seller campaign is actively joined to; unjoined is NOT_FOUND.
+
+    The join guard's ``activeUnitCampaignId`` carries the ``UC#<unitId>#<uuid>``
+    spelling this Lambda's own join path writes; the three-part shape check
+    mirrors ``unit_campaign_ops._split_unit_campaign_id``, which cannot be
+    imported here because that module imports this one.
+    """
+    key = {"pk": f"{_JOIN_GUARD_PREFIX}{db_campaign_id}", "sk": _GUARD_SK}
+    guard: Optional[Dict[str, Any]] = tables.units.get_item(Key=key, ConsistentRead=True).get("Item")
+    uc_id = str((guard or {}).get("activeUnitCampaignId", ""))
+    if not uc_id:
+        raise AppError(ErrorCode.NOT_FOUND, "Campaign is not joined to a unit campaign")
+    parts = uc_id.split("#")
+    if len(parts) != 3 or parts[0] != "UC":
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid unit campaign id")
+    return parts[1]
+
+
+def _unit_metadata_strongly(unit_id: str) -> Dict[str, Any]:
+    """The hosting unit's METADATA row; missing is NOT_FOUND."""
+    key = {"pk": f"{_UNIT_PK_PREFIX}{unit_id}", "sk": _METADATA_SK}
+    metadata: Optional[Dict[str, Any]] = tables.units.get_item(Key=key, ConsistentRead=True).get("Item")
+    if metadata is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Unit not found")
+    return metadata
+
+
+def participant_payment_method_qr_download_url(arguments: Dict[str, Any], caller_id: str) -> Optional[str]:
+    """A pre-signed GET URL for one ACTIVE method's QR, scoped to a joined scout.
+
+    The caller proves READ access to the seller campaign's profile -- the same
+    boundary ``scoutCampaignOpportunities`` enforces -- and the campaign must
+    be actively joined to the unit. Only a custom, ACTIVE method with a valid
+    attachment key yields a URL; an inactive/archived method, a missing QR, or
+    a foreign-section key answer None, never a URL.
+    """
+    db_campaign_id = ensure_campaign_id(_clean_text(arguments, "campaignId"))
+    assert db_campaign_id is not None  # pragma: no cover
+    method_id = _clean_text(arguments, "paymentMethodId")
+    campaign_row = _seller_campaign_row(db_campaign_id)
+    require_profile_access(caller_id, str(campaign_row.get("profileId", "")), "READ")
+    unit_id = _joined_unit_id(db_campaign_id)
+    method = _require_custom_method(_unit_metadata_strongly(unit_id), method_id)
+    if not method.get("isActive", False):
+        return None
+    qr_key = method.get("qrCodeS3Key")
+    if qr_key and is_valid_unit_qr_attachment_key(str(qr_key), unit_id, method_id):
+        return _presigned_get_url(str(qr_key))
+    return None
+
+
 PAYMENT_FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "upsertUnitPaymentMethod": upsert_unit_payment_method,
     "requestUnitPaymentMethodQrUpload": request_unit_payment_method_qr_upload,
     "confirmUnitPaymentMethodQrUpload": confirm_unit_payment_method_qr_upload,
     "deleteUnitPaymentMethodQrCode": delete_unit_payment_method_qr_code,
     "unitPaymentMethodQrDownloadUrl": unit_payment_method_qr_download_url,
+    "participantPaymentMethodQrDownloadUrl": participant_payment_method_qr_download_url,
 }

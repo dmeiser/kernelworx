@@ -53,7 +53,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 39 root Query fields with no @aws_api_key directive.
+# The 40 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -83,6 +83,7 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "myUnits",
         "unit",
         "unitPaymentMethodQrDownloadUrl",
+        "participantPaymentMethodQrDownloadUrl",
         "unitCampaignJoinInfo",
         # Inventory & fulfillment (rebuild slice 3).
         "unitCampaignInventory",
@@ -460,6 +461,7 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "revokeUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
     "redeemUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
     "unitPaymentMethodQrDownloadUrl": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "participantPaymentMethodQrDownloadUrl": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
     "upsertUnitPaymentMethod": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
     "requestUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
     "confirmUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),

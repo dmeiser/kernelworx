@@ -10,8 +10,11 @@ Walkthrough coverage (docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md):
 * SS-SM-06 — an event carries variable slot windows with capacities; the
   unit admin signs a roster scout up, the scout's opportunities page shows
   the signup and exports an .ics calendar file whose DTSTART/DTEND carry the
-  unit's timezone wall clock, a second signup fills the slot (``Full`` chip),
-  and cancelling it releases the seat.
+  unit's timezone wall clock (and whose URL + DESCRIPTION carry the
+  booth-sheet deep link), a second signup fills the slot (``Full`` chip),
+  cancelling it releases the seat, the detail view's *Download Booth PDF*
+  action exports a real PDF, and the deep link lands on the booth-sheet
+  route's highlighted landscape-PDF card.
 * SS-SM-11 — an unlocked event reschedules: the edit dialog's prefilled
   Date/Start/End inputs move the window (+1 day, same wall-clock window, so
   the signed-up slot shifts onto the new date preserving its wall clock),
@@ -914,6 +917,14 @@ def test_slots_capacity_and_signup_ics(
     (``0 / 1`` + the *Sign Up* button returns), returns to the hub, and the
     *Include past Show & Sells* toggle refetches the list without losing the
     scheduled event.
+
+    The calendar export now carries the booth-sheet deep link (the unfolded
+    URL property and the DESCRIPTION's Booth Sales Sheet (PDF) reference both
+    name /show-sells/<event_id>/booth-sheet), the detail view's *Download
+    Booth PDF* action yields a real PDF, and the deep link itself lands on
+    the booth-sheet route's highlighted *Booth Sales Sheet (Landscape PDF)*
+    card with its own enabled *Download Booth PDF* action (the page's one-shot
+    auto-download rides along).
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
@@ -995,6 +1006,23 @@ def test_slots_capacity_and_signup_ics(
     assert f"Unit: {unit_display_name}" in description
     assert f"\\nCampaign: {unit_campaign_name}" in description
     assert "Slot:" not in description
+    # The calendar carries the booth-sheet deep link: the unfolded URL
+    # property and the DESCRIPTION's Booth Sales Sheet (PDF) reference both
+    # point at /show-sells/<event_id>/booth-sheet.
+    booth_path = f"/show-sells/{event_id}/booth-sheet"
+    url_lines = [line for line in lines if line.startswith("URL:")]
+    assert any(booth_path in line for line in url_lines), (
+        f"The .ics must carry the booth-sheet URL {booth_path!r}; URL lines: {url_lines!r}"
+    )
+    assert "Booth Sales Sheet (PDF):" in description, (
+        f"The .ics DESCRIPTION must reference the booth sheet PDF: {description!r}"
+    )
+
+    # The detail view's Download Booth PDF action exports a real PDF file.
+    pdf_name, pdf_bytes = ss.download_booth_pdf_from_opportunity()
+    assert pdf_name.endswith(".pdf"), f"Booth PDF filename must end in .pdf, got {pdf_name!r}"
+    assert pdf_bytes.startswith(b"%PDF-"), "Booth PDF must start with the %PDF- magic bytes"
+    assert len(pdf_bytes) > 500, f"Booth PDF looks truncated ({len(pdf_bytes)} bytes)"
 
     # The scout fills the afternoon slot (capacity 1) from the detail view: the
     # card reads 1 / 1 and carries the Full chip; cancelling it releases the
@@ -1014,6 +1042,17 @@ def test_slots_capacity_and_signup_ics(
     expect(ss.opportunity_card(location_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
     ss.toggle_include_past()
     expect(ss.opportunity_card(location_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+
+    # The calendar-invite deep link lands on the booth-sheet route: the
+    # highlighted landscape-PDF card and its Download Booth PDF action
+    # render enabled (the page's one-shot auto-download rides along —
+    # Playwright accepts it without blocking the navigation).
+    ss.goto_booth_sheet(event_id)
+    banner = ss.page.get_by_test_id(ShowAndSellPage._BOOTH_SHEET_BANNER_ID)
+    expect(banner).to_contain_text(ShowAndSellPage._BOOTH_SHEET_HEADING, timeout=_SETTLE_TIMEOUT_MS)
+    booth_pdf_button = banner.get_by_role("button", name=ShowAndSellPage._DOWNLOAD_BOOTH_PDF_BTN, exact=True)
+    expect(booth_pdf_button).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+    expect(booth_pdf_button).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
 
 
 # ---------------------------------------------------------------------------

@@ -14,8 +14,9 @@ SS-SM-08, SS-SM-09 pinned by the live sales suite):
 * SS-SM-07 — Other-payment sales (a deferred payment and a split
   cash+Venmo payment) with a We Owe obligation that reserves kernel stock,
   fulfills from both sources, and closes; the Printable Sheets dialog
-  (Sales Sheet totals plus the Payment Help Sheet's data-URL QR image); and
-  the cash reconciliation's manual adjustment and discrepancy pair.
+  (Sales Sheet totals plus the Payment Help Sheet's data-URL QR image, and
+  the Download Booth PDF export beside Print Sheet); and the cash
+  reconciliation's manual adjustment and discrepancy pair.
 * SS-SM-08 — the whole-event pool rides a custom payment method's sale
   ($100 over three scouts -> 3333/3333/3333 with one unassigned cent that
   blocks finalization until the rounding draft assigns it), and the sale's
@@ -1123,7 +1124,9 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     Sheets dialog shows the Sales Sheet (per-sale buyer/payment/total rows,
     Quinn's owed share folded into the printed quantity, ``Total: $120.00``)
     and the Payment Help Sheet, whose built-in methods render as blank
-    text-only rows while Venmo's QR embeds as a ``data:image`` URL.  One
+    text-only rows while Venmo's QR embeds as a ``data:image`` URL; its
+    *Download Booth PDF* action (beside *Print Sheet*) exports the landscape
+    booth PDF as a real file.  One
     Chocolate is reserved against Quinn's obligation, the finalization
     reconciles the drawer with a +$10 adjustment (reason) and a $34 count
     (-$1 discrepancy, explained), and the $120 whole-event pool splits
@@ -1253,6 +1256,12 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     for name in ("Cash", "Check", "Other", "Venmo"):
         assert name in help_text, f"Payment Help Sheet must list {name}: {help_text!r}"
     assert sales.payment_help_qr_src("Venmo").startswith("data:image"), "Venmo's QR must embed as a data-URL image"
+    # The dialog's Download Booth PDF action (beside Print Sheet) exports
+    # the landscape booth PDF once the QR images have resolved.
+    pdf_name, pdf_bytes = sales.download_booth_pdf_from_dialog(sheets)
+    assert pdf_name.endswith(".pdf"), f"Booth PDF filename must end in .pdf, got {pdf_name!r}"
+    assert pdf_bytes.startswith(b"%PDF-"), "Booth PDF must start with the %PDF- magic bytes"
+    assert len(pdf_bytes) > 500, f"Booth PDF looks truncated ({len(pdf_bytes)} bytes)"
     sales.close_printable_sheets()
 
     # The We Owe ledger: Quinn's owed share opened one obligation carrying

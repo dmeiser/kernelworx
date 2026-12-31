@@ -1,4 +1,4 @@
-"""Unit-operations Lambda router: dispatch the 18 unit fields, enforce the caller, and project stored rows."""
+"""Unit-operations Lambda router: dispatch the 19 unit fields, enforce the caller, and project stored rows."""
 
 import time
 import uuid
@@ -368,7 +368,13 @@ _FIELD_HANDLERS.update(payment.PAYMENT_FIELD_HANDLERS | campaign.CAMPAIGN_FIELD_
 def _resolve_arguments(field: str, event: Dict[str, Any]) -> Dict[str, Any]:
     """The mutation's unwrapped ``input``, or the query's direct top-level args."""
     raw: Dict[str, Any] = event.get("arguments") or {}
-    if field in ("myUnits", "unit", "unitPaymentMethodQrDownloadUrl", "unitCampaignJoinInfo"):
+    if field in (
+        "myUnits",
+        "unit",
+        "unitPaymentMethodQrDownloadUrl",
+        "participantPaymentMethodQrDownloadUrl",
+        "unitCampaignJoinInfo",
+    ):
         return raw
     if not isinstance(wrapped := raw.get("input"), dict):
         raise AppError(ErrorCode.INVALID_INPUT, "Missing input")

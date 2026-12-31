@@ -419,6 +419,9 @@ function AuthedRoutes() {
                 >
                   <Route path="/show-sells" element={null} />
                   <Route path="/show-sells/:showAndSellId" element={null} />
+                  {/* The calendar-invite deep link: the same page, zero query
+                      strings, mounting the booth-sheet banner view. */}
+                  <Route path="/show-sells/:showAndSellId/booth-sheet" element={null} />
                 </Route>
 
                 {/* Join: the join code is a clean path segment (/join/:code);

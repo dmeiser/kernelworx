@@ -161,6 +161,13 @@ export const UNIT_PAYMENT_METHOD_QR_DOWNLOAD_URL = gql`
   }
 `;
 
+/** Pre-signed GET URL for an active unit payment method QR, scoped to a joined scout campaign. */
+export const PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL = gql`
+  query ParticipantPaymentMethodQrDownloadUrl($campaignId: ID!, $paymentMethodId: ID!) {
+    participantPaymentMethodQrDownloadUrl(campaignId: $campaignId, paymentMethodId: $paymentMethodId)
+  }
+`;
+
 /** The join page's data for a unit campaign, resolved from its join code. */
 export const UNIT_CAMPAIGN_JOIN_INFO = gql`
   query UnitCampaignJoinInfo($joinCode: String!) {

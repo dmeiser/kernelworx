@@ -9,7 +9,9 @@
  * while the pre-signed URLs resolve, enabled once they settle or when no method
  * carries a QR code), the per-method degradation paths (a failing URL lookup
  * and a missing download URL both fall back to a text entry), the browser print
- * trigger, the Close button, and the closed dialog rendering nothing.
+ * trigger, the Landscape Booth PDF download (the disabled-while-resolving gate,
+ * the exact input assembled from the dataset, and the dismissible error alert on
+ * failure), the Close button, and the closed dialog rendering nothing.
  */
 
 // The inactive payment-method fixture's id token (pm-oldpay) is not a dictionary word.
@@ -23,6 +25,16 @@ import type { MockedResponse } from '@apollo/client/testing';
 import { PrintableSheetsDialog } from '../../../src/components/showSell/PrintableSheetsDialog';
 import { UNIT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../../../src/lib/unitGraphql';
 import type { GqlShowAndSellDatasetQuery } from '../../../src/types';
+import { downloadBoothSheetPdf } from '../../../src/lib/boothSheetPdf';
+
+// The booth-sheet PDF generator pulls in pdf-lib (dynamically) and drives a
+// browser download; stub the whole module so the dialog tests never build a
+// real PDF and can assert on the exact input the dialog assembles.
+vi.mock('../../../src/lib/boothSheetPdf', () => ({
+  downloadBoothSheetPdf: vi.fn(),
+}));
+
+const downloadPdfMock = vi.mocked(downloadBoothSheetPdf);
 
 type DatasetRow = GqlShowAndSellDatasetQuery['showAndSellDataset'];
 type EventRow = DatasetRow['event'];
@@ -271,6 +283,10 @@ const renderDialog = (
 /** The Print Sheet action button, by its accessible name. */
 const printButton = (): HTMLElement => screen.getByRole('button', { name: /^Print Sheet$/ });
 
+/** The Download Booth PDF action button, by its accessible name. */
+const downloadButton = (): HTMLElement =>
+  screen.getByRole('button', { name: /^Download Booth PDF$/ });
+
 /** Clicks the Payment Help Sheet tab and returns once its panel renders. */
 const openPaymentHelpTab = async (user: ReturnType<typeof userEvent.setup>): Promise<void> => {
   await user.click(screen.getByTestId('printable-payment-help-sheet'));
@@ -281,6 +297,11 @@ describe('PrintableSheetsDialog', () => {
   // not stub; stub it here and restore after every test.
   beforeEach(() => {
     vi.stubGlobal('fetch', pngFetchStub);
+    // Reset the PDF-download mock to a resolving default; failure-path tests
+    // override the implementation. The repo's afterEach clearAllMocks clears
+    // calls but not implementations, so each test re-establishes one here.
+    downloadPdfMock.mockReset();
+    downloadPdfMock.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -426,6 +447,83 @@ describe('PrintableSheetsDialog', () => {
 
     await user.click(printButton());
     expect(printSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('Download Booth PDF is disabled while the QR codes resolve and enabled once they settle', async () => {
+    // A pending QR pipeline (Infinity delay) holds the download button disabled.
+    const pending = renderDialog(makeDataset(), [qrMock('pm-venmo', QR_URL, Infinity)]);
+    await waitFor(() => {
+      expect(downloadButton()).toBeDisabled();
+    });
+    pending.unmount();
+
+    // No active method carries a QR code: the pipeline is skipped and the
+    // button is enabled without waiting.
+    renderDialog(
+      makeDataset({
+        unitPaymentMethods: [
+          makePaymentMethod({ paymentMethodId: 'BUILTIN#CASH', displayName: 'Cash', isBuiltIn: true, hasQrCode: false }),
+        ],
+      }),
+      [],
+    );
+    expect(downloadButton()).toBeEnabled();
+  });
+
+  test('Download Booth PDF passes the event metadata, catalog, payment methods, and QR data URLs', async () => {
+    const user = userEvent.setup();
+    const catalogProducts: DatasetRow['catalogProducts'] = [
+      { __typename: 'Product', productId: 'p1', productName: 'Butter Corn', priceCents: 1000, sortOrder: 1 },
+    ];
+    renderDialog(makeDataset({ catalogProducts }), [qrMock('pm-venmo', QR_URL)]);
+
+    // Wait for the QR pipeline to settle so the button is enabled and
+    // qrDataUrls carries the resolved Venmo data URL.
+    await waitFor(() => {
+      expect(downloadButton()).toBeEnabled();
+    });
+    await user.click(downloadButton());
+
+    expect(downloadPdfMock).toHaveBeenCalledTimes(1);
+    expect(downloadPdfMock).toHaveBeenCalledWith({
+      unitDisplayName: 'Camp Council',
+      campaignName: 'Spring Show',
+      locationName: 'Community Center',
+      address: null,
+      startAt: '2026-03-01T09:00:00.000Z',
+      endAt: '2026-03-01T17:00:00.000Z',
+      unitTimezone: 'America/Chicago',
+      weOweEnabled: true,
+      catalogProducts,
+      paymentMethods: DEFAULT_PAYMENT_METHODS,
+      qrDataUrls: { 'pm-venmo': QR_DATA_URL },
+    });
+  });
+
+  test('a PDF generation failure shows a dismissible error alert without crashing the dialog', async () => {
+    const user = userEvent.setup();
+    downloadPdfMock.mockRejectedValue(new Error('pdf build failed'));
+    // Built-ins only: no QR pipeline, so the download button is enabled at once.
+    renderDialog(
+      makeDataset({
+        unitPaymentMethods: [
+          makePaymentMethod({ paymentMethodId: 'BUILTIN#CASH', displayName: 'Cash', isBuiltIn: true, hasQrCode: false }),
+        ],
+      }),
+      [],
+    );
+
+    await user.click(downloadButton());
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('pdf build failed');
+    // The dialog survives the failure: the title and the other actions remain.
+    expect(screen.getByText('Printable Sheets')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Print Sheet$/ })).toBeInTheDocument();
+
+    // Dismissible: the alert's close control removes it.
+    await user.click(within(alert).getByRole('button', { name: /^Close$/ }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   test('Close dismisses the dialog', async () => {

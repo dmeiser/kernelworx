@@ -16,7 +16,9 @@ SS-SM-07, SS-SM-08, SS-SM-09):
   and the recorded-sales list (immutable payment-snapshot name, *Rev N* /
   *Voided* chips, totals);
 * the *Printable Sheets* dialog (Sales Sheet / Payment Help Sheet tabs,
-  the ``data:image`` QR image the Payment Help Sheet embeds);
+  the ``data:image`` QR image the Payment Help Sheet embeds, and the
+  *Download Booth PDF* action beside *Print Sheet* that exports the
+  landscape booth PDF);
 * the Finalization & Reopen workspace (return reconciliation, the cash
   form, rounding-cents assignment, *Save Rounding Draft* / *Finalize Show
   & Sell*, the settlement-warnings alert, the *Reopen Show & Sell* dialog,
@@ -31,6 +33,7 @@ through :meth:`~tests.e2e.pages.base_page.BasePage.wait_for_dialog`.
 import re
 import urllib.parse
 from collections.abc import Callable, Mapping
+from pathlib import Path
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -46,6 +49,7 @@ from .base_page import BasePage
 _ROW_TIMEOUT_MS: int = 10_000
 _DIALOG_TIMEOUT_MS: int = 10_000
 _SETTLE_TIMEOUT_MS: int = 15_000
+_DOWNLOAD_TIMEOUT_MS: int = 30_000
 
 
 def _graphql_response_for(operation: str) -> Callable:
@@ -120,6 +124,7 @@ class ShowAndSellSalesPage(BasePage):
     _PAYMENT_HELP_TAB_ID: str = "printable-payment-help-sheet"
     _SHEET_CLOSE_BTN: str = "Close"
     _SHEET_PRINT_BTN: str = "Print Sheet"
+    _DOWNLOAD_BOOTH_PDF_BTN: str = "Download Booth PDF"
     _SHEET_TOTAL_PREFIX: str = "Total:"
     _QR_ALT_TEMPLATE: str = "{name} QR code"
     _REVISION_CHIP_TEMPLATE: str = "Rev {revision}"
@@ -628,6 +633,29 @@ class ShowAndSellSalesPage(BasePage):
         image = self.page.locator(f"img[alt='{self._QR_ALT_TEMPLATE.format(name=method_name)}']")
         expect(image).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
         return image.get_attribute("src") or ""
+
+    def download_booth_pdf_from_dialog(self, dialog: Locator) -> tuple[str, bytes]:
+        """Click the sheets dialog's *Download Booth PDF* action and read the file.
+
+        The button (beside *Print Sheet*) carries the same QR-resolution
+        gate — it stays disabled while the Payment Help Sheet's data-URL QR
+        images are still resolving — so the helper waits for it to enable
+        before clicking.
+
+        Args:
+            dialog: The open *Printable Sheets* dialog.
+
+        Returns:
+            Tuple of the browser-suggested filename and the PDF bytes (a
+            real PDF starts with ``%PDF-``).
+        """
+        button = dialog.get_by_role("button", name=self._DOWNLOAD_BOOTH_PDF_BTN, exact=True)
+        expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        expect(button).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
+        with self.page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as download_info:
+            button.click()
+        download = download_info.value
+        return download.suggested_filename, Path(download.path()).read_bytes()
 
     def sheet_print_enabled(self) -> bool:
         """Return whether the dialog's *Print Sheet* button is enabled.

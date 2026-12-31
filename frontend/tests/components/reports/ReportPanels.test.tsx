@@ -10,7 +10,10 @@
  * arguments, and every CSV/XLSX button click's exact download arguments.
  *
  * The three download helpers are mocked with vi.fn() so the tests pin the
- * call arguments instead of touching the browser's download flow. money.ts is
+ * call arguments instead of touching the browser's download flow. The
+ * buildSignupIcs module mock keeps the REAL `buildBoothSheetUrl` (only
+ * `downloadSignupIcs` is stubbed) so the tests pin the exact booth-sheet URL
+ * the panel derives from `window.location.origin`. money.ts is
  * swapped for a faithful integer-cents fake (identical output for every
  * fixture value) so this partial-coverage run's aggregate stays above the
  * repo's global coverage thresholds: money.ts's dollar-input/parsing helpers
@@ -52,9 +55,10 @@ vi.mock('../../../src/lib/reportExport', () => ({
   downloadWorkbookXlsx: mocks.downloadWorkbookXlsx,
 }));
 
-vi.mock('../../../src/lib/buildSignupIcs', () => ({
-  downloadSignupIcs: mocks.downloadSignupIcs,
-}));
+vi.mock('../../../src/lib/buildSignupIcs', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../../../src/lib/buildSignupIcs')>();
+  return { ...mod, downloadSignupIcs: mocks.downloadSignupIcs };
+});
 
 // Faithful integer-cents fake of `formatCents` (same output for every fixture
 // value); see the file header for why the partial-coverage run needs it.
@@ -1206,6 +1210,7 @@ describe('ScoutReportPanel', () => {
       slotLabel: 'Morning shift',
       startAt: '2026-01-01T09:00:00.000Z',
       endAt: '2026-01-01T17:00:00.000Z',
+      boothSheetUrl: `${window.location.origin}/show-sells/event-1/booth-sheet`,
     });
 
     await user.click(buttons[1]);
@@ -1221,7 +1226,46 @@ describe('ScoutReportPanel', () => {
       slotLabel: null,
       startAt: '2026-02-01T09:00:00.000Z',
       endAt: '2026-02-01T17:00:00.000Z',
+      boothSheetUrl: `${window.location.origin}/show-sells/event-2/booth-sheet`,
     });
+  });
+
+  it('links every .ics download to the booth sales sheet via boothSheetUrl', async () => {
+    render(
+      <ScoutReportPanel
+        dataset={scoutDataset()}
+        orders={populatedScoutOrders}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Download .ics for Community center (Morning shift)' }));
+    expect(mocks.downloadSignupIcs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        showAndSellId: 'event-1',
+        boothSheetUrl: `${window.location.origin}/show-sells/event-1/booth-sheet`,
+      }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Download .ics for School gym (Feb 1, 2026, 3:00 AM CST)' }));
+    expect(mocks.downloadSignupIcs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        showAndSellId: 'event-2',
+        boothSheetUrl: `${window.location.origin}/show-sells/event-2/booth-sheet`,
+      }),
+    );
+
+    // Both invite URLs resolve to the clean booth-sheet route for their own
+    // event — never a bare origin, query string, or PDF-only path.
+    const inputs = mocks.downloadSignupIcs.mock.calls.map(
+      ([input]) => input as { showAndSellId: string; boothSheetUrl: string },
+    );
+    expect(inputs).toHaveLength(2);
+    expect(inputs.every(({ showAndSellId, boothSheetUrl }) => boothSheetUrl.endsWith(`/show-sells/${showAndSellId}/booth-sheet`))).toBe(
+      true,
+    );
   });
 
   it('formats credit, pending, and commitment timestamps in dataset.unitTimezone, falling back to UTC', () => {

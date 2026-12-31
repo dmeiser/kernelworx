@@ -925,12 +925,17 @@ def project_show_and_sell_opportunity(
     campaign_name: str,
     effective_status: str,
     my_signups: list[dict[str, Any]],
+    catalog_products: list[dict[str, Any]] | None = None,
+    unit_payment_methods: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The exact 13-key ``ShowAndSellOpportunity`` shape and nothing more.
+    """The exact 16-key ``ShowAndSellOpportunity`` shape and nothing more.
 
     Stock, allocations, sales, buyer identity, cash, actor fields, and
     other-scout data are never part of this projection -- the whitelist
-    below is the entire contract.
+    below is the entire contract. The booth-sheet extras (``weOweEnabled``,
+    ``catalogProducts``, ``unitPaymentMethods``) are always present: the
+    first derives from the event row, and the two list extras default to
+    empty arrays so a caller that has not loaded them stays schema-valid.
     """
     projected: dict[str, Any] = {field: event.get(field) for field in _EVENT_OPPORTUNITY_FIELDS}
     projected["unitDisplayName"] = unit_display_name
@@ -938,4 +943,7 @@ def project_show_and_sell_opportunity(
     projected["campaignName"] = campaign_name
     projected["effectiveStatus"] = effective_status
     projected["mySignups"] = my_signups
+    projected["weOweEnabled"] = bool(event.get("weOweEnabled", False))
+    projected["catalogProducts"] = list(catalog_products or [])
+    projected["unitPaymentMethods"] = list(unit_payment_methods or [])
     return projected

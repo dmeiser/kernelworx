@@ -49,6 +49,7 @@ as ``resource_tracker``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -59,7 +60,10 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 import boto3
@@ -70,6 +74,7 @@ from tests.live_api.client import (
     LiveGraphQLClient,
     expect_data,
     expect_denied,
+    s3_presigned_post_upload,
     security_contract,
 )
 from tests.live_api.conftest import resolve_table_name
@@ -466,6 +471,47 @@ _SCOUT_OPPORTUNITIES = """query ScoutCampaignOpportunities($campaignId: ID!, $in
       version
     }
   }
+}"""
+
+# ---------------------------------------------------------------------------
+# Unit payment QR documents (the participant QR download surface)
+# ---------------------------------------------------------------------------
+
+_UNIT_VERSION_QUERY = """query UnitVersion($unitId: ID!) {
+  unit(unitId: $unitId) {
+    version
+  }
+}"""
+
+_UPSERT_PAYMENT_METHOD = """mutation UpsertUnitPaymentMethod($input: UpsertUnitPaymentMethodInput!) {
+  upsertUnitPaymentMethod(input: $input) {
+    paymentMethodId
+    displayName
+    hasQrCode
+    version
+  }
+}"""
+
+_REQUEST_QR_UPLOAD = """mutation RequestUnitPaymentMethodQrUpload($input: RequestUnitPaymentMethodQrUploadInput!) {
+  requestUnitPaymentMethodQrUpload(input: $input) {
+    uploadUrl
+    fields
+    s3Key
+    paymentMethodId
+  }
+}"""
+
+_CONFIRM_QR_UPLOAD = """mutation ConfirmUnitPaymentMethodQrUpload($input: ConfirmUnitPaymentMethodQrUploadInput!) {
+  confirmUnitPaymentMethodQrUpload(input: $input) {
+    paymentMethodId
+    hasQrCode
+    qrCodeUrl
+    version
+  }
+}"""
+
+_PARTICIPANT_QR_DOWNLOAD_URL = """query ParticipantPaymentMethodQrDownloadUrl($campaignId: ID!, $paymentMethodId: ID!) {
+  participantPaymentMethodQrDownloadUrl(campaignId: $campaignId, paymentMethodId: $paymentMethodId)
 }"""
 
 # ---------------------------------------------------------------------------
@@ -1806,6 +1852,304 @@ class TestParticipantProjection:
         assert _slot_of(event_view, started_slot)["activeCount"] == 1, (
             "the refused cancel changed the started slot's count"
         )
+
+
+# ============================================================================
+# SEC-UNIT-QR-S3-IMMUTABILITY + SEC-UNIT-TENANT-ISOLATION: the participant
+# QR download surface
+# ============================================================================
+
+_QR_IMAGE_BYTES = (Path(__file__).resolve().parents[2] / "tests" / "e2e" / "fixtures" / "payment_qr.png").read_bytes()
+
+
+def _sha256_hex(data: bytes) -> str:
+    """The lowercase SHA-256 hex digest the QR upload contract carries."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _unit_version(client: LiveGraphQLClient, unit_id: str) -> int:
+    """The current optimistic-lock version of *unit_id* (the caller holds a grant)."""
+    view = expect_data(client.execute(_UNIT_VERSION_QUERY, {"unitId": unit_id}), "unit")
+    assert view is not None, f"unit {unit_id} is not readable by the caller"
+    return int(view["version"])
+
+
+def _exports_bucket(upload_url: str | None = None) -> str | None:
+    """The exports bucket: EXPORTS_BUCKET when set, else parsed from *upload_url*.
+
+    Handles both the virtual-hosted style (``<bucket>.s3[.<region>].amazonaws.com``)
+    and the path style (``s3[.<region>].amazonaws.com/<bucket>/<key>``).
+    """
+    configured = os.getenv("EXPORTS_BUCKET", "")
+    if configured:
+        return configured
+    if not upload_url:
+        return None
+    parsed = urlparse(upload_url)
+    labels = parsed.hostname.split(".") if parsed.hostname else []
+    if "s3" not in labels:
+        return None
+    idx = labels.index("s3")
+    return labels[0] if idx > 0 else (parsed.path.lstrip("/").split("/")[0] or None)
+
+
+def _create_qr_payment_method(client: LiveGraphQLClient, unit_id: str) -> tuple[str, str | None]:
+    """Create a custom unit payment method with a confirmed QR image.
+
+    The unit's admin creates the method with an upsert, pre-signs an S3 POST
+    upload into the unit's uploads/ prefix, and confirms — which lands the
+    immutable attachments/ copy and deletes the staging object. Returns
+    ``(paymentMethodId, uploadUrl)``; the upload URL pins the exports bucket
+    for the run's QR-object cleanup.
+    """
+    method = expect_data(
+        client.execute(
+            _UPSERT_PAYMENT_METHOD,
+            {
+                "input": {
+                    "unitId": unit_id,
+                    "expectedUnitVersion": _unit_version(client, unit_id),
+                    "displayName": f"LiveQR Venmo {_unique_suffix()}",
+                    "isActive": True,
+                    "idempotencyKey": f"live-ss-{uuid.uuid4().hex}",
+                }
+            },
+        ),
+        "upsertUnitPaymentMethod",
+    )
+    payment_method_id = str(method["paymentMethodId"])
+    upload = expect_data(
+        client.execute(
+            _REQUEST_QR_UPLOAD,
+            {
+                "input": {
+                    "unitId": unit_id,
+                    "paymentMethodId": payment_method_id,
+                    "contentType": "image/png",
+                    "sha256Hex": _sha256_hex(_QR_IMAGE_BYTES),
+                    "fileSizeBytes": len(_QR_IMAGE_BYTES),
+                    "idempotencyKey": f"live-ss-{uuid.uuid4().hex}",
+                }
+            },
+        ),
+        "requestUnitPaymentMethodQrUpload",
+    )
+    s3_key = str(upload["s3Key"])
+    assert "/uploads/" in s3_key, f"the pre-sign must target the uploads/ prefix: {s3_key}"
+    status, _body = s3_presigned_post_upload(
+        str(upload["uploadUrl"]), json.loads(str(upload["fields"])), _QR_IMAGE_BYTES, "image/png"
+    )
+    assert status in (200, 204), f"the presigned POST rejected the QR upload: HTTP {status}"
+    confirmed = expect_data(
+        client.execute(
+            _CONFIRM_QR_UPLOAD,
+            {
+                "input": {
+                    "unitId": unit_id,
+                    "paymentMethodId": payment_method_id,
+                    "expectedUnitVersion": _unit_version(client, unit_id),
+                    "uploadS3Key": s3_key,
+                    "expectedSha256Hex": _sha256_hex(_QR_IMAGE_BYTES),
+                    "idempotencyKey": f"live-ss-{uuid.uuid4().hex}",
+                }
+            },
+        ),
+        "confirmUnitPaymentMethodQrUpload",
+    )
+    assert confirmed["hasQrCode"] is True
+    return payment_method_id, str(upload["uploadUrl"])
+
+
+def _purge_qr_objects(bucket: str, unit_id: str, payment_method_id: str) -> list[str]:
+    """Best-effort delete of every QR object under one payment method's prefix.
+
+    The confirmed attachments/ object rides the shared exports bucket for the
+    whole run, so this test removes its own objects; the units-table METADATA
+    rows ride the stack cleaner's UNIT# partition sweep.
+    """
+    prefix = f"payment-qr-codes/units/{unit_id}/{payment_method_id}/"
+    s3 = boto3.client("s3", region_name=os.environ.get("TEST_REGION", "us-east-1"))
+    failures: list[str] = []
+    try:
+        paginator = s3.get_paginator("list_objects_v2")
+        keys = [
+            obj["Key"] for page in paginator.paginate(Bucket=bucket, Prefix=prefix) for obj in page.get("Contents", [])
+        ]
+        if keys:
+            s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key} for key in keys]})
+    except Exception as error:  # noqa: BLE001 - cleanup is best-effort
+        failures.append(f"s3 purge {prefix}: {error}")
+    return failures
+
+
+@security_contract("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION")
+class TestParticipantPaymentMethodQrDownload:
+    """The participant-scoped QR download: profile READ access, an active join, and an active method.
+
+    The owner (the unit's admin) stages a custom payment method with a
+    confirmed QR image on the main unit; the contributor's joined scout
+    campaign resolves that unit through the join guard, so its participant
+    download returns the presigned attachments/ URL — and the bytes behind it
+    are the confirmed QR image, never the uploads/ staging key. The READ-share
+    holder passes the same profile check and gets the same view. A global
+    ADMIN with no relationship to the seller's profile is refused before any
+    unit data is read; a method without a QR, an unknown method id, and an
+    unknown campaign all disclose nothing; and deactivating the method flips
+    the answer to null until it is reactivated.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION")
+    def test_participant_download_serves_the_confirmed_qr(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        payment_method_id, upload_url = _create_qr_payment_method(stack.owner, stack.unit_id)
+        bucket = _exports_bucket(upload_url)
+        try:
+            # The joined scout's participant download: the presigned URL for
+            # the immutable attachments/ copy, and the bytes behind it are the
+            # confirmed QR image itself.
+            url = expect_data(
+                stack.contributor.execute(
+                    _PARTICIPANT_QR_DOWNLOAD_URL,
+                    {"campaignId": stack.scout_campaign_id, "paymentMethodId": payment_method_id},
+                ),
+                "participantPaymentMethodQrDownloadUrl",
+            )
+            assert url, "the participant download must return a presigned URL"
+            assert "/attachments/" in str(url)
+            assert "/uploads/" not in str(url)
+            with urlopen(str(url)) as response:  # noqa: S310 - the URL is an S3 presign we just minted
+                assert response.status == 200
+                assert response.read() == _QR_IMAGE_BYTES
+
+            # The READ-share holder passes the same profile READ check and gets
+            # the same view (a fresh presign: the signature rides the query).
+            shared_url = expect_data(
+                stack.readonly.execute(
+                    _PARTICIPANT_QR_DOWNLOAD_URL,
+                    {"campaignId": stack.scout_campaign_id, "paymentMethodId": payment_method_id},
+                ),
+                "participantPaymentMethodQrDownloadUrl",
+            )
+            assert shared_url and "/attachments/" in str(shared_url)
+
+            # Tenant isolation: a global ADMIN with no relationship to the
+            # seller's profile cannot download the unit's QR — the profile
+            # access check refuses before any unit data is read.
+            expect_denied(
+                stack.owner.execute(
+                    _PARTICIPANT_QR_DOWNLOAD_URL,
+                    {"campaignId": stack.scout_campaign_id, "paymentMethodId": payment_method_id},
+                ),
+                ["FORBIDDEN"],
+            )
+
+            # A method without a QR answers null, not an error: the shape is
+            # stable and discloses nothing.
+            bare = expect_data(
+                stack.owner.execute(
+                    _UPSERT_PAYMENT_METHOD,
+                    {
+                        "input": {
+                            "unitId": stack.unit_id,
+                            "expectedUnitVersion": _unit_version(stack.owner, stack.unit_id),
+                            "displayName": f"LiveQR Cash {_unique_suffix()}",
+                            "isActive": True,
+                            "idempotencyKey": f"live-ss-{uuid.uuid4().hex}",
+                        }
+                    },
+                ),
+                "upsertUnitPaymentMethod",
+            )
+            assert (
+                expect_data(
+                    stack.contributor.execute(
+                        _PARTICIPANT_QR_DOWNLOAD_URL,
+                        {"campaignId": stack.scout_campaign_id, "paymentMethodId": str(bare["paymentMethodId"])},
+                    ),
+                    "participantPaymentMethodQrDownloadUrl",
+                )
+                is None
+            )
+
+            # Deactivating the QR-carrying method flips the participant answer
+            # to null; reactivating restores the URL. The gate is the active
+            # flag, not a stale projection.
+            deactivated = expect_data(
+                stack.owner.execute(
+                    _UPSERT_PAYMENT_METHOD,
+                    {
+                        "input": {
+                            "unitId": stack.unit_id,
+                            "expectedUnitVersion": _unit_version(stack.owner, stack.unit_id),
+                            "paymentMethodId": payment_method_id,
+                            "isActive": False,
+                            "idempotencyKey": f"live-ss-{uuid.uuid4().hex}",
+                        }
+                    },
+                ),
+                "upsertUnitPaymentMethod",
+            )
+            assert deactivated["hasQrCode"] is True, "deactivation must not drop the stored QR"
+            assert (
+                expect_data(
+                    stack.contributor.execute(
+                        _PARTICIPANT_QR_DOWNLOAD_URL,
+                        {"campaignId": stack.scout_campaign_id, "paymentMethodId": payment_method_id},
+                    ),
+                    "participantPaymentMethodQrDownloadUrl",
+                )
+                is None
+            )
+            expect_data(
+                stack.owner.execute(
+                    _UPSERT_PAYMENT_METHOD,
+                    {
+                        "input": {
+                            "unitId": stack.unit_id,
+                            "expectedUnitVersion": _unit_version(stack.owner, stack.unit_id),
+                            "paymentMethodId": payment_method_id,
+                            "isActive": True,
+                            "idempotencyKey": f"live-ss-{uuid.uuid4().hex}",
+                        }
+                    },
+                ),
+                "upsertUnitPaymentMethod",
+            )
+            assert expect_data(
+                stack.contributor.execute(
+                    _PARTICIPANT_QR_DOWNLOAD_URL,
+                    {"campaignId": stack.scout_campaign_id, "paymentMethodId": payment_method_id},
+                ),
+                "participantPaymentMethodQrDownloadUrl",
+            )
+
+            # Unknown method ids and unknown campaigns disclose nothing: the
+            # method lookup is NOT_FOUND, and so is the campaign lookup.
+            expect_denied(
+                stack.contributor.execute(
+                    _PARTICIPANT_QR_DOWNLOAD_URL,
+                    {"campaignId": stack.scout_campaign_id, "paymentMethodId": f"PM#ghost-{_unique_suffix()}"},
+                ),
+                ["NOT_FOUND"],
+            )
+            expect_denied(
+                stack.contributor.execute(
+                    _PARTICIPANT_QR_DOWNLOAD_URL,
+                    {"campaignId": f"CAMPAIGN#ghost-{_unique_suffix()}", "paymentMethodId": payment_method_id},
+                ),
+                ["NOT_FOUND"],
+            )
+        finally:
+            # The QR objects ride the shared exports bucket: purge this
+            # method's prefix so the run leaves nothing behind.
+            if bucket:
+                purge_failures = _purge_qr_objects(bucket, stack.unit_id, payment_method_id)
+                if purge_failures:
+                    detail = "; ".join(purge_failures)
+                    if os.getenv("LIVE_API_FAIL_ON_CLEANUP_ERROR") == "1":
+                        pytest.fail(f"QR object cleanup failed: {detail}")
+                    warnings.warn(f"QR object cleanup failed: {detail}", stacklevel=1)
 
 
 # ============================================================================

@@ -22,10 +22,20 @@
  * as a retryable error alert — never as the empty state; the only tolerated
  * failure is a revoked/vanished share on a NON-owned profile, which blanks
  * just that profile.
+ *
+ * The landscape booth sales sheet (PDF) downloads from three surfaces: a
+ * compact button on every list card, a prominent button in the detail
+ * header, and the /show-sells/:showAndSellId/booth-sheet deep-link view —
+ * the clean-slash route the calendar invite's URL points at, which mounts
+ * this same page (pathless layout route), renders a highlighted banner card,
+ * and auto-downloads once on arrival. Every .ics invite carries the same
+ * deep link. The QR sign embeds offline-safe data URLs resolved per active
+ * QR payment method through the participant-scoped pre-signed URL query; a
+ * dead QR degrades the sheet instead of blocking it.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useParams, useNavigate, useMatch } from 'react-router-dom';
 import { useApolloClient, useMutation } from '@apollo/client/react';
 import type { ApolloClient, ErrorLike } from '@apollo/client';
 import {
@@ -36,10 +46,12 @@ import {
   CardContent,
   Chip,
   FormControlLabel,
+  Paper,
   Stack,
   Switch,
   Typography,
 } from '@mui/material';
+import { PictureAsPdf } from '@mui/icons-material';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { EmptyState } from '../components/EmptyState';
@@ -56,15 +68,21 @@ import {
 } from '../lib/showAndSellGraphql';
 import { createIdempotencyKey } from '../lib/idempotency';
 import { formatWindowInTimezone } from '../lib/zoneTime';
-import { downloadSignupIcs } from '../lib/buildSignupIcs';
+import { buildBoothSheetUrl, downloadSignupIcs } from '../lib/buildSignupIcs';
 import type { SignupIcsInput } from '../lib/buildSignupIcs';
+import { downloadBoothSheetPdf } from '../lib/boothSheetPdf';
+import { resolvePaymentQrDataUrls } from '../lib/printSheets';
+import type { PaymentQrMethod } from '../lib/printSheets';
+import { PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../lib/unitGraphql';
 import type {
   GqlListCampaignsByProfileQuery,
   GqlListMySharesQuery,
+  GqlParticipantPaymentMethodQrDownloadUrlQuery,
   GqlParticipantSignup,
   GqlShowAndSellOpportunity,
   GqlShowAndSellSlot,
   GqlShowAndSellStatus,
+  GqlUnitPaymentMethodSummary,
 } from '../types';
 
 const SHOW_SELLS_PATH = '/show-sells';
@@ -74,6 +92,12 @@ const NO_OPPORTUNITIES_HINT =
 const NOT_FOUND_MESSAGE =
   'We could not find that Show & Sell event. It may have been removed, or it may belong to a campaign you no longer have access to.';
 const NO_SLOTS_MESSAGE = 'No slots configured yet.';
+/** The calendar-invite deep-link route pattern: the .ics URL points straight at it. */
+const BOOTH_SHEET_ROUTE = '/show-sells/:showAndSellId/booth-sheet';
+const BOOTH_SHEET_BANNER_HEADING = 'Booth Sales Sheet (Landscape PDF)';
+const BOOTH_SHEET_BANNER_COPY =
+  'Print or save this landscape sheet before your shift — includes the sales ledger with payment checkboxes, inventory tally sheet, and payment QR sign.';
+const BOOTH_PDF_ERROR_FALLBACK = 'Failed to generate the booth PDF.';
 
 // --- Pure helpers ---
 
@@ -302,7 +326,11 @@ function showSellDetailPath(showAndSellId: string): string {
   return `${SHOW_SELLS_PATH}/${encodeURIComponent(showAndSellId)}`;
 }
 
-/** Assemble the .ics payload for one signed-up slot. */
+/**
+ * Assemble the .ics payload for one signed-up slot. The booth-sheet deep
+ * link rides in both the URL: and the DESCRIPTION lines, so the invite taps
+ * straight into the event's landscape PDF page.
+ */
 function buildIcsInput(
   opportunity: GqlShowAndSellOpportunity,
   slot: GqlShowAndSellSlot,
@@ -320,6 +348,7 @@ function buildIcsInput(
     slotLabel: slot.label,
     startAt: slot.startAt,
     endAt: slot.endAt,
+    boothSheetUrl: buildBoothSheetUrl(window.location.origin, opportunity.showAndSellId),
   };
 }
 
@@ -648,7 +677,239 @@ function useSignupActions(refresh: () => void, resetKey: string | undefined): Si
   };
 }
 
+// --- Booth PDF download ---
+
+/** The booth PDF download actions shared by the list cards, detail header, and /booth-sheet banner. */
+interface BoothPdfActions {
+  /** The event whose PDF is currently generating, or null when idle. */
+  downloadingEventId: string | null;
+  /** The latest generation failure, or null; cleared on event change and on dismiss. */
+  pdfError: string | null;
+  dismissPdfError: () => void;
+  downloadBoothPdf: (entry: AggregatedOpportunity) => Promise<void>;
+}
+
+/** The active payment methods carrying a QR upload — the booth sheet's QR sign candidates. */
+function activeQrPaymentMethods(methods: GqlUnitPaymentMethodSummary[]): PaymentQrMethod[] {
+  return methods
+    .filter((method) => method.isActive && method.hasQrCode)
+    .map((method) => ({ paymentMethodId: method.paymentMethodId, hasQrCode: true }));
+}
+
+/** The QR URL a resolved query result carries: null when it errored or has no data. */
+function participantQrUrlOrNone(
+  error: unknown,
+  data: { participantPaymentMethodQrDownloadUrl?: string | null } | undefined,
+): string | null {
+  if (error) {
+    return null;
+  }
+  return data?.participantPaymentMethodQrDownloadUrl ?? null;
+}
+
+/**
+ * One participant-scoped pre-signed QR URL. Every eligible scout of the event
+ * is joined to the hosting unit campaign, so any one of their campaignIds
+ * authorizes the download; a missing campaign, a GraphQL error, or a transport
+ * failure all yield null, so one dead QR degrades the PDF instead of blocking
+ * it.
+ */
+async function fetchParticipantQrUrl(
+  client: ApolloClient,
+  campaignId: string | undefined,
+  paymentMethodId: string,
+): Promise<string | null> {
+  if (campaignId === undefined) {
+    return null;
+  }
+  try {
+    const result = await client.query<GqlParticipantPaymentMethodQrDownloadUrlQuery>({
+      query: PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL,
+      variables: { campaignId, paymentMethodId },
+      fetchPolicy: 'network-only',
+      errorPolicy: 'all',
+    });
+    return participantQrUrlOrNone(result.error, result.data);
+  } catch {
+    return null;
+  }
+}
+
+/** Generate + download one event's booth PDF: offline-safe QR data URLs first, then the workbook. */
+async function generateBoothSheetPdf(client: ApolloClient, entry: AggregatedOpportunity): Promise<void> {
+  const { opportunity } = entry;
+  const campaignId = entry.eligibleScouts[0]?.campaignId;
+  const qrDataUrls = await resolvePaymentQrDataUrls(
+    activeQrPaymentMethods(opportunity.unitPaymentMethods),
+    (paymentMethodId) => fetchParticipantQrUrl(client, campaignId, paymentMethodId),
+  );
+  await downloadBoothSheetPdf({
+    unitDisplayName: opportunity.unitDisplayName,
+    campaignName: opportunity.campaignName,
+    locationName: opportunity.locationName,
+    address: opportunity.address,
+    startAt: opportunity.startAt,
+    endAt: opportunity.endAt,
+    unitTimezone: opportunity.unitTimezone,
+    weOweEnabled: opportunity.weOweEnabled,
+    catalogProducts: opportunity.catalogProducts,
+    paymentMethods: opportunity.unitPaymentMethods,
+    qrDataUrls,
+  });
+}
+
+/** The dismissible alert message for a generation failure, defaulting when the error carries none. */
+function boothPdfErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return BOOTH_PDF_ERROR_FALLBACK;
+}
+
+/**
+ * The booth PDF download action: one event generates at a time, a failure
+ * surfaces as a dismissible message, and navigating to a different event
+ * clears a stale error (the same reset semantics as the signup mutation's
+ * error — the page stays mounted across /show-sells <-> /show-sells/:id).
+ */
+function useBoothPdfDownload(resetKey: string | undefined): BoothPdfActions {
+  const client = useApolloClient();
+  const [downloadingEventId, setDownloadingEventId] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    setPdfError(null);
+  }, [resetKey]);
+
+  const downloadBoothPdf = useCallback(
+    async (entry: AggregatedOpportunity) => {
+      if (inFlightRef.current) {
+        return;
+      }
+      inFlightRef.current = true;
+      setPdfError(null);
+      setDownloadingEventId(entry.opportunity.showAndSellId);
+      try {
+        await generateBoothSheetPdf(client, entry);
+      } catch (error) {
+        setPdfError(boothPdfErrorMessage(error));
+      } finally {
+        inFlightRef.current = false;
+        setDownloadingEventId(null);
+      }
+    },
+    [client],
+  );
+
+  return {
+    downloadingEventId,
+    pdfError,
+    dismissPdfError: () => setPdfError(null),
+    downloadBoothPdf,
+  };
+}
+
 // --- Sub-components ---
+
+/** A dismissible error alert (signup mutation or booth PDF), shared by the list and detail views. */
+const DismissibleErrorAlert: React.FC<{ message: string; onDismiss: () => void }> = ({ message, onDismiss }) => (
+  <Alert severity="error" onClose={onDismiss} sx={{ mb: 2 }}>
+    {message}
+  </Alert>
+);
+
+/** The Booth PDF button's idle label: the compact list card says "Booth PDF". */
+function boothPdfIdleLabel(compact: boolean): string {
+  return compact ? 'Booth PDF' : 'Download Booth PDF';
+}
+
+/** The dismissible booth PDF error alert (list view above the cards; detail view under the header). */
+const PdfErrorAlert: React.FC<{ pdf: BoothPdfActions }> = ({ pdf }) =>
+  pdf.pdfError ? <DismissibleErrorAlert message={pdf.pdfError} onDismiss={pdf.dismissPdfError} /> : null;
+
+interface BoothPdfButtonProps {
+  entry: AggregatedOpportunity;
+  pdf: BoothPdfActions;
+  variant: 'contained' | 'outlined';
+  /** The compact list-card label; the detail surfaces use the default. */
+  compact?: boolean;
+  size?: 'small' | 'medium';
+  /** The list card navigates on click, so its button must stop the event propagating. */
+  stopNavigation?: boolean;
+}
+
+/** The shared Booth PDF download button: label + disabled state follow the per-event download. */
+const BoothPdfButton: React.FC<BoothPdfButtonProps> = ({
+  entry,
+  pdf,
+  variant,
+  compact = false,
+  size = 'medium',
+  stopNavigation = false,
+}) => {
+  const downloading = pdf.downloadingEventId === entry.opportunity.showAndSellId;
+  const anyDownloading = pdf.downloadingEventId !== null;
+  const handleClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (stopNavigation) {
+      event.stopPropagation();
+    }
+    if (anyDownloading) {
+      return;
+    }
+    void pdf.downloadBoothPdf(entry);
+  };
+  return (
+    <Button
+      variant={variant}
+      size={size}
+      startIcon={<PictureAsPdf />}
+      disabled={anyDownloading}
+      onClick={handleClick}
+    >
+      {downloading ? 'Preparing PDF...' : boothPdfIdleLabel(compact)}
+    </Button>
+  );
+};
+
+interface BoothSheetBannerProps {
+  entry: AggregatedOpportunity;
+  pdf: BoothPdfActions;
+}
+
+/**
+ * The /show-sells/:showAndSellId/booth-sheet deep-link view: the highlighted
+ * card the calendar invite's URL points at. It hosts the route's single
+ * prominent "Download Booth PDF" button (the detail header suppresses its
+ * own copy here, so a role-based query can never hit two) and fires the
+ * one-shot automatic download the first time this event's banner mounts — a
+ * browser that blocks the automatic download still has the button right here.
+ */
+const BoothSheetBanner: React.FC<BoothSheetBannerProps> = ({ entry, pdf }) => {
+  const autoDownloadedIdRef = useRef<string | null>(null);
+  const { showAndSellId } = entry.opportunity;
+  const { downloadBoothPdf } = pdf;
+
+  useEffect(() => {
+    if (autoDownloadedIdRef.current === showAndSellId) {
+      return;
+    }
+    autoDownloadedIdRef.current = showAndSellId;
+    void downloadBoothPdf(entry);
+  }, [downloadBoothPdf, entry, showAndSellId]);
+
+  return (
+    <Paper variant="outlined" sx={{ p: 2, mb: 2 }} data-testid="booth-sheet-banner">
+      <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+        {BOOTH_SHEET_BANNER_HEADING}
+      </Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+        {BOOTH_SHEET_BANNER_COPY}
+      </Typography>
+      <BoothPdfButton entry={entry} pdf={pdf} variant="contained" />
+    </Paper>
+  );
+};
 
 const SlotTimeRow: React.FC<{ slot: GqlShowAndSellSlot; timeZone: string }> = ({ slot, timeZone }) => (
   <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
@@ -668,7 +929,7 @@ function kidSignupChips(entry: AggregatedOpportunity) {
 }
 
 /** The list view's compact event summary card — no slot rows, just scannable chips. */
-const EventSummaryCard: React.FC<{ entry: AggregatedOpportunity }> = ({ entry }) => {
+const EventSummaryCard: React.FC<{ entry: AggregatedOpportunity; pdf: BoothPdfActions }> = ({ entry, pdf }) => {
   const navigate = useNavigate();
   const { opportunity } = entry;
   const summary = slotSummaryChip(opportunity, gateNowMs());
@@ -688,7 +949,7 @@ const EventSummaryCard: React.FC<{ entry: AggregatedOpportunity }> = ({ entry })
             {formatWindowInTimezone(opportunity.startAt, opportunity.endAt, opportunity.unitTimezone)}
           </Typography>
           {kidSignupChips(entry)}
-          <Box>
+          <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
             <Button
               size="small"
               variant="outlined"
@@ -699,7 +960,8 @@ const EventSummaryCard: React.FC<{ entry: AggregatedOpportunity }> = ({ entry })
             >
               View Slots
             </Button>
-          </Box>
+            <BoothPdfButton entry={entry} pdf={pdf} variant="outlined" size="small" compact stopNavigation />
+          </Stack>
         </Stack>
       </CardContent>
     </Card>
@@ -825,12 +1087,42 @@ const DetailSlotCard: React.FC<{
   );
 };
 
-/** The detail view's happy path: breadcrumbs, header, error alert, and every slot. */
-const ShowSellsDetailBody: React.FC<{ entry: AggregatedOpportunity; actions: SignupActions }> = ({
+/**
+ * The detail header's action slot: the status chip everywhere; off the
+ * /booth-sheet route it also carries the prominent Download Booth PDF button
+ * (on that route the banner card hosts the route's single copy).
+ */
+const DetailHeaderAction: React.FC<{ entry: AggregatedOpportunity; pdf: BoothPdfActions; isBoothSheetRoute: boolean }> = ({
   entry,
-  actions,
+  pdf,
+  isBoothSheetRoute,
 }) => {
+  const { opportunity } = entry;
+  const statusChip = <Chip label={STATUS_LABELS[opportunity.effectiveStatus]} size="small" />;
+  if (isBoothSheetRoute) {
+    return statusChip;
+  }
+  return (
+    <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
+      {statusChip}
+      <BoothPdfButton entry={entry} pdf={pdf} variant="outlined" />
+    </Stack>
+  );
+};
+
+/** The detail view's happy path: breadcrumbs, header, booth-sheet banner, alerts, and every slot. */
+interface ShowSellsDetailBodyProps {
+  entry: AggregatedOpportunity;
+  actions: SignupActions;
+  pdf: BoothPdfActions;
+}
+
+const ShowSellsDetailBody: React.FC<ShowSellsDetailBodyProps> = ({ entry, actions, pdf }) => {
   const navigate = useNavigate();
+  // The calendar-invite deep link renders the same detail view plus the
+  // highlighted booth-sheet banner; the header drops its own Download Booth
+  // PDF button there so the route ever shows exactly one.
+  const isBoothSheetRoute = useMatch(BOOTH_SHEET_ROUTE) !== null;
   const { opportunity } = entry;
   const backToSells = () => void navigate(SHOW_SELLS_PATH);
   return (
@@ -845,13 +1137,13 @@ const ShowSellsDetailBody: React.FC<{ entry: AggregatedOpportunity; actions: Sig
         title={opportunity.locationName}
         subtitle={detailSubtitle(opportunity)}
         backButton={{ onClick: backToSells, 'aria-label': 'Back to Show & Sells' }}
-        action={<Chip label={STATUS_LABELS[opportunity.effectiveStatus]} size="small" />}
+        action={<DetailHeaderAction entry={entry} pdf={pdf} isBoothSheetRoute={isBoothSheetRoute} />}
       />
+      {isBoothSheetRoute && <BoothSheetBanner entry={entry} pdf={pdf} />}
       {actions.mutationError && (
-        <Alert severity="error" onClose={actions.dismissMutationError} sx={{ mb: 2 }}>
-          {actions.mutationError}
-        </Alert>
+        <DismissibleErrorAlert message={actions.mutationError} onDismiss={actions.dismissMutationError} />
       )}
+      <PdfErrorAlert pdf={pdf} />
       <Stack spacing={2}>
         {opportunity.slots.length === 0 ? (
           <EmptyState message={NO_SLOTS_MESSAGE} />
@@ -876,6 +1168,7 @@ interface ShowSellsDetailViewProps {
   showAndSellId: string;
   state: ParentShowAndSellsState;
   actions: SignupActions;
+  pdf: BoothPdfActions;
 }
 
 /**
@@ -889,7 +1182,7 @@ function detailNeedsLoading(state: ParentShowAndSellsState, entry: AggregatedOpp
 }
 
 /** The detail view's gates: load error, initial/widening spinner, and the not-found state. */
-const ShowSellsDetailView: React.FC<ShowSellsDetailViewProps> = ({ showAndSellId, state, actions }) => {
+const ShowSellsDetailView: React.FC<ShowSellsDetailViewProps> = ({ showAndSellId, state, actions, pdf }) => {
   if (state.error) {
     return (
       <LoadErrorState
@@ -905,17 +1198,33 @@ const ShowSellsDetailView: React.FC<ShowSellsDetailViewProps> = ({ showAndSellId
   if (!entry) {
     return <ShowSellNotFoundState />;
   }
-  return <ShowSellsDetailBody entry={entry} actions={actions} />;
+  return <ShowSellsDetailBody entry={entry} actions={actions} pdf={pdf} />;
 };
+
+/** The list view's body: one compact card per event, or the empty state. */
+const OpportunityList: React.FC<{ opportunities: AggregatedOpportunity[]; pdf: BoothPdfActions }> = ({
+  opportunities,
+  pdf,
+}) =>
+  opportunities.length === 0 ? (
+    <NoOpportunitiesState />
+  ) : (
+    <Stack spacing={2}>
+      {opportunities.map((entry) => (
+        <EventSummaryCard key={entry.opportunity.showAndSellId} entry={entry} pdf={pdf} />
+      ))}
+    </Stack>
+  );
 
 interface ShowSellsListViewProps {
   includePast: boolean;
   onToggleIncludePast: (value: boolean) => void;
   state: ParentShowAndSellsState;
+  pdf: BoothPdfActions;
 }
 
 /** The list view: header + Include past toggle + compact event summary cards. */
-const ShowSellsListView: React.FC<ShowSellsListViewProps> = ({ includePast, onToggleIncludePast, state }) => {
+const ShowSellsListView: React.FC<ShowSellsListViewProps> = ({ includePast, onToggleIncludePast, state, pdf }) => {
   if (state.error) {
     return (
       <LoadErrorState
@@ -937,15 +1246,8 @@ const ShowSellsListView: React.FC<ShowSellsListViewProps> = ({ includePast, onTo
         subtitle="Browse upcoming Show & Sell events and sign up your scouts."
         action={<IncludePastControl includePast={includePast} onToggle={onToggleIncludePast} />}
       />
-      {state.opportunities.length === 0 ? (
-        <NoOpportunitiesState />
-      ) : (
-        <Stack spacing={2}>
-          {state.opportunities.map((entry) => (
-            <EventSummaryCard key={entry.opportunity.showAndSellId} entry={entry} />
-          ))}
-        </Stack>
-      )}
+      <PdfErrorAlert pdf={pdf} />
+      <OpportunityList opportunities={state.opportunities} pdf={pdf} />
     </Box>
   );
 };
@@ -963,9 +1265,10 @@ export const ScoutOpportunitiesPage: React.FC = () => {
   // going back — refetches nothing.
   const state = useParentShowAndSells(includePast, showAndSellId);
   const actions = useSignupActions(state.refresh, showAndSellId);
+  const pdf = useBoothPdfDownload(showAndSellId);
 
   if (showAndSellId) {
-    return <ShowSellsDetailView showAndSellId={showAndSellId} state={state} actions={actions} />;
+    return <ShowSellsDetailView showAndSellId={showAndSellId} state={state} actions={actions} pdf={pdf} />;
   }
-  return <ShowSellsListView includePast={includePast} onToggleIncludePast={setIncludePast} state={state} />;
+  return <ShowSellsListView includePast={includePast} onToggleIncludePast={setIncludePast} state={state} pdf={pdf} />;
 };

@@ -5,6 +5,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import {
+  buildBoothSheetUrl,
   buildSignupIcs,
   buildSignupIcsFilename,
   downloadSignupIcs,
@@ -220,6 +221,84 @@ describe('buildSignupIcs', () => {
       }
       expect(unfold(ics)).toContain('SUMMARY:Show & Sell: Café 🎪 Café 🎪 Café 🎪');
     });
+  });
+
+  describe('booth sheet URL', () => {
+    const boothUrl = 'https://kernelworx.app/show-sells/ss-123/booth-sheet';
+
+    it('emits a URL property and a Booth Sales Sheet description line', () => {
+      const ics = buildSignupIcs({ ...baseInput, boothSheetUrl: boothUrl });
+      expect(unfold(ics)).toContain(`URL:${boothUrl}\r\n`);
+      expect(unfold(ics)).toContain(`Booth Sales Sheet (PDF): ${boothUrl}`);
+    });
+
+    it('places the URL property after the DESCRIPTION property and immediately before END:VEVENT', () => {
+      const ics = buildSignupIcs({ ...baseInput, boothSheetUrl: boothUrl });
+      const lines = physicalLines(ics);
+      const descriptionIndex = lines.findIndex((line) => line.startsWith('DESCRIPTION:'));
+      const urlIndex = lines.findIndex((line) => line.startsWith('URL:'));
+      expect(descriptionIndex).toBeGreaterThanOrEqual(0);
+      expect(urlIndex).toBeGreaterThan(descriptionIndex);
+      // Anything between the DESCRIPTION property and the URL property is a folded continuation.
+      for (const line of lines.slice(descriptionIndex + 1, urlIndex)) {
+        expect(line.startsWith(' ')).toBe(true);
+      }
+      expect(lines[urlIndex + 1]).toBe('END:VEVENT');
+    });
+
+    it('folds a long booth URL so every physical line stays within 75 octets', () => {
+      const longUrl = `https://kernelworx.app/show-sells/${'x'.repeat(200)}/booth-sheet`;
+      const ics = buildSignupIcs({ ...baseInput, boothSheetUrl: longUrl });
+      for (const line of physicalLines(ics)) {
+        expect(octets(line)).toBeLessThanOrEqual(75);
+      }
+      expect(unfold(ics)).toContain(`URL:${longUrl}\r\n`);
+      expect(unfold(ics)).toContain(`Booth Sales Sheet (PDF): ${longUrl}`);
+    });
+
+    it('strips CR/LF injection attempts from the URL property', () => {
+      const ics = buildSignupIcs({
+        ...baseInput,
+        boothSheetUrl: 'https://kernelworx.app/x\r\nBEGIN:VEVENT\r\nINJECT:1',
+      });
+      const lines = physicalLines(ics);
+      expect(lines.filter((line) => line === 'BEGIN:VEVENT')).toHaveLength(1);
+      expect(lines.some((line) => line.startsWith('INJECT:'))).toBe(false);
+      expect(unfold(ics)).toContain('URL:https://kernelworx.app/xBEGIN:VEVENTINJECT:1');
+    });
+
+    it('emits no URL line and no booth description line when boothSheetUrl is omitted, null, or blank', () => {
+      for (const boothSheetUrl of [undefined, null, '', '   ']) {
+        const ics = buildSignupIcs({ ...baseInput, boothSheetUrl });
+        expect(physicalLines(ics).some((line) => line.startsWith('URL:'))).toBe(false);
+        expect(unfold(ics)).not.toContain('Booth Sales Sheet');
+      }
+    });
+  });
+});
+
+describe('buildBoothSheetUrl', () => {
+  it('builds the canonical clean-slash booth-sheet URL', () => {
+    expect(buildBoothSheetUrl('https://kernelworx.app/', 'ss-123')).toBe(
+      'https://kernelworx.app/show-sells/ss-123/booth-sheet',
+    );
+  });
+
+  it('strips every trailing slash from the origin', () => {
+    expect(buildBoothSheetUrl('https://kernelworx.app///', 'ss-123')).toBe(
+      'https://kernelworx.app/show-sells/ss-123/booth-sheet',
+    );
+    expect(buildBoothSheetUrl('https://kernelworx.app', 'ss-123')).toBe(
+      'https://kernelworx.app/show-sells/ss-123/booth-sheet',
+    );
+  });
+
+  it('percent-encodes special characters in the event id and emits no query string', () => {
+    const url = buildBoothSheetUrl('https://kernelworx.app/', 'ss 123/a?b#c&d');
+    expect(url).toBe('https://kernelworx.app/show-sells/ss%20123%2Fa%3Fb%23c%26d/booth-sheet');
+    expect(url).not.toContain('?');
+    expect(url).not.toContain('#');
+    expect(url).not.toContain('&');
   });
 });
 

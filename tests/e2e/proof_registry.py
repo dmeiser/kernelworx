@@ -190,6 +190,7 @@ AUTHED_ROUTES: tuple[Route, ...] = (
     ),
     Route("/show-sells", "cognito", "FLOW-PROOF-ROUTES, FLOW-SS-04"),
     Route("/show-sells/:showAndSellId", "cognito", "FLOW-SS-04"),
+    Route("/show-sells/:showAndSellId/booth-sheet", "cognito", "FLOW-SS-04"),
     Route(
         "/join",
         "cognito",
@@ -1077,10 +1078,14 @@ FLOWS: tuple[Flow, ...] = (
             "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
             "/show-sells",
             "/show-sells/:showAndSellId",
+            "/show-sells/:showAndSellId/booth-sheet",
         ),
         ("test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics",),
         "proven",
-        "Also proves the /show-sells parent hub (the retired opportunities route's successor) + ICS parsing.",
+        "Also proves the /show-sells parent hub (the retired opportunities route's successor), "
+        "ICS parsing (the calendar carries the booth-sheet URL + Booth Sales Sheet (PDF) "
+        "reference), the detail view's Download Booth PDF export, and the "
+        "/show-sells/:showAndSellId/booth-sheet deep-link card.",
     ),
     Flow(
         "FLOW-SS-05",
@@ -1120,7 +1125,8 @@ FLOWS: tuple[Flow, ...] = (
             "test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation",
         ),
         "proven",
-        "Printable-sheet content asserted in-browser (PRINT-02/03 anchors).",
+        "Printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's "
+        "Download Booth PDF action exports the landscape PDF.",
     ),
     Flow(
         "FLOW-SS-08",
