@@ -1,7 +1,7 @@
 /* cspell:ignore describedby finalizable finalization finalized novalidate tabpanel */
 import htmx from 'htmx.org';
 import { formatCents, formatCentsDecimal } from '../lib/reportExport';
-import { createZoneFormatter, localInputToIso, readDateParts, toLocalInputValue } from '../lib/timezone';
+import { formatTimestampInTimezone, localInputToIso, toLocalInputValue } from '../lib/timezone';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
 import { clearEl, createCallout, createIcon, el } from '../shell/dom';
 import { authenticatedFetch, awaitPendingTargetRetry, extractErrorMessage, getAuthEpoch } from '../shell/htmxBridge';
@@ -620,12 +620,9 @@ function recordOriginalImmediate(target: Map<string, number>, items: EditSaleDet
   }
 }
 
-function formatZonedTimestamp(iso: string, timezone?: string): string {
-  const date = new Date(iso);
-  const formatter = timezone ? createZoneFormatter(timezone) : null;
-  if (Number.isNaN(date.getTime()) || !formatter) return iso;
-  const parts = readDateParts(date, formatter);
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.timeZoneName}`;
+function formatSnapshotApprovedAt(raw: string | undefined, timezone?: string): string {
+  if (!raw) return '—';
+  return formatTimestampInTimezone(new Date(raw), timezone ?? '') || raw;
 }
 
 function openModalDialog(dialog: HTMLDialogElement): void {
@@ -690,13 +687,17 @@ function buildSimpleTable(ariaLabel: string, headers: string[], rows: string[][]
     attrs: { tabindex: '0', role: 'region', 'aria-label': ariaLabel },
     children: [
       el('table', {
-        className: 'kw-table kw-table--compact',
+        className: 'kw-table kw-table--compact kw-table--stack-mobile',
         children: [
           el('thead', {
             children: [el('tr', { children: headers.map((h) => el('th', { text: h, attrs: { scope: 'col' } })) })],
           }),
           el('tbody', {
-            children: rows.map((row) => el('tr', { children: row.map((cell) => el('td', { text: cell })) })),
+            children: rows.map((row) =>
+              el('tr', {
+                children: row.map((cell, idx) => el('td', { text: cell, attrs: { 'data-label': headers[idx] } })),
+              }),
+            ),
           }),
         ],
       }),
@@ -727,7 +728,7 @@ function snapshotCashLines(config: FinalizationFormConfig, snap: FinalizationSna
 }
 
 function snapshotCashTable(config: FinalizationFormConfig, snap: FinalizationSnapshot): HTMLDivElement {
-  const rows = snapshotCashLines(config, snap).map((line) => [line.label, line.amount, line.note]);
+  const rows = snapshotCashLines(config, snap).map((line) => [line.label, line.amount, line.note || '—']);
   return buildSimpleTable('Approved snapshot cash reconciliation table', ['Cash Line', 'Amount', 'Reason / Notes'], rows);
 }
 
@@ -737,13 +738,19 @@ function snapshotReturnRows(snap: FinalizationSnapshot, config: FinalizationForm
       const expected = numOr(line.expectedReturnQty, 0);
       const actual = numOr(line.actualReturnQty, 0);
       const variance = numOr(line.varianceQty, actual - expected);
-      return [line.productName ?? line.productId ?? '', String(expected), String(actual), String(variance), line.varianceReason ?? ''];
+      return [
+        line.productName ?? line.productId ?? '',
+        String(expected),
+        String(actual),
+        String(variance),
+        line.varianceReason || '—',
+      ];
     });
   }
   return config.returnProducts.map((product) => {
     const expected = expectedReturnFor(product);
     const actual = product.actualReturnQty ?? expected;
-    return [product.productName, String(expected), String(actual), String(actual - expected), ''];
+    return [product.productName, String(expected), String(actual), String(actual - expected), '—'];
   });
 }
 
@@ -984,8 +991,8 @@ export class KwSalesDesk extends HTMLElement {
       attrs: { type: 'submit', 'data-confirm-void-sale': '' },
     });
     this.voidCancelBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined kw-btn--sm',
-      text: 'Cancel',
+      className: 'kw-btn kw-btn--text kw-btn--sm',
+      text: 'Keep Sale',
       attrs: { type: 'button', 'data-cancel-void-sale': '' },
     });
     this.voidCancelBtn.addEventListener('click', () => {
@@ -1034,20 +1041,22 @@ export class KwSalesDesk extends HTMLElement {
     const cap = resolveRemainingAllocation(product);
     if (cap !== undefined) immInput.max = String(cap);
     this.qtyInputs.push(immInput);
+    const nameCell = buildProductNameCell(product);
+    nameCell.setAttribute('data-label', 'Product');
     const cells: HTMLTableCellElement[] = [
-      buildProductNameCell(product),
-      el('td', { className: 'kw-text-right', text: formatCents(product.priceCents) }),
-      el('td', { children: [immInput] }),
+      nameCell,
+      el('td', { className: 'kw-text-right', text: formatCents(product.priceCents), attrs: { 'data-label': 'Price' } }),
+      el('td', { children: [immInput], attrs: { 'data-label': 'Immediate Qty' } }),
     ];
     if (weOweEnabled) {
       const weOweInput = buildQtyInput(product, 'we-owe', 'We Owe quantity');
       this.qtyInputs.push(weOweInput);
-      cells.push(el('td', { children: [weOweInput] }));
+      cells.push(el('td', { children: [weOweInput], attrs: { 'data-label': 'We Owe Qty' } }));
     }
     const subtotalCell = el('td', {
       className: 'kw-text-right kw-font-bold',
       text: '$0.00',
-      attrs: { 'data-line-subtotal': product.productId },
+      attrs: { 'data-line-subtotal': product.productId, 'data-label': 'Subtotal' },
     });
     this.subtotalCells.set(product.productId, subtotalCell);
     cells.push(subtotalCell);
@@ -1068,7 +1077,7 @@ export class KwSalesDesk extends HTMLElement {
       attrs: { tabindex: '0', role: 'region', 'aria-label': 'Sales desk products table' },
       children: [
         el('table', {
-          className: 'kw-table kw-table--compact',
+          className: 'kw-table kw-table--compact kw-table--stack-mobile',
           children: [el('thead', { children: [el('tr', { children: headers })] }), el('tbody', { children: rows })],
         }),
       ],
@@ -1582,6 +1591,7 @@ export class KwSalesDesk extends HTMLElement {
     this.voidReasonInput.value = '';
     this.voidConfirmBox.hidden = false;
     renderAlert(this.errorSlot, 'error', null);
+    this.voidConfirmBox.scrollIntoView?.({ block: 'nearest' });
     this.voidReasonInput.focus();
   }
 
@@ -1859,7 +1869,7 @@ export class KwFinalizationForm extends HTMLElement {
       : split.eligible.reduce((sum, scout) => sum + scout.actualMinutes, 0);
     return buildSummaryTilesElement([
       { label: 'Whole-Event Pool', value: formatCents(config.wholePoolCents) },
-      { label: 'Split Method', value: config.splitMethod },
+      { label: 'Split Method', value: config.splitMethod === 'EQUAL' ? 'Equal Split' : 'Time Worked' },
       { label: 'Confirmed Minutes', value: String(minutes) },
       { label: 'Calculated Expected Cash', value: formatCents(config.calculatedExpectedCashCents) },
       { label: 'Open We Owe', value: formatOpenWeOweValue(config) },
@@ -1881,7 +1891,7 @@ export class KwFinalizationForm extends HTMLElement {
 
   private buildSnapshotApproverText(snap: FinalizationSnapshot, config: FinalizationFormConfig): string {
     const approver = snap.approvedBy ?? snap.approvedByAccountId ?? 'Unknown approver';
-    const approvedAt = snap.approvedAt ? formatZonedTimestamp(snap.approvedAt, config.unitTimezone) : '—';
+    const approvedAt = formatSnapshotApprovedAt(snap.approvedAt, config.unitTimezone);
     return `Approved by ${approver} at ${approvedAt}`;
   }
 
@@ -1897,7 +1907,6 @@ export class KwFinalizationForm extends HTMLElement {
     this.splitPreview = computeSplitPreview(config.wholePoolCents, config.splitMethod, config.eligibleScouts);
     const snap = config.approvedSnapshot ?? {};
     this.reopenDialog = this.buildReopenDialog(config);
-    const poolCents = numOr(snap.wholePoolCents, config.wholePoolCents);
     const openDialogBtn = el('button', {
       className: 'kw-btn kw-btn--primary',
       text: 'Reopen Event',
@@ -1911,13 +1920,15 @@ export class KwFinalizationForm extends HTMLElement {
         el('h3', { className: 'kw-h6', text: 'Approved Snapshot' }),
         el('p', { className: 'kw-body2', text: this.buildSnapshotMetaText(config) }),
         el('p', { className: 'kw-body2', text: this.buildSnapshotApproverText(snap, config) }),
-        el('p', { className: 'kw-body1 kw-font-bold', text: `Whole-Event Pool: ${formatCents(poolCents)}` }),
+        el('h4', { className: 'kw-subtitle2', text: 'Cash Reconciliation' }),
         snapshotCashTable(config, snap),
+        el('h4', { className: 'kw-subtitle2', text: 'Return Reconciliation' }),
         buildSimpleTable(
           'Approved snapshot return lines table',
           ['Product', 'Expected Return', 'Actual Return', 'Variance', 'Variance Reason'],
           snapshotReturnRows(snap, config),
         ),
+        el('h4', { className: 'kw-subtitle2', text: 'Scout Credits' }),
         buildSimpleTable(
           'Approved snapshot credit table',
           ['Scout', 'Minutes', 'Base', 'Rounding', 'Total'],
@@ -2117,7 +2128,7 @@ export class KwFinalizationForm extends HTMLElement {
     const varianceCell = el('td', {
       className: 'kw-text-right kw-font-bold',
       text: String(initialVariance),
-      attrs: { 'data-variance-for': product.productId },
+      attrs: { 'data-variance-for': product.productId, 'data-label': 'Variance' },
     });
     this.varianceCells.set(product.productId, varianceCell);
     const reasonInput = el('input', {
@@ -2139,11 +2150,11 @@ export class KwFinalizationForm extends HTMLElement {
     this.varianceReasonGroups.set(product.productId, reasonGroup);
     return el('tr', {
       children: [
-        el('td', { text: product.productName }),
-        el('td', { className: 'kw-text-right', text: String(expected) }),
-        el('td', { children: [input] }),
+        el('td', { text: product.productName, attrs: { 'data-label': 'Product' } }),
+        el('td', { className: 'kw-text-right', text: String(expected), attrs: { 'data-label': 'Expected Return' } }),
+        el('td', { children: [input], attrs: { 'data-label': 'Actual Return' } }),
         varianceCell,
-        el('td', { children: [reasonGroup] }),
+        el('td', { children: [reasonGroup], attrs: { 'data-label': 'Variance Reason' } }),
       ],
     });
   }
@@ -2166,7 +2177,7 @@ export class KwFinalizationForm extends HTMLElement {
       attrs: { tabindex: '0', role: 'region', 'aria-label': 'Return reconciliation table' },
       children: [
         el('table', {
-          className: 'kw-table kw-table--compact',
+          className: 'kw-table kw-table--compact kw-table--stack-mobile',
           children: [
             el('thead', {
               children: [el('tr', { children: headers.map((h) => el('th', { text: h, attrs: { scope: 'col' } })) })],
@@ -2267,15 +2278,18 @@ export class KwFinalizationForm extends HTMLElement {
     const finalCell = el('td', {
       className: 'kw-text-right kw-font-bold',
       text: formatCents(baseCents + draftCents),
-      attrs: { 'data-scout-final-cents': scout.profileId },
+      attrs: { 'data-scout-final-cents': scout.profileId, 'data-label': 'Final Share' },
     });
     this.finalShareCells.set(scout.profileId, finalCell);
     return el('tr', {
       children: [
-        el('td', { text: scout.displayName }),
-        el('td', { className: 'kw-text-right', text: `${scout.actualMinutes}m` }),
-        el('td', { className: 'kw-text-right', text: formatCents(baseCents) }),
-        el('td', { attrs: { hidden: !showRounding }, children: [input] }),
+        el('td', { text: scout.displayName, attrs: { 'data-label': 'Scout' } }),
+        el('td', { className: 'kw-text-right', text: `${scout.actualMinutes}m`, attrs: { 'data-label': 'Minutes' } }),
+        el('td', { className: 'kw-text-right', text: formatCents(baseCents), attrs: { 'data-label': 'Base Share' } }),
+        el('td', {
+          attrs: { hidden: !showRounding, 'data-label': 'Rounding Cents' },
+          children: [input],
+        }),
         finalCell,
       ],
     });
@@ -2300,8 +2314,8 @@ export class KwFinalizationForm extends HTMLElement {
             className: 'kw-table-wrap',
             attrs: { tabindex: '0', role: 'region', 'aria-label': 'Credit split preview table' },
             children: [
-              el('table', {
-                className: 'kw-table kw-table--compact',
+                  el('table', {
+                className: 'kw-table kw-table--compact kw-table--stack-mobile',
                 children: [
                   el('thead', {
                     children: [

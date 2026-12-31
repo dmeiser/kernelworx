@@ -7859,3 +7859,395 @@ dialog.kw-dialog > form.kw-dialog__body {
 .kw-slot-card .kw-row {
   gap: 8px;
 }
+
+/* Phase-Polish-FE: responsive report/POS tables, wide-table affordances & AAA status badges */
+.kw-wide-table-hint {
+  display: block;
+  margin: 0 0 6px;
+}
+
+@media (max-width: 760px) {
+  .kw-table--stack-mobile thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .kw-table.kw-table--stack-mobile,
+  .kw-table--stack-mobile tbody,
+  .kw-table--stack-mobile tfoot,
+  .kw-table--stack-mobile tr,
+  .kw-table.kw-table--stack-mobile td {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .kw-table.kw-table--stack-mobile tr {
+    border: 1px solid #d4d4d4;
+    border-radius: var(--kw-radius-md);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: #ffffff;
+  }
+
+  .kw-table.kw-table--stack-mobile td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid #efefef;
+    padding: 6px 0;
+    text-align: right;
+  }
+
+  .kw-table--stack-mobile td:last-child,
+  .kw-table.kw-table--stack-mobile tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .kw-table--stack-mobile td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: #4a4a4a;
+    text-align: left;
+    flex: 0 0 auto;
+    max-width: 48%;
+  }
+
+  .kw-table--stack-mobile td.kw-td--actions {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: left;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .kw-table.kw-table--stack-mobile td[hidden],
+  .kw-table--stack-mobile th[hidden] {
+    display: none;
+  }
+
+  .kw-stock-table:not(.kw-stock-table--expanded) td.kw-stock-col-detail,
+  .kw-stock-table:not(.kw-stock-table--expanded) th.kw-stock-col-detail {
+    display: none;
+  }
+
+  .kw-stock-table--expanded td.kw-stock-col-compact,
+  .kw-stock-table--expanded th.kw-stock-col-compact {
+    display: none;
+  }
+
+  .kw-wide-table-hint {
+    display: none;
+  }
+}
+
+@media (min-width: 761px) {
+  .kw-table-wrap--wide .kw-table--sticky-first th:first-child,
+  .kw-table-wrap--wide .kw-table--sticky-first td:first-child {
+    position: sticky;
+    left: 0;
+    background: #ffffff;
+    z-index: 2;
+    box-shadow: 2px 0 4px rgba(0, 0, 0, 0.06);
+  }
+
+  .kw-table-wrap--wide .kw-table--sticky-first thead th:first-child {
+    background: #f5f5f5;
+    z-index: 3;
+  }
+
+  .kw-table-wrap--wide .kw-table th,
+  .kw-table-wrap--wide .kw-table td {
+    font-size: 0.8125rem;
+    padding: 6px 8px;
+  }
+
+  .kw-table-wrap--wide .kw-table td.kw-text-right,
+  .kw-table--sticky-first td.kw-text-right {
+    white-space: nowrap;
+  }
+
+  #kw-movements-table-wrap td:nth-child(1),
+  #kw-movements-table-wrap td:nth-child(4) {
+    white-space: nowrap;
+  }
+
+  .kw-slot-card .kw-table td:first-child {
+    white-space: nowrap;
+  }
+}
+
+.kw-status-chip {
+  border-radius: 999px;
+  border: 1px solid #595959;
+  font-weight: 600;
+}
+
+.kw-status-chip--scheduled,
+.kw-status-chip--active,
+.kw-status-chip--open {
+  background-color: #e8f4fd;
+  border-color: #003865;
+  color: #003865;
+}
+
+.kw-status-chip--ended,
+.kw-status-chip--reopened {
+  background-color: #fff4e0;
+  border-color: #6b2f00;
+  color: #6b2f00;
+}
+
+.kw-status-chip--finalized,
+.kw-status-chip--fulfilled,
+.kw-status-chip--closed {
+  background-color: #e6f4e8;
+  border-color: #114217;
+  color: #114217;
+}
+
+.kw-status-chip--cancelled,
+.kw-status-chip--suspended {
+  background-color: #fdecea;
+  border-color: #7a0029;
+  color: #7a0029;
+}
+
+.kw-status-chip--default,
+.kw-status-chip--pending {
+  background-color: #f0f2f5;
+  border-color: #595959;
+  color: #2b2b2b;
+}
+
+.kw-badge-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: #f0f2f5;
+  color: #2b2b2b;
+  border: 1px solid #d4d4d4;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.kw-report-chip {
+  border: 1px solid #595959;
+}
+
+.kw-report-chip--emphasized {
+  border: 1px solid #003865;
+  background-color: #eef4fa;
+  color: #002b4d;
+}
+
+.kw-report-chip--emphasized .kw-report-chip__label,
+.kw-report-chip--emphasized .kw-report-chip__value {
+  color: #002b4d;
+}
+
+@media (max-width: 600px) {
+  .kw-report-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .kw-report-chip {
+    width: auto;
+    flex: 0 1 auto;
+  }
+}
+
+.kw-report-summary,
+.kw-report-kpi-grid,
+.kw-report-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.kw-report-metric {
+  background-color: #ffffff;
+  border: 1px solid #d4d4d4;
+  border-left: 3px solid #004e89;
+  border-radius: var(--kw-radius-md);
+}
+
+.kw-report-metric--emphasized {
+  background-color: #ffffff;
+  border: 1px solid #d4d4d4;
+  border-left: 3px solid #003865;
+}
+
+.kw-report-metric--emphasized .kw-report-metric__value {
+  color: #003865;
+}
+
+.kw-report-viewer .kw-table thead th {
+  background-color: #f5f5f5;
+  color: #1a1a1a;
+}
+
+.kw-report-viewer .kw-table td.kw-text-right,
+.kw-report-viewer .kw-table th.kw-text-right {
+  text-align: right;
+}
+
+.kw-fin-tile {
+  border: 1px solid #d4d4d4;
+  border-top: 1px solid #d4d4d4;
+  border-radius: var(--kw-radius-md);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.kw-stat-grid-4.kw-stat-grid-5 .kw-paper {
+  border: 1px solid #d4d4d4;
+}
+
+@media (max-width: 600px) {
+  .kw-stat-grid-4.kw-stat-grid-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .kw-stat-grid-4.kw-stat-grid-5 .kw-card-content.kw-row--md {
+    padding: 12px;
+    gap: 10px;
+  }
+}
+
+.kw-dialog .kw-input-box .kw-select {
+  padding-right: 32px;
+  text-overflow: ellipsis;
+}
+
+.kw-dialog .kw-input-box {
+  border: 1px solid #595959;
+  box-sizing: border-box;
+}
+
+.kw-dialog .kw-input-box::before {
+  border: 0;
+}
+
+.kw-dialog .kw-textarea {
+  border: 1px solid #595959;
+}
+
+#kw-generate-slots-dialog .kw-input-box,
+#kw-generate-slots-dialog .kw-select,
+#kw-generate-slots-dialog .kw-input {
+  height: 40px;
+  min-height: 40px;
+  box-sizing: border-box;
+}
+
+.kw-invite-url-box {
+  padding: 8px 12px;
+  border: 1px solid #d4d4d4;
+  border-radius: var(--kw-radius-sm);
+  background: #f8f9fa;
+  word-break: break-all;
+}
+
+.kw-sales-desk__qty-input {
+  width: 76px;
+  min-width: 72px;
+}
+
+.kw-custody-qty-input {
+  max-width: 110px;
+  margin-left: auto;
+}
+
+.kw-unit-page a.kw-btn--sm,
+.kw-unit-page button.kw-btn--sm,
+[data-kw-show-sell-panel] a.kw-btn--sm,
+[data-kw-show-sell-panel] button.kw-btn--sm {
+  min-height: 32px;
+  box-sizing: border-box;
+}
+
+.kw-fulfillment-history {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #d4d4d4;
+}
+
+.kw-unit-table-meta--inline {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: nowrap;
+}
+
+.kw-credits-footer {
+  padding: 12px 16px;
+  border: 1px solid #d4d4d4;
+  border-radius: var(--kw-radius-md);
+  background: #ffffff;
+  font-weight: 600;
+}
+
+.kw-hub-header .kw-switch-track {
+  border: 1px solid #595959;
+  background-color: #e0e0e0;
+}
+
+.kw-ss-card__header {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.kw-slot-card__actions {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #efefef;
+}
+
+@media (max-width: 600px) {
+  .kw-slot-grid {
+    margin: 0;
+    padding: 0;
+  }
+
+  .kw-slot-card {
+    width: 100%;
+    margin: 0;
+    box-sizing: border-box;
+  }
+}
+
+.kw-unit-page .kw-breadcrumbs__item,
+#kw-ss-shell-header .kw-breadcrumbs__item {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.kw-unit-page .kw-breadcrumbs__item + .kw-breadcrumbs__item::before,
+#kw-ss-shell-header .kw-breadcrumbs__item + .kw-breadcrumbs__item::before {
+  content: none;
+  margin: 0;
+}
+
+.kw-unit-page .kw-breadcrumbs__item:not(:last-child)::after,
+#kw-ss-shell-header .kw-breadcrumbs__item:not(:last-child)::after {
+  content: '/';
+  margin: 0 8px;
+  color: #4a4a4a;
+}

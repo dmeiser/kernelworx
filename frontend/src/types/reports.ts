@@ -50,6 +50,7 @@ export type ReportTableModel = {
   footer?: ReportCell[];
   align?: Array<'left' | 'center' | 'right'>;
   sheetName?: string;
+  emptyNote?: string;
 };
 
 export interface ReportUnit {

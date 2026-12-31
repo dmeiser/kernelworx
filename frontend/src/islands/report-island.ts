@@ -6,8 +6,8 @@ import {
   buildUnitSellerTabReport,
   buildUnitShowSellTabReport,
   buildUnitWeOweTabReport,
-  councilNeedBasisLabel,
   formatReportTitle,
+  titleCaseStatus,
   type ScoutReportTablesModel,
   type WeOweFilterValue,
 } from '../lib/reportBuilders';
@@ -115,19 +115,23 @@ function cellText(cell: ReportCell): string {
 function renderCells(
   table: ReportTableModel,
   cells: ReportCell[],
-  tag: 'td' | 'th',
   boldIdx: number,
 ): HTMLTableCellElement[] {
   return cells.map((cell, idx) => {
     const baseClass = alignClass(table, idx);
     const boldClass = idx === boldIdx ? 'kw-font-bold' : '';
     const className = [baseClass, boldClass].filter(Boolean).join(' ');
-    return el(tag, { ...(className ? { className } : {}), text: cellText(cell) });
+    return el('td', {
+      ...(className ? { className } : {}),
+      text: cellText(cell),
+      attrs: { 'data-label': table.headers[idx] },
+    });
   });
 }
 
 export function buildReportTableElement(table: ReportTableModel, boldHeader = ''): HTMLDivElement {
   const boldIdx = table.headers.indexOf(boldHeader);
+  const isWide = table.headers.length >= 9;
   const headCells = table.headers.map((header, idx) =>
     el('th', {
       ...(alignClass(table, idx) ? { className: alignClass(table, idx) } : {}),
@@ -135,19 +139,24 @@ export function buildReportTableElement(table: ReportTableModel, boldHeader = ''
       attrs: { scope: 'col' },
     }),
   );
-  const bodyRows = table.rows.map((row) => el('tr', { children: renderCells(table, row, 'td', boldIdx) }));
+  const bodyRows = table.rows.map((row) => el('tr', { children: renderCells(table, row, boldIdx) }));
   const sections: HTMLTableSectionElement[] = [el('thead', { children: [el('tr', { children: headCells })] })];
   sections.push(el('tbody', { children: bodyRows }));
   const tableChildren: HTMLTableSectionElement[] = [];
   tableChildren.push(sections[0]);
   if (table.footer) {
-    tableChildren.push(el('tfoot', { children: [el('tr', { children: renderCells(table, table.footer, 'td', -1) })] }));
+    tableChildren.push(el('tfoot', { children: [el('tr', { children: renderCells(table, table.footer, -1) })] }));
   }
   tableChildren.push(sections[1]);
   return el('div', {
-    className: 'kw-table-wrap',
+    className: isWide ? 'kw-table-wrap kw-table-wrap--wide' : 'kw-table-wrap',
     attrs: { tabindex: '0', role: 'region', 'aria-label': table.title },
-    children: [el('table', { className: 'kw-table', children: tableChildren })],
+    children: [
+      el('table', {
+        className: isWide ? 'kw-table kw-table--stack-mobile kw-table--sticky-first' : 'kw-table kw-table--stack-mobile',
+        children: tableChildren,
+      }),
+    ],
   });
 }
 
@@ -155,11 +164,26 @@ function buildQuietEmptyNote(text: string = EMPTY_TABLE_NOTE): HTMLParagraphElem
   return el('p', { className: 'kw-report-empty-note', text });
 }
 
-function tableSection(table: ReportTableModel, boldHeader = '', quietEmpty = false): HTMLElement {
+function appendWideTableHint(children: Node[], table: ReportTableModel): void {
+  if (table.headers.length < 9) return;
+  children.push(
+    el('p', {
+      className: 'kw-caption kw-text-muted kw-wide-table-hint',
+      text: 'Scroll horizontally to view all columns',
+    }),
+  );
+}
+
+function tableEmptyNoteText(table: ReportTableModel): string {
+  return table.emptyNote ?? EMPTY_TABLE_NOTE;
+}
+
+export function tableSection(table: ReportTableModel, boldHeader = '', quietEmpty = false): HTMLElement {
   const children: Node[] = [el('h6', { className: 'kw-h6', text: table.title })];
   if (quietEmpty && table.rows.length === 0) {
-    children.push(buildQuietEmptyNote());
+    children.push(buildQuietEmptyNote(tableEmptyNoteText(table)));
   } else {
+    appendWideTableHint(children, table);
     children.push(buildReportTableElement(table, boldHeader));
   }
   return el('section', {
@@ -273,22 +297,39 @@ function sumProductQuantity(order: NormalizedReportOrder, product: string): numb
   return order.lineItems.filter((item) => item.productName === product).reduce((sum, item) => sum + item.quantity, 0);
 }
 
-function buildProductCell(order: NormalizedReportOrder, product: string): HTMLTableCellElement {
+function stackDataLabel(label: string, stackMobile: boolean): Record<string, string> | undefined {
+  return stackMobile ? { 'data-label': label } : undefined;
+}
+
+function buildProductCell(
+  order: NormalizedReportOrder,
+  product: string,
+  stackMobile: boolean,
+): HTMLTableCellElement {
   const totalQuantity = sumProductQuantity(order, product);
   return el('td', {
     className: 'kw-text-center',
     text: totalQuantity > 0 ? String(totalQuantity) : '-',
+    attrs: stackDataLabel(product, stackMobile),
   });
 }
 
-function buildOrderRow(order: NormalizedReportOrder, allProducts: string[]): HTMLTableRowElement {
+function buildOrderRow(
+  order: NormalizedReportOrder,
+  allProducts: string[],
+  stackMobile: boolean,
+): HTMLTableRowElement {
   return el('tr', {
     children: [
-      el('td', { text: order.customerName }),
-      el('td', { text: formatPhone(order.customerPhone) }),
-      el('td', { children: [buildAddressCellContent(order.customerAddress)] }),
-      ...allProducts.map((product) => buildProductCell(order, product)),
-      el('td', { className: 'kw-text-right kw-font-bold', text: formatCents(order.totalAmountCents) }),
+      el('td', { text: order.customerName, attrs: stackDataLabel('Name', stackMobile) }),
+      el('td', { text: formatPhone(order.customerPhone), attrs: stackDataLabel('Phone', stackMobile) }),
+      el('td', { children: [buildAddressCellContent(order.customerAddress)], attrs: stackDataLabel('Address', stackMobile) }),
+      ...allProducts.map((product) => buildProductCell(order, product, stackMobile)),
+      el('td', {
+        className: 'kw-text-right kw-font-bold',
+        text: formatCents(order.totalAmountCents),
+        attrs: stackDataLabel('Total', stackMobile),
+      }),
     ],
   });
 }
@@ -308,15 +349,15 @@ function buildTableHead(allProducts: string[]): HTMLTableSectionElement {
   });
 }
 
-function buildOrdersTable(orders: NormalizedReportOrder[]): HTMLDivElement {
+function buildOrdersTable(orders: NormalizedReportOrder[], stackMobile: boolean): HTMLDivElement {
   const allProducts = getAllProducts(orders);
-  const rows = orders.map((order) => buildOrderRow(order, allProducts));
+  const rows = orders.map((order) => buildOrderRow(order, allProducts, stackMobile));
   return el('div', {
     className: 'kw-table-wrap',
     attrs: { tabindex: '0', role: 'region', 'aria-label': 'Campaign orders table' },
     children: [
       el('table', {
-        className: 'kw-table kw-table--compact',
+        className: stackMobile ? 'kw-table kw-table--compact kw-table--stack-mobile' : 'kw-table kw-table--compact',
         children: [buildTableHead(allProducts), el('tbody', { children: rows })],
       }),
     ],
@@ -496,7 +537,32 @@ function createIcsButtonElement(attrs: Record<string, string>): HTMLElement {
 }
 
 function buildShiftCalendarCell(icsAttrs: Record<string, string> | null): HTMLTableCellElement {
-  return icsAttrs ? el('td', { children: [createIcsButtonElement(icsAttrs)] }) : el('td', { text: '-' });
+  return icsAttrs
+    ? el('td', { attrs: { 'data-label': 'Calendar' }, children: [createIcsButtonElement(icsAttrs)] })
+    : el('td', { text: '-', attrs: { 'data-label': 'Calendar' } });
+}
+
+function scoutShiftStatusSlug(status: string): string {
+  const lower = status.toLowerCase();
+  if (lower === 'active') return 'active';
+  if (lower === 'cancelled') return 'cancelled';
+  return 'default';
+}
+
+function buildScoutShiftCell(cell: ReportCell, idx: number, label: string): HTMLTableCellElement {
+  const text = cellText(cell);
+  if (idx === 2) {
+    return el('td', {
+      attrs: { 'data-label': label },
+      children: [
+        el('span', {
+          className: `kw-status-chip kw-status-chip--${scoutShiftStatusSlug(text)}`,
+          text,
+        }),
+      ],
+    });
+  }
+  return el('td', { text, attrs: { 'data-label': label } });
 }
 
 function buildScoutShiftsTable(report: ScoutReportTablesModel): HTMLDivElement {
@@ -505,7 +571,7 @@ function buildScoutShiftsTable(report: ScoutReportTablesModel): HTMLDivElement {
     children: headers.map((header) => el('th', { text: header, attrs: { scope: 'col' } })),
   });
   const rows = report.shiftRows.map((shiftRow) => {
-    const cells = shiftRow.cells.map((cell) => el('td', { text: cellText(cell) }));
+    const cells = shiftRow.cells.map((cell, idx) => buildScoutShiftCell(cell, idx, headers[idx]));
     cells.push(buildShiftCalendarCell(shiftRow.icsAttrs));
     return el('tr', { children: cells });
   });
@@ -514,17 +580,18 @@ function buildScoutShiftsTable(report: ScoutReportTablesModel): HTMLDivElement {
     attrs: { tabindex: '0', role: 'region', 'aria-label': report.shiftsTable.title },
     children: [
       el('table', {
-        className: 'kw-table',
+        className: 'kw-table kw-table--stack-mobile',
         children: [el('thead', { children: [headRow] }), el('tbody', { children: rows })],
       }),
     ],
   });
 }
 
-function buildScoutShiftsSection(report: ScoutReportTablesModel): HTMLElement {
+export function buildScoutShiftsSection(report: ScoutReportTablesModel): HTMLElement {
   const heading = el('h6', { className: 'kw-h6', text: report.shiftsTable.title });
   if (report.shiftRows.length === 0) {
-    return el('section', { className: 'kw-report-table-section kw-stack', children: [heading, buildQuietEmptyNote()] });
+    const note = report.shiftsTable.emptyNote ?? EMPTY_TABLE_NOTE;
+    return el('section', { className: 'kw-report-table-section kw-stack', children: [heading, buildQuietEmptyNote(note)] });
   }
   return el('section', {
     className: 'kw-report-table-section kw-stack',
@@ -534,7 +601,14 @@ function buildScoutShiftsSection(report: ScoutReportTablesModel): HTMLElement {
 
 function versionOptionInfo(item: number | { versionNumber: number; status: string }): { value: string; label: string } {
   if (typeof item === 'number') return { value: String(item), label: `v${item}` };
-  return { value: String(item.versionNumber), label: `v${item.versionNumber} (${item.status})` };
+  return { value: String(item.versionNumber), label: `v${item.versionNumber} (${titleCaseStatus(item.status)})` };
+}
+
+function approvedVersionValue(versions: ShowAndSellDataset['availableFinalizationVersions']): string | null {
+  for (const item of arrOrEmpty(versions)) {
+    if (typeof item !== 'number' && item.status === 'APPROVED') return String(item.versionNumber);
+  }
+  return null;
 }
 
 export class KwReportViewer extends HTMLElement {
@@ -589,7 +663,7 @@ export class KwReportViewer extends HTMLElement {
     this.mode = parseViewerMode(this.getAttribute('data-mode'));
     this.showAndSellId = readAttrAny(this, ['data-show-and-sell-id', 'data-event-id']);
     this.canCalendar = this.getAttribute('data-can-calendar') === 'true';
-    this.tableExpanded = window.innerWidth >= DESKTOP_BREAKPOINT;
+    this.tableExpanded = Boolean(this.unitCampaignId) || window.innerWidth >= DESKTOP_BREAKPOINT;
     this.orders = [];
     this.ordersError = false;
     this.orderLines = [];
@@ -803,6 +877,13 @@ export class KwReportViewer extends HTMLElement {
     if (!this.selectedVersion || this.availableVersions.length === 0) {
       this.availableVersions = arrOrEmpty(data.availableFinalizationVersions);
     }
+    this.autoSelectApprovedVersion(data);
+  }
+
+  private autoSelectApprovedVersion(data: ShowAndSellDataset): void {
+    if (this.selectedVersion || data.event.status !== 'FINALIZED') return;
+    const approved = approvedVersionValue(data.availableFinalizationVersions);
+    if (approved !== null) this.selectedVersion = approved;
   }
 
   private handleShowAndSellFailure(err: unknown, signal: AbortSignal, startEpoch: number): void {
@@ -904,7 +985,7 @@ export class KwReportViewer extends HTMLElement {
     if (this.orders.length === 0) {
       return el('p', { className: 'kw-body2 kw-text-muted', text: 'No orders found for this campaign.' });
     }
-    return buildOrdersTable(this.orders);
+    return buildOrdersTable(this.orders, Boolean(this.unitCampaignId));
   }
 
   private buildTableSection(): HTMLDivElement {
@@ -1144,7 +1225,7 @@ export class KwReportViewer extends HTMLElement {
     const sellerCsvBtn = buildActionButton('Download Seller CSV', 'download-seller-csv', () =>
       downloadTableAsCSV(model.summaryCsvTable),
     );
-    const sellerXlsxBtn = buildActionButton('Download XLSX', 'download-seller-xlsx', () =>
+    const sellerXlsxBtn = buildActionButton('Download Seller & Orders XLSX', 'download-seller-xlsx', () =>
       void this.handleModelXlsx(model.xlsxTables, model.fileName),
     );
     const orderCsvBtn = buildActionButton('Download Order Details CSV', 'download-order-details-csv', () =>
@@ -1166,7 +1247,7 @@ export class KwReportViewer extends HTMLElement {
     const model = buildUnitInventoryTabReport(ds, this.orderLines);
     const basisChip = el('div', {
       className: 'kw-report-chip kw-report-chip--basis',
-      text: `Primary Basis: ${councilNeedBasisLabel(ds.unit.councilNeedBasis)}`,
+      text: `Primary Basis: ${model.basisShortLabel}`,
       attrs: { 'data-testid': 'council-need-basis-chip' },
     });
     const csvBtn = buildActionButton('Download CSV', 'download-inventory-csv', () =>
@@ -1337,7 +1418,7 @@ export class KwReportViewer extends HTMLElement {
 
   private renderCampaignMode(): void {
     const children: Node[] = [buildAboutSection()];
-    if (window.innerWidth < DESKTOP_BREAKPOINT) {
+    if (!this.unitCampaignId && window.innerWidth < DESKTOP_BREAKPOINT) {
       children.push(buildMobileWarning());
     }
     children.push(this.buildTableSection());

@@ -7,6 +7,8 @@ import * as reportExport from '../lib/reportExport';
 import * as bridge from '../shell/htmxBridge';
 import {
   buildReportTableElement,
+  buildScoutShiftsSection,
+  tableSection,
   KwIcsButton,
   KwPrintSheets,
   KwReportViewer,
@@ -376,6 +378,85 @@ describe('islands/report-island', () => {
     const plainWrap = buildReportTableElement(plain, 'Other');
     expect(plainWrap.querySelector('tfoot')).toBeNull();
     expect(plainWrap.querySelector('tbody td')!.hasAttribute('class')).toBe(false);
+    expect(plainWrap.querySelector('table')!.className).toBe('kw-table kw-table--stack-mobile');
+    expect(plainWrap.querySelector('tbody td')!.getAttribute('data-label')).toBe('H');
+    expect(firstRowCells[2].getAttribute('data-label')).toBe('Amount');
+    expect(wrap.querySelector('tfoot td')!.getAttribute('data-label')).toBe('Name');
+
+    const wideTable: ReportTableModel = {
+      id: 'w',
+      title: 'Wide Table',
+      fileName: 'wide',
+      headers: Array.from({ length: 9 }, (_, i) => `Col ${i + 1}`),
+      rows: [Array.from({ length: 9 }, (_, i) => i)],
+      emptyNote: 'Nothing wide here.',
+    };
+    const wideWrap = buildReportTableElement(wideTable);
+    expect(wideWrap.classList.contains('kw-table-wrap--wide')).toBe(true);
+    expect(wideWrap.querySelector('table')!.classList.contains('kw-table--sticky-first')).toBe(true);
+    expect(wideWrap.querySelector('table')!.classList.contains('kw-table--stack-mobile')).toBe(true);
+    expect(wideWrap.querySelector('td')!.getAttribute('data-label')).toBe('Col 1');
+
+    const wideSec = tableSection(wideTable, '', false);
+    expect(wideSec.querySelector('.kw-wide-table-hint')?.textContent).toBe(
+      'Scroll horizontally to view all columns',
+    );
+    const narrowEmptyCustom = tableSection({ ...plain, rows: [], emptyNote: 'Custom empty note' }, '', true);
+    expect(narrowEmptyCustom.querySelector('.kw-report-empty-note')!.textContent).toBe('Custom empty note');
+    const narrowEmptyDefault = tableSection({ ...plain, rows: [] }, '', true);
+    expect(narrowEmptyDefault.querySelector('.kw-report-empty-note')!.textContent).toBe(
+      'No entries to display for this section.',
+    );
+    expect(narrowEmptyDefault.querySelector('.kw-wide-table-hint')).toBeNull();
+
+    const baseReport = {
+      summary: [],
+      individualSalesTable: plain,
+      approvedCreditsTable: plain,
+      pendingHoursTable: plain,
+      custodyTable: plain,
+      csvTables: [],
+      xlsxTables: [],
+      fileName: 'f',
+    };
+    const customShifts = buildScoutShiftsSection({
+      ...baseReport,
+      shiftsTable: { ...plain, title: 'Shifts', emptyNote: 'No Show & Sell shifts signed up yet.' },
+      shiftRows: [],
+    });
+    expect(customShifts.querySelector('.kw-report-empty-note')!.textContent).toBe(
+      'No Show & Sell shifts signed up yet.',
+    );
+    const defaultShifts = buildScoutShiftsSection({
+      ...baseReport,
+      shiftsTable: { ...plain, title: 'Shifts' },
+      shiftRows: [],
+    });
+    expect(defaultShifts.querySelector('.kw-report-empty-note')!.textContent).toBe(
+      'No entries to display for this section.',
+    );
+
+    const renderedShifts = buildScoutShiftsSection({
+      ...baseReport,
+      shiftsTable: { ...plain, title: 'Shifts', headers: ['Event', 'Shift', 'Status', 'Confirmed Min'] },
+      shiftRows: [
+        { cells: ['Booth', 'Morning', 'Active', 30], icsAttrs: null },
+        { cells: ['Booth 2', 'Afternoon', 'Cancelled', 0], icsAttrs: null },
+        { cells: ['Booth 3', '', 'Removed', 10], icsAttrs: { 'data-label': 'Download .ics' } },
+      ],
+    });
+    expect(renderedShifts.querySelector('table')!.classList.contains('kw-table--stack-mobile')).toBe(true);
+    expect(renderedShifts.querySelector('.kw-status-chip--active')!.textContent).toBe('Active');
+    expect(renderedShifts.querySelector('.kw-status-chip--cancelled')!.textContent).toBe('Cancelled');
+    expect(renderedShifts.querySelector('.kw-status-chip--default')!.textContent).toBe('Removed');
+    const bodyCells = renderedShifts.querySelectorAll('tbody tr')[0]!.querySelectorAll('td');
+    expect(Array.from(bodyCells).map((td) => td.getAttribute('data-label'))).toEqual([
+      'Event',
+      'Shift',
+      'Status',
+      'Confirmed Min',
+      'Calendar',
+    ]);
   });
 
   it('keeps default campaign DOM unchanged even with whitespace unit-campaign-id and handles explicit campaign mode', async () => {
@@ -1305,7 +1386,7 @@ describe('report-island extended modes', () => {
     expect(select.closest('label')!.textContent).toContain('Snapshot Version');
     const options = Array.from(select.options);
     expect(options[0].textContent).toBe('Live / Current');
-    expect(options.map((o) => o.textContent)).toEqual(['Live / Current', 'v3', 'v2 (APPROVED)']);
+    expect(options.map((o) => o.textContent)).toEqual(['Live / Current', 'v3', 'v2 (Approved)']);
     expect(options[0].selected).toBe(true);
 
     select.value = '2';
@@ -1314,7 +1395,7 @@ describe('report-island extended modes', () => {
       expect(requested).toContain('/api/v1/datasets/show-and-sells/EV%231/dataset?finalizationVersion=2'),
     );
     await vi.waitFor(() => expect(node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!.value).toBe('2'));
-    expect(node.textContent).toContain('APPROVED / v2');
+    expect(node.textContent).toContain('Approved (Snapshot v2)');
 
     // Change back to Live / Current
     const select2 = node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
@@ -1802,8 +1883,8 @@ describe('report-island round 2 hardening', () => {
     const select1 = node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
     expect(Array.from(select1.options).map((o) => o.textContent)).toEqual([
       'Live / Current',
-      'v2 (SUSPENDED)',
-      'v1 (APPROVED)',
+      'v2 (Suspended)',
+      'v1 (Approved)',
     ]);
 
     select1.value = '2';
@@ -1812,8 +1893,8 @@ describe('report-island round 2 hardening', () => {
     const select2 = node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
     expect(Array.from(select2.options).map((o) => o.textContent)).toEqual([
       'Live / Current',
-      'v2 (SUSPENDED)',
-      'v1 (APPROVED)',
+      'v2 (Suspended)',
+      'v1 (Approved)',
     ]);
   });
 
@@ -2380,14 +2461,19 @@ describe('Phase 10 report island modes', () => {
     // Tab 1 Show & Sell
     expect(testIdBtn(node, 'unit-report-tab-show-sell').getAttribute('aria-pressed')).toBe('true');
     const chipsText = node.querySelector('.kw-report-chips')!.textContent ?? '';
-    expect(chipsText).toContain('Total Pool');
-    expect(chipsText).toContain('Total Sales');
+    expect(chipsText).toContain('Approved Pool');
+    expect(chipsText).toContain('Recorded Sales');
     expect(chipsText).toContain('Confirmed Minutes');
     const ssWrap = node.querySelector('.kw-table-wrap')!;
+    expect(ssWrap.classList.contains('kw-table-wrap--wide')).toBe(true);
+    expect(ssWrap.querySelector('table')!.classList.contains('kw-table--sticky-first')).toBe(true);
+    expect(node.querySelector('.kw-wide-table-hint')?.textContent).toBe(
+      'Scroll horizontally to view all columns',
+    );
     expect(tableHeaders(ssWrap)).toEqual([
       'Location',
       'Status',
-      'Sales',
+      'Sale Count',
       'Pool',
       'Expected Cash',
       'Actual Cash',
@@ -2414,12 +2500,14 @@ describe('Phase 10 report island modes', () => {
     expect(sellerSections[0].querySelector('h6')!.textContent).toBe('Seller summaries');
     expect(sellerSections[1].querySelector('h6')!.textContent).toBe('Order details');
     expect(tableHeaders(sellerSections[0])).toHaveLength(6);
+    expect(testIdBtn(node, 'download-seller-xlsx').textContent).toBe('Download Seller & Orders XLSX');
     expect(tableHeaders(sellerSections[1])).toEqual([
+      'Order',
       'Order Date',
       'Seller',
       'Product',
       'Qty',
-      'Fulfilled',
+      'Fulfilled Qty',
       'Unit Price',
       'Subtotal',
     ]);
@@ -2441,7 +2529,9 @@ describe('Phase 10 report island modes', () => {
 
     // Tab 3 Inventory & Council Needs
     testIdBtn(node, 'unit-report-tab-inventory').click();
-    expect(node.querySelector('[data-testid="council-need-basis-chip"]')!.textContent).toContain('Primary Basis');
+    expect(node.querySelector('[data-testid="council-need-basis-chip"]')!.textContent).toBe(
+      'Primary Basis: Physical Stock',
+    );
     const invSections = node.querySelectorAll('.kw-report-table-section');
     expect(invSections).toHaveLength(2);
     expect(tableHeaders(invSections[0])).toHaveLength(14);
@@ -2920,5 +3010,139 @@ describe('Phase 10 report island modes', () => {
     expect(rows[1].querySelectorAll('td')[4].textContent).toBe('-');
     expect(rows[2].querySelectorAll('kw-ics-button')).toHaveLength(0);
     expect(rows[2].querySelectorAll('td')[4].textContent).toBe('-');
+  });
+});
+
+describe('Phase-Polish-FE report island behaviors', () => {
+  beforeEach(() => {
+    registerReportIslands();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('expands joined campaign orders by default on mobile without warning and stacks All Orders cells', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes('/orders')) {
+        return new Response(
+          JSON.stringify({
+            orders: [
+              {
+                orderId: 'o1',
+                customerName: 'Joined Buyer',
+                customerPhone: '3035550100',
+                totalAmountCents: 1500,
+                lineItems: [{ productId: 'p1', productName: 'Caramel', quantity: 1, pricePerUnitCents: 1500 }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          campaign: { campaignId: 'camp-j', unitCampaignId: 'UC-1' },
+          products: [],
+          orders: [],
+          custody: [],
+          creditSummary: null,
+          mySignups: [],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'campaign');
+    node.setAttribute('data-campaign-id', 'camp-j');
+    node.setAttribute('data-unit-campaign-id', 'UC-1');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.textContent).toContain('Joined Buyer'));
+    expect(node.querySelector('.kw-reports-mobile-note')).toBeNull();
+    expect(node.textContent).not.toContain('please use a larger screen');
+    expect(node.textContent).toContain('Hide Order Table');
+    const table = node.querySelector('table.kw-table--stack-mobile')!;
+    expect(table).not.toBeNull();
+    const labels = Array.from(table.querySelectorAll('tbody td')).map((td) => td.getAttribute('data-label'));
+    expect(labels).toEqual(['Name', 'Phone', 'Address', 'Caramel', 'Total']);
+
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    const unjoined = document.createElement('kw-report-viewer');
+    unjoined.setAttribute('data-mode', 'campaign');
+    unjoined.setAttribute('data-campaign-id', 'camp-u');
+    document.body.appendChild(unjoined);
+    await vi.waitFor(() => expect(unjoined.querySelector('table.kw-table--compact')).not.toBeNull());
+    expect(unjoined.querySelector('table.kw-table--compact')!.classList.contains('kw-table--stack-mobile')).toBe(false);
+    expect(unjoined.querySelector('tbody td')!.hasAttribute('data-label')).toBe(false);
+  });
+
+  it('auto-selects the approved snapshot for finalized live datasets and leaves live when none is approved', async () => {
+    const finalizedBase = {
+      mode: 'live',
+      unit: { unitId: 'U1', displayName: 'Pack', councilNeedBasis: 'PHYSICAL_STOCK' },
+      unitCampaign: { unitCampaignId: 'UC1', campaignName: 'Fall' },
+      event: {
+        showAndSellId: 'EVF',
+        locationName: 'Final Booth',
+        startAt: '2026-07-15T15:00:00Z',
+        endAt: '2026-07-15T19:00:00Z',
+        status: 'FINALIZED',
+        version: 9,
+      },
+      products: [],
+      members: [],
+      sales: [],
+      signups: [],
+      allocations: [],
+      finalizations: [
+        { versionNumber: 1, status: 'APPROVED', wholePoolCents: 0, showAndSellId: 'EVF', credits: [], returnLines: [] },
+      ],
+      availableFinalizationVersions: [
+        3,
+        { versionNumber: 2, status: 'SUSPENDED' },
+        { versionNumber: 1, status: 'APPROVED' },
+      ],
+    };
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      const u = String(url);
+      const ds = u.includes('EV-NONE')
+        ? { ...finalizedBase, event: { ...finalizedBase.event, showAndSellId: 'EV-NONE' }, availableFinalizationVersions: [{ versionNumber: 2, status: 'SUSPENDED' }] }
+        : finalizedBase;
+      return new Response(JSON.stringify(ds), { status: 200 });
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'show-and-sell');
+    node.setAttribute('data-show-and-sell-id', 'EVF');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelectorAll('.kw-report-metric')).toHaveLength(7));
+    const select = node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      'Live / Current',
+      'v3',
+      'v2 (Suspended)',
+      'v1 (Approved)',
+    ]);
+    expect(select.value).toBe('1');
+    expect(node.textContent).toContain('Finalized (Snapshot v1)');
+    expect(bridge.authenticatedFetch).toHaveBeenCalledWith(
+      '/api/v1/datasets/show-and-sells/EVF/dataset',
+      expect.any(Object),
+    );
+
+    const noneNode = document.createElement('kw-report-viewer');
+    noneNode.setAttribute('data-mode', 'show-and-sell');
+    noneNode.setAttribute('data-show-and-sell-id', 'EV-NONE');
+    document.body.appendChild(noneNode);
+    await vi.waitFor(() => expect(noneNode.querySelectorAll('.kw-report-metric')).toHaveLength(7));
+    expect(noneNode.querySelector<HTMLSelectElement>('[data-snapshot-select]')!.value).toBe('');
   });
 });
