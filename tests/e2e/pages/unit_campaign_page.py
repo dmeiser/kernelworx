@@ -32,11 +32,16 @@ Selector notes (mirroring :mod:`tests.e2e.pages.units_page`):
   Product select), an optional *Reason* field, and a single submit — see
   :meth:`UnitCampaignPage.receive_inventory_batch` and
   :meth:`UnitCampaignPage.issue_stock_batch`.
-* Custody and order cards are MUI ``Stack`` sections whose header is a
-  ``Typography`` with ``variant="subtitle1"`` (which renders as an ``<h6>``;
-  the locator accepts ``h6`` or ``p`` for variant-mapping robustness); card
-  contents are reached through ``xpath=ancestor::div[1]`` from the header —
-  the same pattern as the invite and membership rows in ``units_page``.
+* Scout custody is a compact table (``table[aria-label="Scout custody
+  balances"]``) with one ``<tr>`` per scout: the seller's display name, the
+  total held, one ``"{productName}: {qty}"`` chip per held product, and the
+  *Issue More* / *Return Stock* icon actions; the return flow is the *Return
+  Stock* dialog (mutation ``ReturnStockFromScout``).
+* Order cards are MUI ``Stack`` sections whose header is a ``Typography``
+  with ``variant="subtitle1"`` (which renders as an ``<h6>``; the locator
+  accepts ``h6`` or ``p`` for variant-mapping robustness); card contents are
+  reached through ``xpath=ancestor::div[1]`` from the header — the same
+  pattern as the invite and membership rows in ``units_page``.
 * MUI ``Select`` options render ``role="option"`` listbox entries; the
   combobox is reached by its associated label (``get_by_role("combobox",
   name=...)``).
@@ -90,7 +95,7 @@ class UnitCampaignPage(BasePage):
     * **Stock** (:attr:`TAB_STOCK`, the default) — the product positions table
       ONLY: every §4.1 metric plus BOTH council-need readings in the expanded
       twelve-column view, six columns in the compact default.
-    * **Scout Custody** (:attr:`TAB_CUSTODY`) — the scout custody cards
+    * **Scout Custody** (:attr:`TAB_CUSTODY`) — the scout custody table rows
       (issue / return-to-unit-stock).  These moved OFF the positions tab, so
       every custody helper pins this tab first and every positions helper pins
       :attr:`TAB_STOCK` first.
@@ -193,7 +198,10 @@ class UnitCampaignPage(BasePage):
     _DELTA_LABEL: str = "Delta"
     _REASON_LABEL: str = "Reason"
 
-    # Scout custody (ScoutCustodySection.tsx).
+    # Scout custody (ScoutCustodySection.tsx): a compact table (one row per
+    # scout) whose actions are the *Issue More* / *Return Stock* icon buttons;
+    # the return flow is the "Return Stock" dialog (mutation
+    # ReturnStockFromScout).
     _ISSUE_BTN: str = "Issue Stock to Scout"
     _ISSUE_DIALOG_TITLE: str = "Issue Stock to Scout"
     _SCOUT_LABEL: str = "Scout"
@@ -202,9 +210,12 @@ class UnitCampaignPage(BasePage):
     # IssueStockBatchToScout.
     _BATCH_ISSUE_QTY_TEMPLATE: str = "Quantity to issue for {product_name}"
     _ISSUE_SUBMIT_BTN: str = "Issue Stock"
-    _RETURN_BTN: str = "Return to Unit stock"
+    _CUSTODY_TABLE_LABEL: str = "Scout custody balances"
+    _RETURN_STOCK_ROW_BTN: str = "Return Stock"
+    _RETURN_DIALOG_TITLE: str = "Return Stock"
+    # The return dialog's per-product field template and its submit button.
     _RETURN_FIELD_TEMPLATE: str = "{product_name} to return"
-    _IN_CUSTODY_SUFFIX: str = "in custody"
+    _RETURN_BTN: str = "Return to Unit stock"
 
     # Movement history (InventoryMovementsSection.tsx).  Row cells: Timestamp,
     # Type, Product, Change, Reason, Actor.
@@ -347,9 +358,9 @@ class UnitCampaignPage(BasePage):
         """Land on *label*'s tab, clicking only when it is not already selected.
 
         Every section reader pins its own tab first: the redesign moved the
-        scout custody cards onto a dedicated :attr:`TAB_CUSTODY` tab and made
+        scout custody table onto a dedicated :attr:`TAB_CUSTODY` tab and made
         the active tab URL-persistent, so a helper reading a positions metric
-        or a custody card can no longer assume the caller navigated there.
+        or a custody row can no longer assume the caller navigated there.
 
         The MUI ``aria-selected`` attribute is the oracle rather than the URL
         parameter (the parameter can lag a click), and skipping the click when
@@ -439,10 +450,10 @@ class UnitCampaignPage(BasePage):
         """Return the positions-table row whose product cell is *product_name*.
 
         The positions table is the only table rendered on the Stock tab (the
-        custody cards are ``Stack`` sections on their own tab), so filtering
-        body rows by the exact product name is unambiguous.  The row is
-        looked up after pinning :attr:`TAB_STOCK`, because the ledger writes
-        and the custody helpers move between the two tabs.
+        custody table is on its own tab), so filtering body rows by the exact
+        product name is unambiguous.  The row is looked up after pinning
+        :attr:`TAB_STOCK`, because the ledger writes and the custody helpers
+        move between the two tabs.
 
         Args:
             product_name: Exact product name (case-sensitive).
@@ -727,28 +738,31 @@ class UnitCampaignPage(BasePage):
     # ------------------------------------------------------------------
 
     def custody_card(self, seller_name: str) -> Locator:
-        """Return the custody card stack for *seller_name*.
+        """Return *seller_name*'s custody-table row locator.
 
-        Each card's header is a ``Typography`` (``subtitle1`` renders an
-        ``<h6>``) reading ``"{sellerName} · {totalQty} in custody"``; the
-        card's first ancestor div is the Stack carrying the header, the
-        per-product rows, and the return form.
+        The Scout Custody tab renders one row per scout holding stock in
+        ``table[aria-label="Scout custody balances"]``: cell 0 the seller's
+        display name, cell 1 the *Total Held* integer, cell 2 the
+        ``"{productName}: {qty}"`` chips, and cell 3 the *Issue More* /
+        *Return Stock* icon actions.  The method name is kept so every
+        existing caller keeps working; it now resolves the row, not a card
+        stack.
 
-        The cards live on :attr:`TAB_CUSTODY`, which this pins first: the
+        The table lives on :attr:`TAB_CUSTODY`, which this pins first: the
         ledger writes and the positions readers move between the two tabs.
 
         Args:
-            seller_name: Seller profile name shown on the card.
+            seller_name: Seller profile name shown on the row.
         """
         self._ensure_tab(self.TAB_CUSTODY)
-        header = self.page.locator("h6, p").filter(has_text=seller_name).filter(has_text=self._IN_CUSTODY_SUFFIX).first
-        return header.locator("xpath=ancestor::div[1]")
+        rows = self.page.locator(f'table[aria-label="{self._CUSTODY_TABLE_LABEL}"] tbody tr')
+        return rows.filter(has_text=seller_name).first
 
     def has_custody_card(self, seller_name: str) -> bool:
-        """Return ``True`` when a custody card for *seller_name* is visible.
+        """Return ``True`` when *seller_name*'s custody row is visible.
 
         Args:
-            seller_name: Seller profile name shown on the card.
+            seller_name: Seller profile name shown on the row.
         """
         return self.custody_card(seller_name).is_visible()
 
@@ -759,46 +773,38 @@ class UnitCampaignPage(BasePage):
         return empty.first.is_visible()
 
     def custody_total(self, seller_name: str) -> int:
-        """Return the stock total shown on *seller_name*'s custody card header.
+        """Return the *Total Held* quantity on *seller_name*'s custody row.
 
-        The header reads ``"{sellerName} · {totalQty} in custody"``; this parses
-        the integer between the seller name and the suffix.
+        Cell index 1 of the row carries the ``totalQty`` integer.
 
         Args:
-            seller_name: Seller profile name shown on the card.
+            seller_name: Seller profile name shown on the row.
 
         Returns:
-            The card's total custody quantity.
+            The row's total custody quantity.
         """
-        self._ensure_tab(self.TAB_CUSTODY)
-        header = (
-            self.page.locator("h6, p")
-            .filter(has_text=seller_name)
-            .filter(has_text=self._IN_CUSTODY_SUFFIX)
-            .first.inner_text()
-        )
-        match = re.search(r"(\d+)\s*" + re.escape(self._IN_CUSTODY_SUFFIX), header)
-        assert match, f"Custody header {header!r} does not carry a quantity"
-        return int(match.group(1))
+        cell = self.custody_card(seller_name).locator("td").nth(1)
+        return int(cell.inner_text().strip())
 
     def custody_product_qty(self, seller_name: str, product_name: str) -> int | None:
         """Return *seller_name*'s custody quantity for *product_name*, or None.
 
-        Each custody card lists one ``"{productName}: {qty}"`` line per product
-        the scout holds (a ``Typography`` body2 row).
+        Cell index 2 of the row carries one ``"{productName}: {qty}"`` chip per
+        product the scout holds; this regex-matches *product_name*'s chip and
+        returns its quantity.
 
         Args:
-            seller_name: Seller profile name shown on the card.
-            product_name: Product name substring on the card's line.
+            seller_name: Seller profile name shown on the row.
+            product_name: Product name prefix of the chip.
 
         Returns:
-            The quantity, or ``None`` when the card holds no such product.
+            The quantity, or ``None`` when the row holds no such product.
         """
-        line = self.custody_card(seller_name).locator("p").filter(has_text=product_name).first
-        if not line.is_visible():
+        row = self.custody_card(seller_name)
+        cell = row.locator("td").nth(2)
+        if not cell.is_visible():
             return None
-        text = line.inner_text()
-        match = re.search(r":\s*(\d+)\s*$", text)
+        match = re.search(re.escape(product_name) + r":\s*(\d+)", cell.inner_text())
         return int(match.group(1)) if match else None
 
     def issue_stock_batch(self, seller_name: str, items: dict[str, int], reason: str = "") -> None:
@@ -816,7 +822,7 @@ class UnitCampaignPage(BasePage):
         per product), the dialog is driven on :attr:`TAB_CUSTODY`, and each
         product's new balance is asserted back on :attr:`TAB_STOCK` — so this
         method leaves the page on :attr:`TAB_STOCK` and a caller that then
-        reads a custody card must switch to :attr:`TAB_CUSTODY` (or call a
+        reads a custody row must switch to :attr:`TAB_CUSTODY` (or call a
         custody helper, which pins it).
 
         Args:
@@ -867,20 +873,21 @@ class UnitCampaignPage(BasePage):
         self.issue_stock_batch(seller_name, {product_name: quantity}, reason=reason)
 
     def return_to_unit_stock(self, seller_name: str, product_name: str, quantity: int, reason: str = "") -> None:
-        """Return stock from a scout through the card's inline return form.
+        """Return stock from a scout through the row's *Return Stock* dialog.
 
-        Fills *seller_name*'s ``"{productName} to return"`` field (and an
-        optional reason), clicks *Return to Unit stock* once, and waits for the
-        refetched snapshot.  The form validates the whole batch before
-        submitting — an over-custody or malformed quantity is refused locally.
+        Clicks *seller_name*'s row *Return Stock* action, fills the dialog's
+        ``"{productName} to return"`` field (and an optional reason), clicks
+        *Return to Unit stock* once, and waits for the refetched snapshot.  The
+        dialog validates the whole batch before submitting — an over-custody or
+        malformed quantity is refused locally.
 
         Like :meth:`issue_stock` this crosses both tabs (pre-write balance on
-        :attr:`TAB_STOCK`, the card's form on :attr:`TAB_CUSTODY`, the
+        :attr:`TAB_STOCK`, the row's dialog on :attr:`TAB_CUSTODY`, the
         post-write assertion back on :attr:`TAB_STOCK`), so it leaves the page
         on :attr:`TAB_STOCK`.
 
         Args:
-            seller_name: Seller profile name shown on the custody card.
+            seller_name: Seller profile name shown on the custody row.
             product_name: Product name the scout holds in custody.
             quantity: Units returned (at least 1, at most the custody balance).
             reason: Optional free-text reason recorded with the movements.
@@ -889,16 +896,15 @@ class UnitCampaignPage(BasePage):
         self._ensure_tab(self.TAB_CUSTODY)
         card = self.custody_card(seller_name)
         expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-        field = card.get_by_label(self._RETURN_FIELD_TEMPLATE.format(product_name=product_name))
+        card.get_by_role("button", name=self._RETURN_STOCK_ROW_BTN, exact=True).click()
+        dialog = self.wait_for_dialog(self._RETURN_DIALOG_TITLE)
+        field = dialog.get_by_label(self._RETURN_FIELD_TEMPLATE.format(product_name=product_name), exact=True)
         expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         field.fill(str(quantity))
         if reason:
-            card.get_by_label(self._REASON_LABEL).fill(reason)
-        # The inline form has no dialog; the mutation's GraphQL response is
-        # awaited directly, then the refetched snapshot settles.
-        button = card.get_by_role("button", name=self._RETURN_BTN, exact=True)
-        self._await_inventory_write(button.click, "ReturnStockFromScout")
-        self.wait_for_loading()
+            dialog.get_by_label(self._REASON_LABEL).fill(reason)
+        submit = self._submit_dialog(self._RETURN_DIALOG_TITLE, self._RETURN_BTN)
+        self._wait_write_settled(dialog, submit, "ReturnStockFromScout")
         self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected_physical)
 
     # ------------------------------------------------------------------

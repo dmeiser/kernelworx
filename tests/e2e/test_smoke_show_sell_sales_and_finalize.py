@@ -899,9 +899,12 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     event (``[base-3h, base-1h)``, sequential) allocates 3 more, over-assigning
     the 4 sellable boxes and warning ``Caramel: sellable 4, total assigned 6,
     overage 2``.  Four scouts confirm 180/60/60/60 minutes; the morning sale
-    is a two-box immediate CASH sale (Nora Cash, 2 Caramel, $60 — mirroring
-    the live morning oracle's stock shape), so finalization settles the stock
-    to physical 2 / sellable 2, splits the $60 pool by confirmed minutes into
+    is a two-box immediate CASH sale — a nameless *Walk-up* buyer, 2 Caramel,
+    $60, mirroring the live morning oracle's stock shape — recorded through
+    the Sales Desk's *Tallied Totals* batch panel (``save_tallied_sales``);
+    ``record_sale`` stays exercised by the subsequent named-buyer / We Owe /
+    Other-payment tests.  Finalization settles the stock to physical 2 /
+    sellable 2, splits the $60 pool by confirmed minutes into
     $30/$10/$10/$10 credits, and automatically reduces the afternoon's
     allocation from 3 to 2 with the AUTOMATIC_ALLOCATION_REDUCTION warning.
     """
@@ -1046,12 +1049,33 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
         sched.confirm_work(scout["name"], "Sales Shift", minutes)
     assert sched.work_total_minutes() == 360
 
-    # The morning sale: a two-box immediate CASH sale (Nora Cash, 2 Caramel,
+    # The morning sale: a two-box immediate CASH Walk-up sale (2 Caramel,
     # $60) — the live morning oracle's stock shape: physical drops 4 -> 2 at
     # the sale itself and the morning allocation's sold quantity rises to 2.
+    # The batch panel records it as the nameless Walk-up buyer; the Record
+    # Sale dialog stays covered by the later named-buyer / We Owe / Other
+    # -payment tests.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    sales.record_sale({"Caramel": (2, 0)}, buyer_name="Nora Cash", payment_label="Cash")
-    row = sales.sale_row_text("Nora Cash")
+    # The rebuilt Sales Desk batch panel: the mode toggle and the tallied grid
+    # render on every event open for sales — this ENDED morning event included
+    # (ACTIVE / ENDED / REOPENED all show the panel).  Switching modes is a
+    # pure client-side toggle, so it must not move a single number before the
+    # sale below; the sale itself rides the Tallied Totals batch panel
+    # (save_tallied_sales), whose "Caramel — Cash" grid cell carries the
+    # quantity and whose single Save submits the Walk-up sale.
+    expect(sales.get_by_role_button(sales._TALLIED_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+    expect(sales.get_by_role_button(sales._SPREADSHEET_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+    assert sales.has_tallied_sales_table(), "The Tallied Totals grid must render on the Sales Desk"
+    sales.switch_sales_entry_mode(sales._SPREADSHEET_MODE_BTN)
+    expect(sales.page.locator(f'table[aria-label="{ShowAndSellSalesPage._SPREADSHEET_TABLE_LABEL}"]')).to_be_visible(
+        timeout=_ROW_TIMEOUT_MS
+    )
+    sales.switch_sales_entry_mode(sales._TALLIED_MODE_BTN)
+    expect(sales.page.locator(f'table[aria-label="{ShowAndSellSalesPage._TALLIED_TABLE_LABEL}"]')).to_be_visible(
+        timeout=_ROW_TIMEOUT_MS
+    )
+    sales.save_tallied_sales([("Caramel", "Cash", 2)])
+    row = sales.sale_row_text("Walk-up")
     assert "· Cash · $60.00" in row, f"Sale row must carry the cash snapshot and total: {row!r}"
     assert "Caramel × 2" in row, f"Sale row must carry the product line: {row!r}"
     assert "owed" not in row, f"An immediate sale carries no owed suffix: {row!r}"

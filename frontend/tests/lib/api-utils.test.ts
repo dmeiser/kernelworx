@@ -10,6 +10,7 @@ import {
   isForbiddenError,
   isNotFoundError,
   isValidationError,
+  isDefinitivePreCommitRejection,
   formatDate,
   formatCurrency,
   parseNumber,
@@ -517,6 +518,35 @@ describe('lib/api-utils', () => {
     });
   });
 
+
+  describe('isDefinitivePreCommitRejection', () => {
+    const gqlErr = (fields: Record<string, unknown>): ApolloLikeError => ({
+      name: 'CombinedGraphQLErrors',
+      message: 'err',
+      errors: [{ message: 'err', ...fields } as GraphQLFormattedError],
+    });
+
+    it('returns true for known pre-commit backend rejection codes across AppSync shapes', () => {
+      expect(isDefinitivePreCommitRejection(gqlErr({ errorInfo: { errorCode: 'CONFLICT' } }))).toBe(true);
+      expect(isDefinitivePreCommitRejection(gqlErr({ extensions: { errorCode: 'RESOURCE_BUSY' } }))).toBe(true);
+      expect(isDefinitivePreCommitRejection(gqlErr({ extensions: { errorCode: 'INVALID_INPUT' } }))).toBe(true);
+      expect(isDefinitivePreCommitRejection(gqlErr({ errorType: 'FORBIDDEN' }))).toBe(true);
+      expect(isDefinitivePreCommitRejection(gqlErr({ errorType: 'Unauthorized' }))).toBe(true);
+      expect(isDefinitivePreCommitRejection(gqlErr({ extensions: { errorCode: 'NOT_FOUND' } }))).toBe(true);
+    });
+
+    it('treats 5xx, DATABASE_ERROR, Lambda faults, unknown codes, and transport errors as ambiguous (false)', () => {
+      expect(isDefinitivePreCommitRejection(gqlErr({ extensions: { errorCode: 'DATABASE_ERROR' } }))).toBe(false);
+      expect(isDefinitivePreCommitRejection(gqlErr({ extensions: { errorCode: 'INTERNAL_ERROR' } }))).toBe(false);
+      expect(isDefinitivePreCommitRejection(gqlErr({ extensions: { errorCode: 'SERVICE_UNAVAILABLE' } }))).toBe(false);
+      expect(isDefinitivePreCommitRejection(gqlErr({ errorType: 'Lambda:Timeout' }))).toBe(false);
+      expect(isDefinitivePreCommitRejection(gqlErr({ errorType: 'Lambda:Unhandled' }))).toBe(false);
+      expect(isDefinitivePreCommitRejection(gqlErr({ errorType: 'InternalServerError' }))).toBe(false);
+      expect(isDefinitivePreCommitRejection(gqlErr({ errorType: 'SOME_UNKNOWN_CODE' }))).toBe(false);
+      expect(isDefinitivePreCommitRejection(new Error('Network timeout'))).toBe(false);
+      expect(isDefinitivePreCommitRejection(null)).toBe(false);
+    });
+  });
 
 describe('coverage gaps', () => {
   it('returns undefined when an apollo-like error has no graphql errors', () => {
