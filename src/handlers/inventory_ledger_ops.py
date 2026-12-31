@@ -33,7 +33,7 @@ ensure_campaign_id, ensure_profile_id = ids.ensure_campaign_id, ids.ensure_profi
 require_unit_admin = unit_auth.require_unit_admin
 
 _BAL_PREFIX, _CUSTODY_PREFIX = "BAL#", "CUSTODY#"
-_ALLOC_PREFIX, _WE_OWE_PREFIX, _MOV_PREFIX = "ALLOC#", "WE_OWE#", "MOV#"
+_ALLOC_PREFIX, _MOV_PREFIX = "ALLOC#", "MOV#"
 _ORDERS_GSI, _ORDER_ID_GSI = "unitCampaignId-orderSortKey-index", "orderId-index"
 _BALANCE_SET = (
     "SET #attr = if_not_exists(#attr, :zero) + :delta, #v = if_not_exists(#v, :zero) + :one, #updatedAt = :now"
@@ -175,13 +175,12 @@ def _require_non_neg_int(raw: Any, name: str) -> int:
     return raw
 
 
-def _fold_qty(rows: List[Dict[str, Any]], attr: str, prefix: str, subtract: str | None = None) -> Dict[str, int]:
+def _fold_qty(rows: List[Dict[str, Any]], attr: str, prefix: str) -> Dict[str, int]:
     totals: Dict[str, int] = {}
     for row in rows:
         pid = str(row.get("productId", "")) or str(row.get("sk", ""))[len(prefix) :]
         if pid:
-            qty = max(0, _int_of(row.get(attr)) - (_int_of(row.get(subtract)) if subtract else 0))
-            totals[pid] = totals.get(pid, 0) + qty
+            totals[pid] = totals.get(pid, 0) + max(0, _int_of(row.get(attr)))
     return totals
 
 
@@ -224,11 +223,10 @@ def _unfulfilled_by_product(unit_campaign_id: str) -> Dict[str, int]:
     return totals
 
 
-def _demand_sums(ctx: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, int], Dict[str, int], Dict[str, int]]:
+def _demand_sums(ctx: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, int], Dict[str, int]]:
     alloc = _fold_qty(_prefix_rows(ctx["pk"], _ALLOC_PREFIX), "remainingQty", _ALLOC_PREFIX)
-    owed = _fold_qty(_prefix_rows(ctx["pk"], _WE_OWE_PREFIX), "remainingQty", _WE_OWE_PREFIX, subtract="reservedQty")
     scout = _fold_qty(_prefix_rows(ctx["pk"], _CUSTODY_PREFIX), "withScoutQty", _CUSTODY_PREFIX)
-    return alloc, owed, scout, _unfulfilled_by_product(ctx["ucId"])
+    return alloc, scout, _unfulfilled_by_product(ctx["ucId"])
 
 
 def _position_from(pid: str, name: str, balance: Dict[str, Any], sums: Dict[str, int]) -> Dict[str, Any]:
@@ -236,12 +234,10 @@ def _position_from(pid: str, name: str, balance: Dict[str, Any], sums: Dict[str,
         product_id=pid,
         product_name=name,
         kernel_physical_qty=_int_of(balance.get("kernelPhysicalQty")),
-        sold_in_possession_qty=_int_of(balance.get("soldInPossessionQty")),
         council_on_order_qty=_int_of(balance.get("councilOnOrderQty")),
         assigned_open_qty=sums.get("assigned", 0),
         with_scout_qty=sums.get("scout", 0),
         unfulfilled_individual_qty=sums.get("unfulfilled", 0),
-        uncovered_we_owe_qty=sums.get("owed", 0),
         version=_int_of(balance.get("version")),
         updated_at=_clean_optional(balance, "updatedAt"),
     )
@@ -249,21 +245,19 @@ def _position_from(pid: str, name: str, balance: Dict[str, Any], sums: Dict[str,
 
 
 def _position_view(
-    ctx: Dict[str, Any], pid: str, balance: Dict[str, Any], deltas: Tuple[int, int, int, int], now: str
+    ctx: Dict[str, Any], pid: str, balance: Dict[str, Any], deltas: Tuple[int, int, int], now: str
 ) -> Dict[str, Any]:
     name = _require_product_name(ctx["catalogId"], pid)
-    a, o, s, u = _demand_sums(ctx)
+    a, s, u = _demand_sums(ctx)
     sums = {
         "assigned": a.get(pid, 0),
-        "owed": o.get(pid, 0),
-        "scout": s.get(pid, 0) + deltas[3],
+        "scout": s.get(pid, 0) + deltas[2],
         "unfulfilled": u.get(pid, 0),
     }
     after = {
         **balance,
         "kernelPhysicalQty": _int_of(balance.get("kernelPhysicalQty")) + deltas[0],
-        "soldInPossessionQty": _int_of(balance.get("soldInPossessionQty")) + deltas[1],
-        "councilOnOrderQty": _int_of(balance.get("councilOnOrderQty")) + deltas[2],
+        "councilOnOrderQty": _int_of(balance.get("councilOnOrderQty")) + deltas[1],
         "version": _int_of(balance.get("version")) + 1,
         "updatedAt": now,
     }
@@ -287,7 +281,7 @@ def _custody_view(ctx: Dict[str, Any], row: Dict[str, Any], names: Dict[str, str
 
 def _unassigned_kernel(ctx: Dict[str, Any], product_id: str) -> Tuple[int, Dict[str, Any]]:
     balance = _read_balance(ctx["pk"], product_id)
-    sellable = _int_of(balance.get("kernelPhysicalQty")) - _int_of(balance.get("soldInPossessionQty"))
+    sellable = _int_of(balance.get("kernelPhysicalQty"))
     alloc = _fold_qty(_prefix_rows(ctx["pk"], _ALLOC_PREFIX), "remainingQty", _ALLOC_PREFIX)
     return max(0, sellable - alloc.get(product_id, 0)), balance
 
@@ -297,18 +291,18 @@ def _movement_row(
     movement_id: str,
     movement_type: str,
     product_id: str,
-    deltas: Tuple[int, int, int, int],
+    deltas: Tuple[int, int, int],
     occurred_at: str,
     actor: str,
     idem_key: str,
     **tags: str | None,
 ) -> Dict[str, Any]:
-    """One append-only movement row; deltas are (physical, sold, council, custody)."""
+    """One append-only movement row; deltas are (physical, council, custody)."""
     sk = f"{_MOV_PREFIX}{occurred_at}#{movement_id}"
     base: Dict[str, Any] = {"pk": ctx["pk"], "sk": sk, "movementId": movement_id, "unitCampaignId": ctx["ucId"]}
     ident: Dict[str, Any] = {"productId": product_id, "movementType": movement_type, "occurredAt": occurred_at}
     who: Dict[str, Any] = {"actorAccountId": actor, "idempotencyKey": idem_key}
-    keyed = dict(zip(("physicalDelta", "soldInPossessionDelta", "councilOnOrderDelta", "custodyDelta"), deltas))
+    keyed = dict(zip(("physicalDelta", "councilOnOrderDelta", "custodyDelta"), deltas))
     return {**base, **ident, **who, **keyed, **{k: v for k, v in tags.items() if v is not None}}
 
 

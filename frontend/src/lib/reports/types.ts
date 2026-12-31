@@ -25,9 +25,6 @@ export interface WorkbookSheet {
 /** The lifecycle state of a Show & Sell sale (schema `ShowAndSellSaleStatus`). */
 export type ShowAndSellSaleStatus = 'ACTIVE' | 'VOIDED';
 
-/** Whether a we-owe obligation still expects delivery (schema `WeOweStatus`). */
-export type WeOweStatus = 'OPEN' | 'CLOSED';
-
 /** The basis a unit uses to determine its council need (schema `CouncilNeedBasis`). */
 export type CouncilNeedBasis = 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS';
 
@@ -51,7 +48,6 @@ export interface SaleLineInput {
   productNameSnapshot: string;
   unitPriceCentsSnapshot: number;
   immediateQty: number;
-  weOweQty: number;
   subtotalCents: number;
 }
 
@@ -115,7 +111,6 @@ export interface ShowAndSellEventInput {
   endAt: string;
   status: string;
   effectiveStatus: string;
-  weOweEnabled?: boolean;
   approvedFinalizationId: string | null;
   sales: SaleInput[];
   signups: SignupInput[];
@@ -127,7 +122,6 @@ export interface InventoryPositionInput {
   productId: string;
   productName: string;
   kernelPhysicalQty: number;
-  soldInPossessionQty: number;
   sellableKernelQty: number;
   assignedOpenQty: number;
   unassignedKernelQty: number;
@@ -136,7 +130,6 @@ export interface InventoryPositionInput {
   totalUnitOwnedUndeliveredQty: number;
   councilOnOrderQty: number;
   unfulfilledIndividualQty: number;
-  uncoveredWeOweQty: number;
   actualCouncilDemandQty: number;
   physicalStockCouncilNeed: number;
   afterAssignmentsCouncilNeed: number;
@@ -155,29 +148,6 @@ export interface ScoutCustodyInput {
   withScoutQty: number;
   version: number;
   updatedAt?: string | null;
-}
-
-/** A we-owe obligation: stock promised at a sale but not yet delivered. */
-export interface WeOweObligationInput {
-  weOweId: string;
-  unitCampaignId: string;
-  showAndSellId: string;
-  locationName: string;
-  saleId: string;
-  lineItemId: string;
-  productId: string;
-  productNameSnapshot: string;
-  unitPriceCentsSnapshot: number;
-  buyerName: string;
-  originalQty: number;
-  fulfilledQty: number;
-  cancelledQty: number;
-  remainingQty: number;
-  reservedQty: number;
-  uncoveredQty: number;
-  totalValueCents: number;
-  status: WeOweStatus;
-  closeReason: string | null;
 }
 
 /** One scout-credit event entry: a single finalization's credit to one scout. */
@@ -253,8 +223,8 @@ export interface UnitCampaignRosterMemberInput {
 
 /**
  * The unit admin's dataset for one unit campaign: every Slice 6A report
- * (Show & Sell, seller, inventory & council, we-owe) is built from this one
- * object, so the screens, the CSV, and the XLSX all read the same snapshot.
+ * (Show & Sell, seller, inventory & council) is built from this one object,
+ * so the screens, the CSV, and the XLSX all read the same snapshot.
  */
 export interface UnitCampaignDatasetInput {
   unitCampaignId: string;
@@ -265,7 +235,6 @@ export interface UnitCampaignDatasetInput {
   inventoryPositions: InventoryPositionInput[];
   scoutCustody: ScoutCustodyInput[];
   creditSummaries: ScoutCreditSummaryInput[];
-  weOweObligations: WeOweObligationInput[];
   roster?: UnitCampaignRosterMemberInput[];
 }
 
@@ -406,45 +375,6 @@ export interface InventoryAndCouncilReport {
   custodyTable: ReportTable;
   sheets: WorkbookSheet[];
 }
-
-/** One filtered obligation row of the we-owe report. */
-export interface WeOweReportRow {
-  weOweId: string;
-  buyerName: string;
-  showAndSellId: string;
-  locationName: string;
-  productId: string;
-  productName: string;
-  originalQty: number;
-  fulfilledQty: number;
-  cancelledQty: number;
-  remainingQty: number;
-  reservedQty: number;
-  uncoveredQty: number;
-  totalValueCents: number;
-  status: WeOweStatus;
-  closeReason: string | null;
-}
-
-/** Summary totals of the we-owe report (computed over the filtered rows). */
-export interface WeOweReportTotals {
-  openCount: number;
-  closedCount: number;
-  totalRemainingQty: number;
-  totalUncoveredQty: number;
-  totalValueCents: number;
-}
-
-/** The complete we-owe report: filtered rows, totals, and exports. */
-export interface WeOweReport {
-  rows: WeOweReportRow[];
-  totals: WeOweReportTotals;
-  table: ReportTable;
-  sheets: WorkbookSheet[];
-}
-
-/** Which statuses the we-owe report includes. */
-export type WeOweReportFilter = 'ALL' | 'OPEN' | 'CLOSED';
 
 /** One approved credit entry, participant-safe: no finalization ID ever appears (SEC-PARTICIPANT-PROJECTION). */
 export interface ApprovedCredit {

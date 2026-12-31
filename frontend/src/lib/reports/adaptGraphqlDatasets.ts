@@ -28,7 +28,6 @@ import type {
   SignupInput,
   UnitCampaignDatasetInput,
   UnitCampaignRosterMemberInput,
-  WeOweObligationInput,
 } from './types';
 
 /** The flat unit campaign dataset exactly as the generated query returns it. */
@@ -40,7 +39,6 @@ type RawFinalization = RawUnitDataset['finalizations'][number];
 type RawCustodyBalance = RawUnitDataset['custodyBalances'][number];
 type RawInventoryPosition = RawUnitDataset['inventoryPositions'][number];
 type RawCreditSummary = RawUnitDataset['creditSummaries'][number];
-type RawWeOweObligation = RawUnitDataset['weOweObligations'][number];
 type RawRosterMember = RawUnitDataset['roster'][number];
 
 /** One sale, with its payment snapshot's nullable details normalized. */
@@ -116,7 +114,6 @@ function toEventInput(event: RawEvent, sales: RawSale[], signups: RawSignup[], f
     endAt: event.endAt,
     status: event.status,
     effectiveStatus: event.effectiveStatus,
-    weOweEnabled: event.weOweEnabled,
     approvedFinalizationId: event.approvedFinalizationId ?? null,
     sales: ownSales.map(toSaleInput),
     signups: ownSignups.map(toSignupInput),
@@ -145,7 +142,6 @@ function toPositionInput(position: RawInventoryPosition): InventoryPositionInput
     productId: position.productId,
     productName: position.productName,
     kernelPhysicalQty: position.kernelPhysicalQty,
-    soldInPossessionQty: position.soldInPossessionQty,
     sellableKernelQty: position.sellableKernelQty,
     assignedOpenQty: position.assignedOpenQty,
     unassignedKernelQty: position.unassignedKernelQty,
@@ -154,7 +150,6 @@ function toPositionInput(position: RawInventoryPosition): InventoryPositionInput
     totalUnitOwnedUndeliveredQty: position.totalUnitOwnedUndeliveredQty,
     councilOnOrderQty: position.councilOnOrderQty,
     unfulfilledIndividualQty: position.unfulfilledIndividualQty,
-    uncoveredWeOweQty: position.uncoveredWeOweQty,
     actualCouncilDemandQty: position.actualCouncilDemandQty,
     physicalStockCouncilNeed: position.physicalStockCouncilNeed,
     afterAssignmentsCouncilNeed: position.afterAssignmentsCouncilNeed,
@@ -172,31 +167,6 @@ function toCreditSummaryInput(summary: RawCreditSummary): ScoutCreditSummaryInpu
     sellerName: summary.sellerName ?? null,
     approvedAmountCents: summary.approvedAmountCents,
     entries: summary.entries,
-  };
-}
-
-/** One we-owe obligation, with its close reason normalized. */
-function toObligationInput(obligation: RawWeOweObligation): WeOweObligationInput {
-  return {
-    weOweId: obligation.weOweId,
-    unitCampaignId: obligation.unitCampaignId,
-    showAndSellId: obligation.showAndSellId,
-    locationName: obligation.locationName,
-    saleId: obligation.saleId,
-    lineItemId: obligation.lineItemId,
-    productId: obligation.productId,
-    productNameSnapshot: obligation.productNameSnapshot,
-    unitPriceCentsSnapshot: obligation.unitPriceCentsSnapshot,
-    buyerName: obligation.buyerName,
-    originalQty: obligation.originalQty,
-    fulfilledQty: obligation.fulfilledQty,
-    cancelledQty: obligation.cancelledQty,
-    remainingQty: obligation.remainingQty,
-    reservedQty: obligation.reservedQty,
-    uncoveredQty: obligation.uncoveredQty,
-    totalValueCents: obligation.totalValueCents,
-    status: obligation.status,
-    closeReason: obligation.closeReason ?? null,
   };
 }
 
@@ -226,7 +196,6 @@ export function adaptUnitCampaignDataset(raw: RawUnitDataset): UnitCampaignDatas
     inventoryPositions: raw.inventoryPositions.map(toPositionInput),
     scoutCustody: raw.custodyBalances.map(toCustodyInput),
     creditSummaries: raw.creditSummaries.map(toCreditSummaryInput),
-    weOweObligations: raw.weOweObligations.map(toObligationInput),
     roster: raw.roster.map(toRosterMemberInput),
   };
 }

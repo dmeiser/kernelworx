@@ -64,9 +64,6 @@ VALID_MOVEMENT_TYPES = frozenset(
         "EVENT_SALE_CORRECTION",
         "EVENT_SALE_VOID",
         "EVENT_RETURN_VARIANCE",
-        "WE_OWE_RESERVE",
-        "WE_OWE_RELEASE",
-        "WE_OWE_FULFILL",
     }
 )
 
@@ -125,32 +122,28 @@ def compute_inventory_position(
     product_id: str,
     product_name: str,
     kernel_physical_qty: int,
-    sold_in_possession_qty: int,
     council_on_order_qty: int,
     assigned_open_qty: int,
     with_scout_qty: int,
     unfulfilled_individual_qty: int,
-    uncovered_we_owe_qty: int,
     version: int = 0,
     updated_at: str | None = None,
 ) -> dict[str, Any]:
     """Derive one product's full ``InventoryPosition`` from stored quantities.
 
     The stored balances answer for what IS; the derived fields answer for what
-    the Council still NEEDS. ``sellableKernelQty`` is physical stock minus the
-    We Owe-reserved portion; unassigned/overage clamp at zero so a reservation
-    that exceeds the sellable balance reports the gap instead of going
-    negative.
+    the Council still NEEDS. ``sellableKernelQty`` is the physical stock in
+    full; unassigned/overage clamp at zero so an assignment that exceeds the
+    sellable balance reports the gap instead of going negative.
     """
-    sellable = kernel_physical_qty - sold_in_possession_qty
+    sellable = kernel_physical_qty
     unassigned = max(0, sellable - assigned_open_qty)
     overage = max(0, assigned_open_qty - sellable)
-    demand = unfulfilled_individual_qty + uncovered_we_owe_qty
+    demand = unfulfilled_individual_qty
     return {
         "productId": product_id,
         "productName": product_name,
         "kernelPhysicalQty": kernel_physical_qty,
-        "soldInPossessionQty": sold_in_possession_qty,
         "sellableKernelQty": sellable,
         "assignedOpenQty": assigned_open_qty,
         "unassignedKernelQty": unassigned,
@@ -159,7 +152,6 @@ def compute_inventory_position(
         "totalUnitOwnedUndeliveredQty": kernel_physical_qty + with_scout_qty,
         "councilOnOrderQty": council_on_order_qty,
         "unfulfilledIndividualQty": unfulfilled_individual_qty,
-        "uncoveredWeOweQty": uncovered_we_owe_qty,
         "actualCouncilDemandQty": demand,
         "physicalStockCouncilNeed": max(0, demand - sellable),
         "afterAssignmentsCouncilNeed": max(0, demand - unassigned),
@@ -232,23 +224,19 @@ def validate_required_reason(reason: Any, label: str = "Reason") -> str:
 def validate_stock_adjustment(
     *,
     current_physical: int,
-    sold_in_possession: int,
     quantity_delta: Any,
     reason: Any,
 ) -> tuple[int, str]:
     """Validate one signed central-stock adjustment.
 
     The delta must be a non-zero true int and the reason is required (a manual
-    stock change is always explained). The resulting balance must not drop
-    below zero, nor below the We Owe-reserved sold-in-possession stock --
-    either refusal is a CONFLICT, not INVALID_INPUT: the request is well
-    formed, the stock just cannot absorb it.
+    stock change is always explained). The resulting physical balance must not
+    drop below zero; the refusal is a CONFLICT, not INVALID_INPUT: the request
+    is well formed, the stock just cannot absorb it.
     """
     delta = _require_nonzero_int(quantity_delta, "Quantity delta")
     clean_reason = validate_required_reason(reason)
     new_physical = current_physical + delta
-    if new_physical < sold_in_possession:
-        raise AppError(ErrorCode.CONFLICT, "Stock adjustment cannot drop below the sold-in-possession balance")
     if new_physical < 0:
         raise AppError(ErrorCode.CONFLICT, "Stock adjustment cannot drive physical stock negative")
     return new_physical, clean_reason

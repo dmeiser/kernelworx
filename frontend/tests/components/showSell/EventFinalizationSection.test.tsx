@@ -83,7 +83,6 @@ const makePreview = (overrides: Partial<PreviewRow> = {}): PreviewRow => ({
   splitMethod: 'EQUAL',
   totalConfirmedMinutes: 180,
   unassignedCents: 1,
-  openWeOweCount: 0,
   canFinalize: true,
   blockingReasons: [],
   expectedReturns: [makeExpectedReturn()],
@@ -104,7 +103,6 @@ const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
   status: 'ENDED',
   effectiveStatus: 'ENDED',
   splitMethod: 'EQUAL',
-  weOweEnabled: false,
   productIds: ['prod-1'],
   approvedFinalizationId: null,
   latestFinalizationId: null,
@@ -225,7 +223,6 @@ const makeDataset = (overrides: Partial<DatasetRow> = {}): DatasetRow => ({
   allocations: [],
   signups: [makeSignup()],
   sales: [],
-  weOweObligations: [],
   finalizationPreview: makePreview(),
   finalizations: [],
   selectedFinalization: null,
@@ -400,13 +397,13 @@ describe('EventFinalizationSection', () => {
     renderSection(
       makeDataset({
         finalizationPreview: makePreview({
-          blockingReasons: ['Open we-owe obligations must be closed', 'Returns must be reconciled'],
+          blockingReasons: ['Cash reconciliation is incomplete', 'Returns must be reconciled'],
         }),
       }),
     );
 
     expect(screen.getByText('Blocking reasons')).toBeInTheDocument();
-    expect(screen.getByText('Open we-owe obligations must be closed')).toBeInTheDocument();
+    expect(screen.getByText('Cash reconciliation is incomplete')).toBeInTheDocument();
     expect(screen.getByText('Returns must be reconciled')).toBeInTheDocument();
     expect(finalizeButton()).toBeInTheDocument();
   });
@@ -422,7 +419,6 @@ describe('EventFinalizationSection', () => {
     expect(screen.getByText('Equal Split')).toBeInTheDocument();
     expect(screen.getByText('Confirmed Minutes')).toBeInTheDocument();
     expect(screen.getByText('180')).toBeInTheDocument();
-    expect(screen.getByText('Open We Owe')).toBeInTheDocument();
 
     // The return row seeds the expected quantity and shows no variance.
     expect(screen.getByLabelText('Actual Return for Popcorn')).toHaveValue(2);

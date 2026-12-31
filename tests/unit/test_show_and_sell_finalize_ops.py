@@ -56,7 +56,7 @@ ADJUSTMENT_REASON = "Cash drawer counted short"
 DISCREPANCY_EXPLANATION = "Cashier counted short by fifty cents"
 REOPEN_REASON = "Buyer disputed one sale line"
 RETURN_REASON = "One extra widget came back from a buyer"
-VARIANCE_CONFLICT = "Return variance would reduce kernel physical stock below zero or sold-in-possession stock"
+VARIANCE_CONFLICT = "Return variance would reduce kernel physical stock below zero"
 _CANONICAL_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 _UUID_SHAPE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -169,7 +169,6 @@ def _seed_event(
         "endAt": end_at,
         "status": status,
         "splitMethod": split_method,
-        "weOweEnabled": True,
         "version": version,
         "createdAt": SEED_TS,
         "updatedAt": SEED_TS,
@@ -241,16 +240,15 @@ def _seed_sale(
                 "productNameSnapshot": "Widget",
                 "unitPriceCentsSnapshot": total_cents,
                 "immediateQty": qty,
-                "weOweQty": 0,
                 "subtotalCents": total_cents,
             }
         ],
-        "lines": [{"productId": product_id, "immediateQty": qty, "weOweQty": 0}],
+        "lines": [{"productId": product_id, "immediateQty": qty}],
     }
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
-def _seed_balance(*, kernel: int = 10, sold: int = 0, version: int = 5) -> None:
+def _seed_balance(*, kernel: int = 10, version: int = 5) -> None:
     """Seed the product's BAL# row in the ledger."""
     tables.unit_campaign_ledger.put_item(
         Item={
@@ -258,7 +256,6 @@ def _seed_balance(*, kernel: int = 10, sold: int = 0, version: int = 5) -> None:
             "sk": f"BAL#{PRODUCT}",
             "productId": PRODUCT,
             "kernelPhysicalQty": kernel,
-            "soldInPossessionQty": sold,
             "councilOnOrderQty": 0,
             "version": version,
             "updatedAt": SEED_TS,
@@ -381,14 +378,13 @@ def _sale_snapshot_entry() -> Dict[str, Any]:
         "totalCents": 1000,
         "version": 1,
         "paymentMethodSnapshot": {"methodCode": "CASH"},
-        "lines": [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}],
+        "lines": [{"productId": PRODUCT, "immediateQty": 1}],
         "lineItems": [
             {
                 "productId": PRODUCT,
                 "productNameSnapshot": "Widget",
                 "unitPriceCentsSnapshot": 1000,
                 "immediateQty": 1,
-                "weOweQty": 0,
                 "subtotalCents": 1000,
             }
         ],
@@ -454,7 +450,6 @@ def _seed_credit_summary(
 def _seed_finalize_stack(
     *,
     kernel: int = 10,
-    sold: int = 0,
     alloc_remaining: int = 2,
     event_status: str = "SCHEDULED",
     start_at: str = PAST_START,
@@ -469,7 +464,7 @@ def _seed_finalize_stack(
     _seed_signup(EVENT_ID, "slot-2", OTHER_PROFILE, actual_minutes=10)
     _seed_signup(EVENT_ID, "slot-3", THIRD_PROFILE, actual_minutes=20)
     _seed_sale()
-    _seed_balance(kernel=kernel, sold=sold)
+    _seed_balance(kernel=kernel)
     _seed_allocation(remaining=alloc_remaining)
 
 
@@ -483,7 +478,7 @@ def _seed_sale_only_stack() -> None:
     _seed_signup(EVENT_ID, "slot-2", OTHER_PROFILE, actual_minutes=10)
     _seed_signup(EVENT_ID, "slot-3", THIRD_PROFILE, actual_minutes=20)
     _seed_sale()
-    _seed_balance(kernel=5, sold=0)
+    _seed_balance(kernel=5)
 
 
 def _seed_re_finalize_stack() -> None:
@@ -756,7 +751,8 @@ class TestFinalizeFirstEvent:
         assert movement["unitCampaignId"] == UC_ID
         assert movement["showAndSellId"] == EVENT_ID
         assert movement["physicalDelta"] == 0
-        assert movement["soldInPossessionDelta"] == 0
+        assert movement["councilOnOrderDelta"] == 0
+        assert movement["custodyDelta"] == 0
         assert "reason" not in movement  # a release carries no reason
         assert movement["actorAccountId"] == DB_CALLER
         assert movement["idempotencyKey"] == "finalize-1"
@@ -846,13 +842,14 @@ class TestFinalizeReturnVariance:
         variance_moves = _movements_of_kind("EVENT_RETURN_VARIANCE")
         assert len(variance_moves) == 1
         assert variance_moves[0]["physicalDelta"] == 1
-        assert variance_moves[0]["soldInPossessionDelta"] == 0
+        assert variance_moves[0]["councilOnOrderDelta"] == 0
+        assert variance_moves[0]["custodyDelta"] == 0
         assert variance_moves[0]["reason"] == RETURN_REASON
         assert variance_moves[0]["showAndSellId"] == EVENT_ID
         assert len(_movements_of_kind("EVENT_RELEASE")) == 1
 
     def test_negative_variance_moves_stock_down(self, dynamodb_table: Any) -> None:
-        _seed_finalize_stack(kernel=5, sold=0)
+        _seed_finalize_stack(kernel=5)
         args = _finalize_args(
             returns=[{"productId": PRODUCT, "actualReturnQty": 0, "reason": RETURN_REASON}],
             idempotencyKey="finalize-down",
@@ -875,24 +872,8 @@ class TestFinalizeReturnVariance:
         assert variance_moves[0]["physicalDelta"] == -2
         assert variance_moves[0]["reason"] == RETURN_REASON
 
-    def test_variance_below_sold_in_possession_conflicts(self, dynamodb_table: Any) -> None:
-        _seed_finalize_stack(kernel=5, sold=3, alloc_remaining=3)
-        args = _finalize_args(
-            returns=[{"productId": PRODUCT, "actualReturnQty": 0, "reason": RETURN_REASON}],
-            idempotencyKey="finalize-sip",
-        )
-        error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.finalize_show_and_sell(args, ADMIN_SUB))
-        assert error.message == VARIANCE_CONFLICT  # post 2 < sold-in-possession 3
-        assert _marker("finalizeShowAndSell", "finalize-sip") is None
-        assert _mov_rows() == []
-        assert _finalization_rows() == []
-        balance = _balance_row()
-        assert balance is not None
-        assert balance["kernelPhysicalQty"] == 5  # nothing moved
-        assert balance["version"] == 5
-
     def test_variance_below_zero_conflicts(self, dynamodb_table: Any) -> None:
-        _seed_finalize_stack(kernel=2, sold=0, alloc_remaining=3)
+        _seed_finalize_stack(kernel=2, alloc_remaining=3)
         args = _finalize_args(
             returns=[{"productId": PRODUCT, "actualReturnQty": 0, "reason": RETURN_REASON}],
             idempotencyKey="finalize-zero",
@@ -983,7 +964,7 @@ class TestFinalizeLaterEventReductions:
     """The SS-SM-05 arc: finalizing frees stock and trims later events' over-committed allocations."""
 
     def test_later_allocation_is_trimmed_from_three_to_two(self, dynamodb_table: Any) -> None:
-        _seed_finalize_stack(kernel=2, sold=0, alloc_remaining=2)
+        _seed_finalize_stack(kernel=2, alloc_remaining=2)
         _seed_later_allocation(remaining=3)
         result = ops.finalize_show_and_sell(_finalize_args(idempotencyKey="finalize-trim"), ADMIN_SUB)
         assert result["warnings"] == [
@@ -1033,7 +1014,8 @@ class TestFinalizeLaterEventReductions:
         assert balance["version"] == 5
 
     def test_later_allocation_is_reduced_to_zero_and_released(self, dynamodb_table: Any) -> None:
-        _seed_finalize_stack(kernel=2, sold=2, alloc_remaining=2)
+        # Zero physical stock means zero sellable, so the later event's whole allocation is trimmed away.
+        _seed_finalize_stack(kernel=0, alloc_remaining=2)
         _seed_later_allocation(remaining=3)
         result = ops.finalize_show_and_sell(_finalize_args(idempotencyKey="finalize-zero-out"), ADMIN_SUB)
         assert result["warnings"] == [
@@ -1062,10 +1044,10 @@ class TestFinalizeLaterEventReductions:
         assert len(_mov_rows()) == 2
         assert len(_movements_of_kind("EVENT_AUTO_REDUCE")) == 1
         assert len(_movements_of_kind("EVENT_RELEASE")) == 1
-        # 5 assigned - 2 released - 3 reduced = 0 open; the balance stands.
+        # 5 assigned - 2 released - 3 reduced = 0 open; zero physical stock stays zero.
         position = result["positions"][0]
         assert position["assignedOpenQty"] == 0
-        assert position["kernelPhysicalQty"] == 2
+        assert position["kernelPhysicalQty"] == 0
 
 
 class TestFinalizeAfterReopen:
@@ -1147,97 +1129,6 @@ class TestFinalizeAfterReopen:
         marker = _marker("finalizeShowAndSell", "finalize-again")
         assert marker is not None
         _assert_uuid(str(marker["resultId"]))
-
-    def test_re_finalization_subtracts_reserved_we_owe_fulfillments_after_prior_approved_at(
-        self, dynamodb_table: Any
-    ) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_profiles()
-        _seed_event(
-            status="REOPENED",
-            version=3,
-            latest_finalization_id=PRIOR_FINAL_ID,
-            rounding_draft={OTHER_PROFILE: 1},
-        )
-        _seed_signup(EVENT_ID, "slot-1", PROFILE_ID, actual_minutes=30)
-        _seed_signup(EVENT_ID, "slot-2", OTHER_PROFILE, actual_minutes=10)
-        _seed_signup(EVENT_ID, "slot-3", THIRD_PROFILE, actual_minutes=20)
-        _seed_sale()
-        _seed_balance()
-        _seed_allocation(status="RELEASED", remaining=0, released=2, version=2)
-        tables.unit_campaign_ledger.put_item(
-            Item={
-                "pk": LEDGER_PK,
-                "sk": f"FINAL#{EVENT_ID}#0001",
-                "finalizationId": PRIOR_FINAL_ID,
-                "showAndSellId": EVENT_ID,
-                "versionNumber": 1,
-                "sourceEventVersion": 1,
-                "wholePoolCents": 1000,
-                "saleCount": 1,
-                "totalConfirmedMinutes": 60,
-                "status": "SUSPENDED",
-                "approvedAt": "2026-01-15T10:00:00.000000Z",
-                "credits": _credit_rows(),
-                "returnLines": [
-                    {
-                        "productId": PRODUCT,
-                        "productName": "Widget",
-                        "expectedReturnQty": 4,
-                        "actualReturnQty": 4,
-                        "varianceQty": 0,
-                        "reason": None,
-                    }
-                ],
-                "salesSnapshot": [_sale_snapshot_entry()],
-                "createdAt": SEED_TS,
-                "updatedAt": SEED_TS,
-            }
-        )
-        tables.unit_campaign_ledger.put_item(
-            Item={
-                "pk": LEDGER_PK,
-                "sk": "WE_OWE#owe-1",
-                "weOweId": "owe-1",
-                "showAndSellId": EVENT_ID,
-                "productId": PRODUCT,
-                "status": "OPEN",
-                "unitPriceCentsSnapshot": PRICE_CENTS,
-                "originalQty": 2,
-                "fulfilledQty": 2,
-                "cancelledQty": 0,
-                "remainingQty": 0,
-                "reservedQty": 0,
-                "version": 2,
-                "createdAt": SEED_TS,
-                "updatedAt": SEED_TS,
-                "fulfillments": [
-                    {
-                        "fulfillmentId": "f-1",
-                        "source": "RESERVED_KERNEL",
-                        "quantity": 2,
-                        "occurredAt": "2026-01-16T10:00:00.000000Z",
-                    }
-                ],
-            }
-        )
-        _seed_credit_summary(entries=_stored_summary_entries())
-        result = ops.finalize_show_and_sell(
-            _finalize_args(
-                expectedVersion=3,
-                idempotencyKey="finalize-we-owe",
-                manualCashAdjustmentCents=0,
-                manualCashAdjustmentReason=None,
-                actualCashCents=1000,
-                cashDiscrepancyExplanation=None,
-                returns=[{"productId": PRODUCT, "actualReturnQty": 2}],
-            ),
-            ADMIN_SUB,
-        )
-        line = result["finalization"]["returnLines"][0]
-        assert line["expectedReturnQty"] == 2
-        assert line["varianceQty"] == 0
 
 
 class TestReopen:

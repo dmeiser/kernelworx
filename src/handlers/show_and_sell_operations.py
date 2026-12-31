@@ -9,7 +9,6 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 # Handle both Lambda (absolute) and unit test (relative) imports.
 try:  # pragma: no cover
     from domain import show_and_sell as ss_rules
-    from domain import show_and_sell_sales as sales_rules
     from domain.units import validate_idempotency_key
     from handlers import inventory_ledger_ops as ledger
     from handlers import reporting_dataset_ops as reporting
@@ -18,7 +17,6 @@ try:  # pragma: no cover
     from handlers import show_and_sell_sales_ops as sales
     from handlers import show_and_sell_schedule_ops as schedule
     from handlers import show_and_sell_store as store
-    from handlers import show_and_sell_we_owe_ops as we_owe
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
     from storage.uow import _MAX_TRANSACTION_ITEMS, TransactUnitOfWork
@@ -26,7 +24,6 @@ try:  # pragma: no cover
     from utils.handlers import lambda_handler as with_error_handling
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain import show_and_sell as ss_rules
-    from ..domain import show_and_sell_sales as sales_rules
     from ..domain.units import validate_idempotency_key
     from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import reporting_dataset_ops as reporting
@@ -35,7 +32,6 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..handlers import show_and_sell_sales_ops as sales
     from ..handlers import show_and_sell_schedule_ops as schedule
     from ..handlers import show_and_sell_store as store
-    from ..handlers import show_and_sell_we_owe_ops as we_owe
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
     from ..storage.uow import _MAX_TRANSACTION_ITEMS, TransactUnitOfWork
@@ -46,10 +42,10 @@ get_caller_id, AppError, ErrorCode = appsync_types.get_caller_id, errors.AppErro
 ensure_campaign_id, require_profile_access = ids.ensure_campaign_id, store.require_profile_access
 Row = Dict[str, Any]
 Rows = List[Dict[str, Any]]
-_CANCELLED_STATUS, _VOIDED_STATUS, _REOPENED_STATUS = "CANCELLED", "VOIDED", "REOPENED"
+_CANCELLED_STATUS, _REOPENED_STATUS = "CANCELLED", "REOPENED"
 _JOIN_PK, _ACTIVE_UC_ATTR = "CAMPAIGN_JOIN#", "activeUnitCampaignId"
 _LIVE_STATUSES = frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
-_RELEASE, _ZERO_DELTAS = ss_rules.MOVEMENT_EVENT_RELEASE, (0, 0, 0, 0)
+_RELEASE, _ZERO_DELTAS = ss_rules.MOVEMENT_EVENT_RELEASE, (0, 0, 0)
 # The fixed transaction ops every lifecycle write carries: the event-row update plus the idempotency marker.
 _FIXED_TX_OPS = 2
 # The CONFLICT messages the ARCH-1 financial-state guards raise (the cancel and
@@ -58,10 +54,6 @@ _FIXED_TX_OPS = 2
 _MSG_ACTIVE_SALES = (
     "An event with active sales cannot be {action}: void mistaken sales first, "
     "or finalize the event to settle real sales"
-)
-_MSG_OPEN_OBLIGATIONS = (
-    "An event with open We Owe obligations cannot be {action}: fulfill the obligations "
-    "or void the sales that created them first"
 )
 _MSG_CANCEL_RETURN_VARIANCE = (
     "A reopened event with prior stock return variance cannot be cancelled: "
@@ -85,7 +77,7 @@ _MSG_RESCHEDULE_CONFIRMED_WORK = (
 )
 _QUERY_FIELDS = frozenset(
     {"unitCampaignShowAndSells", "showAndSellSchedule", "scoutCampaignOpportunities", "showAndSellDataset"}
-    | {"unitCampaignWeOweObligations", "unitCampaignCreditSummaries", "unitCampaignDataset"}
+    | {"unitCampaignCreditSummaries", "unitCampaignDataset"}
     | {"unitCampaignOrderLines", "scoutCampaignDataset"}
 )
 _event_allocations, _unit_display_name = dataset._event_allocations, dataset._unit_display_name
@@ -212,11 +204,11 @@ def create_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     address = ss_rules.validate_optional_address(arguments.get("address"))
     default_split = str(bundle["metadata"].get("splitDefault", ""))
     split_method = ss_rules.validate_split_method(arguments.get("splitMethod"), default_split)
-    we_owe, uc_id, uid = bool(arguments.get("weOweEnabled", False)), bundle["ucId"], bundle["unitId"]
+    uc_id, uid = bundle["ucId"], bundle["unitId"]
     event: Row = {**store._event_key(bundle["pk"], event_id), "showAndSellId": event_id, "unitId": uid}
     event.update({"unitCampaignId": uc_id, "locationName": location_name, "address": address, "startAt": start_at})
     event.update({"endAt": end_at, "status": ss_rules.STATUS_SCHEDULED, "splitMethod": split_method})
-    event.update({"weOweEnabled": we_owe, "slots": [], "productIds": [], "version": 1})
+    event.update({"slots": [], "productIds": [], "version": 1})
     event.update({"createdAt": now, "updatedAt": now})
     ptr: Row = {**store._lookup_key(event_id), "unitId": uid, "unitCampaignId": uc_id}
     ptr.update({"createdAt": now, "updatedAt": now})
@@ -227,13 +219,6 @@ def create_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
         return store._event_view(event, now), None
 
     return store._commit_write(arguments, caller_id, "createShowAndSell", event_id, queue)
-
-
-def _we_owe_activity(pk: str, event_id: str) -> bool:
-    """True when the event still carries We Owe sales or obligations, so disabling the flag is refused."""
-    sales = we_owe._event_sales(pk, event_id)
-    owed = any(line["weOweQty"] > 0 for sale in sales if sale["status"] != _VOIDED_STATUS for line in sale["lineItems"])
-    return owed or bool(we_owe._event_we_owes(pk, event_id))
 
 
 def _reschedule_window(event: Row, arguments: Dict[str, Any]) -> Optional[Tuple[str, str]]:
@@ -421,7 +406,6 @@ def _reschedule_balance_versions(pk: str, event_id: str, allocs: Rows, new_start
         remaining = store._int_of(row.get("remainingQty"))
         if remaining > 0:
             sellable = ledger._int_of(balance.get("kernelPhysicalQty"))
-            sellable -= ledger._int_of(balance.get("soldInPossessionQty"))
             ss_rules.evaluate_product_allocation_window(
                 product_id=pid,
                 product_name=pid,
@@ -468,13 +452,12 @@ def _require_reschedule_preconditions(pk: str, event: Row, event_id: str, now: s
     """The reschedule's financial/work-state gate: every refusal rides a retryable CONFLICT.
 
     A reschedule is refused on a REOPENED event (or one carrying a
-    finalization id), on an event with active sales or open We Owe
-    obligations, and on an event moving into the future while scouts carry
-    confirmed work. Non-window field edits never ride this gate.
+    finalization id), on an event with active sales, and on an event moving
+    into the future while scouts carry confirmed work. Non-window field
+    edits never ride this gate.
     """
     _require_reschedule_state_gate(event, store._effective_status(event, now))
     _require_no_active_sales(pk, event_id, action="rescheduled")
-    _require_no_open_obligations(pk, event_id, action="rescheduled")
     _require_reschedule_work_free(pk, event_id, new_start, now)
 
 
@@ -570,19 +553,19 @@ def _queue_reschedule_writes(
 
 
 def update_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
-    """Edit the event's location, window, split method, or we-owe flag under the version guard.
+    """Edit the event's location, window, or split method under the version guard.
 
-    Non-window edits (location, address, split method, we-owe flag) are open
+    Non-window edits (location, address, split method) are open
     on every unlocked status. A reschedule (startAt + endAt together) moves
     the event window and every slot onto it in ONE transaction, but only for
     an event with no financial or work state to strand: a REOPENED event (or
-    one carrying a finalization id), an event with active sales or open We Owe
-    obligations, and an event moving into the future while scouts carry
-    confirmed work all refuse with a CONFLICT. Slots shift by the unit
-    timezone's local-date delta, moved slots' ACTIVE signups have their
-    commitments replaced, and the event's OPEN allocations are rewritten onto
-    the new window -- each product's BAL# version rides the transaction as a
-    delta-0 CAS so the concurrency and capacity decisions cannot be raced.
+    one carrying a finalization id), an event with active sales, and an event
+    moving into the future while scouts carry confirmed work all refuse with
+    a CONFLICT. Slots shift by the unit timezone's local-date delta, moved
+    slots' ACTIVE signups have their commitments replaced, and the event's
+    OPEN allocations are rewritten onto the new window -- each product's
+    BAL# version rides the transaction as a delta-0 CAS so the concurrency
+    and capacity decisions cannot be raced.
     """
     bundle = store._event_admin_context(payment._clean_text(arguments, "showAndSellId"), caller_id)
     if (replay := store._check_replay(arguments, caller_id, "updateShowAndSell")) is not None:
@@ -591,8 +574,6 @@ def update_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     ss_rules.require_not_locked(store._effective_status(event, now), "update")
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
     updates, event_id = _event_field_updates(event, arguments), str(event.get("showAndSellId", ""))
-    if updates.get("weOweEnabled") is False and _we_owe_activity(bundle["pk"], event_id):
-        raise AppError(ErrorCode.CONFLICT, "Cannot disable We Owe while the event has We Owe sales or obligations")
     plan = _reschedule_plan(bundle, event, arguments, now)
     if plan is not None:
         updates["startAt"], updates["endAt"], updates["slots"] = plan["startAt"], plan["endAt"], plan["slots"]
@@ -614,8 +595,6 @@ def _event_field_updates(event: Row, arguments: Dict[str, Any]) -> Dict[str, Any
         updates["address"] = ss_rules.validate_optional_address(arguments["address"])
     if arguments.get("splitMethod") is not None:
         updates["splitMethod"] = ss_rules.validate_split_method(arguments["splitMethod"], event.get("splitMethod", ""))
-    if arguments.get("weOweEnabled") is not None:
-        updates["weOweEnabled"] = bool(arguments["weOweEnabled"])
     return updates
 
 
@@ -652,21 +631,8 @@ def _return_variance_by_product(final_rows: Rows) -> Dict[str, int]:
 
 def _require_no_active_sales(pk: str, event_id: str, *, action: str = "cancelled") -> None:
     """Refuse the action on an event that still carries active (non-voided) sales."""
-    if dataset._active_sales(we_owe._event_sales(pk, event_id)):
+    if dataset._active_sales(store._event_sales(pk, event_id)):
         raise AppError(ErrorCode.CONFLICT, _MSG_ACTIVE_SALES.format(action=action))
-
-
-def _require_no_open_obligations(pk: str, event_id: str, *, action: str = "cancelled") -> None:
-    """Refuse the action on an event that still carries open We Owe obligations.
-
-    Obligations key off ``WE_OWE#<weOweId>`` (not an event-scoped prefix) and
-    are matched to the event by their ``showAndSellId`` attribute, so this
-    rides the shared ``_event_we_owes`` reader rather than a prefix scan.
-    """
-    obligations = we_owe._event_we_owes(pk, event_id)
-    open_obligations = [view for view in obligations if view["status"] == sales_rules.WE_OWE_STATUS_OPEN]
-    if open_obligations:
-        raise AppError(ErrorCode.CONFLICT, _MSG_OPEN_OBLIGATIONS.format(action=action))
 
 
 def _require_no_stranded_variance(pk: str, event_id: str) -> None:
@@ -678,16 +644,15 @@ def _require_no_stranded_variance(pk: str, event_id: str) -> None:
 
 
 def _require_cancellable_ledger(pk: str, event_id: str) -> None:
-    """The ARCH-1 precondition: no live sales, open obligations, or stranded return variance.
+    """The ARCH-1 precondition: no live sales or stranded return variance.
 
     Cancellation unwinds only the event's own stock and commitment state; it
     never touches the financial ledger. An event that still carries active
-    sales, open We Owe obligations, or net return variance from a suspended
-    finalization must have those settled (void or finalize) first, so the
-    cancel is refused with a retryable CONFLICT rather than stranding them.
+    sales or net return variance from a suspended finalization must have
+    those settled (void or finalize) first, so the cancel is refused with a
+    retryable CONFLICT rather than stranding them.
     """
     _require_no_active_sales(pk, event_id)
-    _require_no_open_obligations(pk, event_id)
     _require_no_stranded_variance(pk, event_id)
 
 
@@ -766,11 +731,10 @@ def cancel_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     the commit fails the CAS and the whole write retries cleanly.
 
     Before queuing, the event's ledger state is screened
-    (``_require_cancellable_ledger``): active sales, open We Owe obligations,
-    or net return variance from a suspended finalization all refuse the
-    cancel with a CONFLICT, and a cascade that would exceed the 100-op
-    transaction bound is refused before it is built
-    (``_require_cancel_transaction_fits``).
+    (``_require_cancellable_ledger``): active sales or net return variance
+    from a suspended finalization refuse the cancel with a CONFLICT, and a
+    cascade that would exceed the 100-op transaction bound is refused before
+    it is built (``_require_cancel_transaction_fits``).
     """
     bundle = store._event_admin_context(payment._clean_text(arguments, "showAndSellId"), caller_id)
     if (replay := store._check_replay(arguments, caller_id, "cancelShowAndSell")) is not None:
@@ -822,7 +786,7 @@ def _allocation_plans(
     bundle: Row, event: Row, validated: List[Tuple[str, int]], names: Dict[str, str], now: str
 ) -> Tuple[Rows, Rows]:
     """Plan each product's allocation row, post-write position, and over-assignment warning."""
-    a, o, s, u = ledger._demand_sums(bundle)
+    a, s, u = ledger._demand_sums(bundle)
     pk, uc_id, eid = bundle["pk"], str(bundle["ucId"]), str(event.get("showAndSellId", ""))
     start, end = str(event.get("startAt", "")), str(event.get("endAt", ""))
     out: Rows = []
@@ -831,14 +795,14 @@ def _allocation_plans(
         name, balance = names.get(pid, pid), ledger._read_balance(pk, pid)
         bal_v = store._int_of(balance.get("version"))
         existing = _existing_alloc(pk, uc_id, eid, pid, start, end)
-        sellable = ledger._int_of(balance.get("kernelPhysicalQty")) - ledger._int_of(balance.get("soldInPossessionQty"))
+        sellable = ledger._int_of(balance.get("kernelPhysicalQty"))
         win: Row = {"product_id": pid, "product_name": name, "sellable_kernel_qty": sellable}
         win.update({"open_allocations": _open_allocs(pk, pid), "target_event_id": eid, "target_start_at": start})
         warning = ss_rules.evaluate_product_allocation_window(**win, target_end_at=end, target_remaining_qty=target)
         planned = ss_rules.plan_allocation_update(existing, target)
         mov = planned.pop("movementType")
         assigned = a.get(pid, 0) + target - store._int_of(existing.get("remainingQty"))
-        sums = {"assigned": assigned, "owed": o.get(pid, 0), "scout": s.get(pid, 0), "unfulfilled": u.get(pid, 0)}
+        sums = {"assigned": assigned, "scout": s.get(pid, 0), "unfulfilled": u.get(pid, 0)}
         pos = ledger._position_from(pid, name, {**balance, "version": bal_v + 1, "updatedAt": now}, sums)
         entry: Row = {"movement": mov, "pid": pid, "position": pos, "bal_version": bal_v}
         if mov is not None:
@@ -889,7 +853,6 @@ _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "showAndSellSchedule": show_and_sell_schedule,
     "scoutCampaignOpportunities": scout_campaign_opportunities,
     "showAndSellDataset": dataset.show_and_sell_dataset,
-    "unitCampaignWeOweObligations": we_owe.unit_campaign_we_owe_obligations,
     "unitCampaignCreditSummaries": dataset.unit_campaign_credit_summaries,
     "unitCampaignDataset": reporting.unit_campaign_dataset,
     "unitCampaignOrderLines": reporting.unit_campaign_order_lines,
@@ -907,8 +870,6 @@ _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "createShowAndSellSale": sales.create_show_and_sell_sale,
     "correctShowAndSellSale": sales.correct_show_and_sell_sale,
     "voidShowAndSellSale": sales.void_show_and_sell_sale,
-    "setWeOweReservation": we_owe.set_we_owe_reservation,
-    "fulfillWeOwe": we_owe.fulfill_we_owe,
     "updateShowAndSellRoundingDraft": dataset.update_show_and_sell_rounding_draft,
     "finalizeShowAndSell": finalize.finalize_show_and_sell,
     "reopenShowAndSell": finalize.reopen_show_and_sell,

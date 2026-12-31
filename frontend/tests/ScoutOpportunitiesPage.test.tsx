@@ -205,7 +205,6 @@ const opportunity = (overrides: Record<string, unknown> = {}) => ({
   startAt: '2099-07-01T09:00:00Z',
   endAt: '2099-07-01T12:00:00Z',
   effectiveStatus: 'SCHEDULED',
-  weOweEnabled: false,
   catalogProducts: [
     { __typename: 'CatalogProductSummary', productId: 'prod-1', productName: 'Caramel Corn', priceCents: 1500, sortOrder: 1 },
   ],
@@ -1124,7 +1123,6 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
       startAt: '2099-07-01T09:00:00Z',
       endAt: '2099-07-01T12:00:00Z',
       unitTimezone: 'America/Denver',
-      weOweEnabled: false,
       catalogProducts: [
         { __typename: 'CatalogProductSummary', productId: 'prod-1', productName: 'Caramel Corn', priceCents: 1500, sortOrder: 1 },
       ],

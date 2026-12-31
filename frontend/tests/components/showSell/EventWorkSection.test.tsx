@@ -61,7 +61,6 @@ const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
   status: 'ACTIVE',
   effectiveStatus: 'ACTIVE',
   splitMethod: 'EQUAL',
-  weOweEnabled: false,
   productIds: [],
   approvedFinalizationId: null,
   latestFinalizationId: null,

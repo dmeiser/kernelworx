@@ -751,7 +751,6 @@ async function generateBoothSheetPdf(client: ApolloClient, entry: AggregatedOppo
     startAt: opportunity.startAt,
     endAt: opportunity.endAt,
     unitTimezone: opportunity.unitTimezone,
-    weOweEnabled: opportunity.weOweEnabled,
     catalogProducts: opportunity.catalogProducts,
     paymentMethods: opportunity.unitPaymentMethods,
     qrDataUrls,

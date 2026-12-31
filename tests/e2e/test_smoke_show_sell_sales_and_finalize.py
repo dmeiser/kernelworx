@@ -1,4 +1,4 @@
-"""Smoke tests for the Show & Sell sales, We Owe, and finalization surfaces.
+"""Smoke tests for the Show & Sell sales and finalization surfaces.
 
 Walkthrough coverage (the Slice 5 scenario contracts SS-SM-05b, SS-SM-07,
 SS-SM-08, SS-SM-09 pinned by the live sales suite):
@@ -11,12 +11,11 @@ SS-SM-08, SS-SM-09 pinned by the live sales suite):
   (AUTOMATIC_ALLOCATION_REDUCTION, 3 -> 2).  The stock outcome mirrors the
   live morning oracle exactly: receipt 4, allocation 3, a two-box immediate
   cash sale, and a +1 expected return settle to physical 2 / sellable 2.
-* SS-SM-07 — Other-payment sales (a deferred payment and a split
-  cash+Venmo payment) with a We Owe obligation that reserves kernel stock,
-  fulfills from both sources, and closes; the Printable Sheets dialog
-  (Sales Sheet totals plus the Payment Help Sheet's data-URL QR image, and
-  the Download Booth PDF export beside Print Sheet); and the cash
-  reconciliation's manual adjustment and discrepancy pair.
+* SS-SM-07 — Other-payment sales (a deferred payment and a split cash+Venmo
+  payment); the Printable Sheets dialog (Sales Sheet totals plus the
+  Payment Help Sheet's data-URL QR image, and the Download Booth PDF export
+  beside Print Sheet); and the cash reconciliation's manual adjustment and
+  discrepancy pair.
 * SS-SM-08 — the whole-event pool rides a custom payment method's sale
   ($100 over three scouts -> 3333/3333/3333 with one unassigned cent that
   blocks finalization until the rounding draft assigns it), and the sale's
@@ -35,13 +34,11 @@ own account, the same pattern as the scheduling suite).
 Interpretation notes
 --------------------
 * The whole-event pool sums every active sale's full totalCents — the
-  dataset's ``_pool_cents`` rule — so a pure we-owe sale contributes its
-  full totalCents to wholePoolCents while deducting zero physical stock
-  until We Owe fulfillment moves it.  Story 2's three sales (Nora Cash's
-  $25, Quinn WeOwe's $75 sale carrying an owed share, Sam Split's $20)
-  therefore total the $120.00 pool its two confirmed scouts split into
-  $60.00 credit entries; Scout 1's card accumulates the story 1 entry
-  ($30.00) alongside it.
+  dataset's ``_pool_cents`` rule.  Story 2's three sales (Nora Cash's
+  $25, Quinn Deferred's $75 Other sale, Sam Split's $20) therefore total
+  the $120.00 pool its two confirmed scouts split into $60.00 credit
+  entries; Scout 1's card accumulates the story 1 entry ($30.00) alongside
+  it.
 * A suspended finalization's scouts vanish from the approved-credit summaries
   (or render at $0.00); story 4's suspension assertion accepts either shape.
 * Scout credits are asserted by scout NAME, never by summary row order —
@@ -53,9 +50,8 @@ operation reachable from the browser boundary, so everything created here is
 run-scoped (unique suffixes) and torn down by the module's zero-Scan
 cleaner: a base-table Query (``pk = :pk``, paginated) plus a DeleteItem per
 item found on both the units and the unit-campaign-ledger tables, the
-``WE_OWE_LOOKUP#`` pointer partitions harvested from the ledger before the
-ledger sweep, the scout orders swept from the orders table by campaignId,
-and the unit's uploaded payment QR objects swept from the exports bucket.
+scout orders swept from the orders table by campaignId, and the unit's
+uploaded payment QR objects swept from the exports bucket.
 Cleanup failures warn, or hard-fail under ``E2E_FAIL_ON_CLEANUP_ERROR`` —
 the same contract as conftest's global cleanup.  The scout profiles, seller
 campaigns, and the catalog stay run-scoped for the global harness, exactly
@@ -109,9 +105,7 @@ _LEDGER_PK = "UC#"
 _JOIN_CODE_PK = "JOIN#"
 _CAMPAIGN_JOIN_PK = "CAMPAIGN_JOIN#"
 _EVENT_PK = "EVENT_LOOKUP#"
-_WE_OWE_LOOKUP_PK = "WE_OWE_LOOKUP#"
 _SCOUT_COMMIT_PK = "SCOUT_COMMIT#"
-_WE_OWE_SK_PREFIX = "WE_OWE#"
 _PROFILE_PREFIX = "PROFILE#"
 _CAMPAIGN_PREFIX = "CAMPAIGN#"
 
@@ -494,11 +488,8 @@ class _ShowAndSellSalesCleaner:
     Mirrors the live suite's cleaner: for every tracked partition key, a
     base-table Query (``pk = :pk``, paginated) on BOTH the units table and
     the unit-campaign-ledger table plus a DeleteItem per item found.  The
-    sale/We Owe rows ride the ledger partition (``SALE#``/``WE_OWE#`` sort
-    keys), so the ledger sweep covers them — but the ``WE_OWE_LOOKUP#``
-    pointer partitions are separate keys: they are harvested from the
-    ledger's ``WE_OWE#`` sort keys BEFORE the ledger sweep deletes them,
-    then swept themselves.  Scout orders are swept from the orders table by
+    sale rows ride the ledger partition (``SALE#`` sort keys), so the ledger
+    sweep covers them.  Scout orders are swept from the orders table by
     campaignId, and the unit's uploaded payment QR objects are swept from
     the exports bucket under ``payment-qr-codes/units/{unitId}/`` (a missing
     bucket means nothing was uploaded and counts as clean).
@@ -667,42 +658,6 @@ class _ShowAndSellSalesCleaner:
                 failures.append(f"purge orders {candidate}: {error}")
         return failures
 
-    def _harvest_we_owe_ids(self) -> tuple[list[str], list[str]]:
-        """Collect the We Owe obligation ids from the tracked ledger partitions.
-
-        The obligation rows (``WE_OWE#`` sort keys) live under the ledger
-        partition; their ``WE_OWE_LOOKUP#`` pointer partitions are separate
-        keys that only this harvest can discover.  The harvest runs BEFORE
-        the ledger sweep deletes the rows it reads.
-
-        Returns:
-            Tuple of the harvested bare obligation ids and any query failures.
-        """
-        ids: list[str] = []
-        failures: list[str] = []
-        table = self._table("unit-campaign-ledger")
-        for unit_campaign_id in self._unit_campaigns:
-            try:
-                key: dict[str, Any] | None = None
-                while True:
-                    kwargs: dict[str, Any] = {
-                        "KeyConditionExpression": "pk = :pk",
-                        "ExpressionAttributeValues": {":pk": unit_campaign_id},
-                    }
-                    if key is not None:
-                        kwargs["ExclusiveStartKey"] = key
-                    response = table.query(**kwargs)
-                    for item in response.get("Items", []):
-                        sk = str(item.get("sk", ""))
-                        if sk.startswith(_WE_OWE_SK_PREFIX):
-                            ids.append(sk.removeprefix(_WE_OWE_SK_PREFIX))
-                    key = response.get("LastEvaluatedKey")
-                    if key is None:
-                        break
-            except Exception as error:  # noqa: BLE001
-                failures.append(f"harvest we-owe ids from {unit_campaign_id}: {error}")
-        return ids, failures
-
     def _purge_qr_prefix(self, unit_id: str) -> list[str]:
         """Delete every object (versions included) under the unit's QR prefix.
 
@@ -764,20 +719,13 @@ class _ShowAndSellSalesCleaner:
     def cleanup(self) -> list[str]:
         """Sweep every tracked partition key; return failure strings.
 
-        The We Owe pointer partitions are harvested first (they are only
-        discoverable from the ledger rows the ledger sweep deletes), then
-        the pointer partitions, the unit/ledger/join/membership/locator
-        partitions, the scout orders, and finally the QR uploads.
+        Sweeps the unit/ledger/join/membership/locator partitions, the scout
+        orders, and finally the QR uploads.
 
         Returns:
             Every failure collected across the sweeps (empty on a clean run).
         """
         failures: list[str] = []
-        we_owe_ids, harvest_failures = self._harvest_we_owe_ids()
-        failures.extend(harvest_failures)
-        for we_owe_id in we_owe_ids:
-            for pk in self._pk_candidates(_WE_OWE_LOOKUP_PK, we_owe_id):
-                failures.extend(self._purge_partition(pk))
         for unit_id in self._units:
             for pk in self._pk_candidates(_UNIT_PK, unit_id):
                 failures.extend(self._purge_partition(pk))
@@ -851,7 +799,6 @@ def _module_state() -> dict[str, Any]:
     * ``"unit_id"`` / ``"unit_campaign_id"`` / ``"join_code"`` — the unit stack
     * ``"scouts"`` — list of scout entries (name, prefixed profile/campaign ids)
     * ``"morning_event_id"`` / ``"afternoon_event_id"`` — story 1's events
-    * ``"owes_event_id"`` / ``"blocked_event_id"`` — story 2's events
     * ``"pool_event_id"`` / ``"pool_scouts"`` — story 3's event and its trio
       (scouts 5-7), which story 4 reopens
     """
@@ -902,7 +849,7 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     is a two-box immediate CASH sale — a nameless *Walk-up* buyer, 2 Caramel,
     $60, mirroring the live morning oracle's stock shape — recorded through
     the Sales Desk's *Tallied Totals* batch panel (``save_tallied_sales``);
-    ``record_sale`` stays exercised by the subsequent named-buyer / We Owe /
+    ``record_sale`` stays exercised by the subsequent named-buyer /
     Other-payment tests.  Finalization settles the stock to physical 2 /
     sellable 2, splits the $60 pool by confirmed minutes into
     $30/$10/$10/$10 credits, and automatically reduces the afternoon's
@@ -985,8 +932,8 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     campaign.record_receipt("Caramel", 4)
     assert campaign.position_metric("Caramel", UnitCampaignPage._COL_KERNEL_PHYSICAL) == 4
 
-    # The morning event: TIME_WORKED split with We Owe enabled (the sale
-    # carries we-owe quantity); the afternoon event follows it sequentially.
+    # The morning event: TIME_WORKED split; the afternoon event follows it
+    # sequentially.
     sales.goto_campaign(unit_id, unit_campaign_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
     morning_id = sales.create_event(
@@ -994,7 +941,6 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
         _iso(base - timedelta(hours=6)),
         _iso(base - timedelta(hours=3)),
         split_method="TIME_WORKED",
-        we_owe_enabled=True,
     )
     _show_sell_sales_cleaner.track_event(morning_id)
 
@@ -1005,7 +951,6 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
         _iso(base - timedelta(hours=3)),
         _iso(base - timedelta(hours=1)),
         split_method="EQUAL",
-        we_owe_enabled=False,
     )
     _show_sell_sales_cleaner.track_event(afternoon_id)
 
@@ -1053,8 +998,8 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     # $60) — the live morning oracle's stock shape: physical drops 4 -> 2 at
     # the sale itself and the morning allocation's sold quantity rises to 2.
     # The batch panel records it as the nameless Walk-up buyer; the Record
-    # Sale dialog stays covered by the later named-buyer / We Owe / Other
-    # -payment tests.
+    # Sale dialog stays covered by the later named-buyer / Other-payment
+    # tests.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
     # The rebuilt Sales Desk batch panel: the mode toggle and the tallied grid
     # render on every event open for sales — this ENDED morning event included
@@ -1078,7 +1023,6 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     row = sales.sale_row_text("Walk-up")
     assert "· Cash · $60.00" in row, f"Sale row must carry the cash snapshot and total: {row!r}"
     assert "Caramel × 2" in row, f"Sale row must carry the product line: {row!r}"
-    assert "owed" not in row, f"An immediate sale carries no owed suffix: {row!r}"
 
     # Finalization: the return draft pre-fills the expected +1 and the cash
     # form pre-fills the calculated $60, so the defaults finalize cleanly.
@@ -1124,40 +1068,32 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
 
 
 # ---------------------------------------------------------------------------
-# Tests — SS-SM-07: Other payments, printable sheets, We Owe, cash reconciliation
+# Tests — SS-SM-07: Other payments, printable sheets, and cash reconciliation
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.smoke
 @pytest.mark.e2e
-def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
+def test_sales_other_payments_printable_sheets_and_cash_reconciliation(
     owner_page: Page,
     _module_state: dict[str, Any],
     _show_sell_sales_cleaner: _ShowAndSellSalesCleaner,
 ) -> None:
     """SS-SM-07: Other-payment sales, the printable sheets, and the cash pair.
 
-    Continues story 1's stack.  A We-Owe-disabled event refuses We Owe
-    quantity at the register — its sales desk announces the disablement and
-    the sale dialog carries no *We Owe Qty* field at all — so a
-    3-Chocolate we-owe sale is blocked before it can be entered.  The We Owe
-    event then records the story's three sales: Nora Cash's $25 Cash
-    immediate Chocolate, Quinn WeOwe's $75 Other sale (1 immediate + 2 owed
-    Chocolate — the owed share opens the obligation), and Sam Split's $20
-    Other immediate Butter (the split cash+Venmo payment).  The Printable
-    Sheets dialog shows the Sales Sheet (per-sale buyer/payment/total rows,
-    Quinn's owed share folded into the printed quantity, ``Total: $120.00``)
-    and the Payment Help Sheet, whose built-in methods render as blank
-    text-only rows while Venmo's QR embeds as a ``data:image`` URL; its
-    *Download Booth PDF* action (beside *Print Sheet*) exports the landscape
-    booth PDF as a real file.  One
-    Chocolate is reserved against Quinn's obligation, the finalization
-    reconciles the drawer with a +$10 adjustment (reason) and a $34 count
-    (-$1 discrepancy, explained), and the $120 whole-event pool splits
-    $60.00 to each of the two confirmed scouts — Scout 1's card accumulating
-    story 1's $30.00 entry alongside it.  The obligation then fulfills 1 from
-    Reserved Kernel Stock and 1 Council Direct, and the ledger's Closed
-    filter shows it closed.
+    Continues story 1's stack.  The story's market event records the three
+    sales: Nora Cash's $25 Cash immediate Chocolate, Quinn Deferred's $75
+    Other sale (3 immediate Chocolate), and Sam Split's $20 Other immediate
+    Butter (the split cash+Venmo payment).  The Printable Sheets dialog
+    shows the Sales Sheet (per-sale buyer/payment/total rows, ``Total:
+    $120.00``) and the Payment Help Sheet, whose built-in methods render as
+    blank text-only rows while Venmo's QR embeds as a ``data:image`` URL;
+    its *Download Booth PDF* action (beside *Print Sheet*) exports the
+    landscape booth PDF as a real file.  The finalization reconciles the
+    drawer with a +$10 adjustment (reason) and a $34 count (-$1
+    discrepancy, explained), and the $120 whole-event pool splits $60.00 to
+    each of the two confirmed scouts — Scout 1's card accumulating story 1's
+    $30.00 entry alongside it.
     """
     suffix = _require(_module_state, "suffix")
     unit_id = _require(_module_state, "unit_id")
@@ -1175,47 +1111,21 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     campaign.record_receipt("Chocolate", 4)
     campaign.record_receipt("Butter", 1)
 
-    # The We-Owe-disabled probe: the sale dialog announces the disablement
-    # and carries no We Owe Qty field, so a 3-Chocolate we-owe sale cannot
-    # be entered at all.
+    # The story's market event: EQUAL split, past window.
     sales.goto_campaign(unit_id, unit_campaign_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
-    blocked_id = sales.create_event(
-        f"Blocked Field {suffix}",
-        _iso(base - timedelta(hours=13)),
-        _iso(base - timedelta(hours=11)),
-        split_method="EQUAL",
-        we_owe_enabled=False,
-    )
-    _show_sell_sales_cleaner.track_event(blocked_id)
-    sales.goto_event(unit_id, unit_campaign_id, blocked_id)
-    sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    dialog = sales.open_record_sale()
-    notice = sales.we_owe_disabled_notice(dialog)
-    assert "We Owe is disabled for this Show & Sell" in notice, f"Sale dialog must announce the disablement: {notice!r}"
-    assert not sales.has_we_owe_field(dialog, "Chocolate"), (
-        "A disabled event's sale dialog must carry no We Owe Qty field"
-    )
-    dialog.get_by_role("button", name="Cancel", exact=True).click()
-    expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-
-    # The We Owe event: EQUAL split, past window, We Owe enabled.
-    sales.goto_campaign(unit_id, unit_campaign_id)
-    sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
-    owes_id = sales.create_event(
-        f"We Owe Market {suffix}",
+    market_id = sales.create_event(
+        f"Sales Market {suffix}",
         _iso(base - timedelta(hours=11)),
         _iso(base - timedelta(hours=9)),
         split_method="EQUAL",
-        we_owe_enabled=True,
     )
-    _show_sell_sales_cleaner.track_event(owes_id)
+    _show_sell_sales_cleaner.track_event(market_id)
 
-    # Allocations cover the story's immediate handoffs (2 Chocolate, 1 Butter),
-    # leaving 2 unassigned Chocolate in kernel stock for the We Owe reserve.
-    sales.goto_event(unit_id, unit_campaign_id, owes_id)
+    # Allocations cover the story's immediate handoffs (4 Chocolate, 1 Butter).
+    sales.goto_event(unit_id, unit_campaign_id, market_id)
     sched.switch_to_tab(ShowAndSellPage.TAB_ALLOCATIONS)
-    sched.set_target_quantity("Chocolate", 2)
+    sched.set_target_quantity("Chocolate", 4)
     sched.set_target_quantity("Butter", 1)
     sched.save_allocations()
 
@@ -1225,29 +1135,29 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     _seed_slots_and_signups(
         _show_sell_sales_cleaner,
         unit_campaign_id,
-        owes_id,
+        market_id,
         slot_id,
-        "We Owe Shift",
+        "Sales Shift",
         _iso(base - timedelta(hours=11)),
         _iso(base - timedelta(hours=9)),
         [(scout["profile_id"], scout["campaign_id"]) for scout in scouts[:2]],
     )
-    sales.goto_event(unit_id, unit_campaign_id, owes_id)
+    sales.goto_event(unit_id, unit_campaign_id, market_id)
     sched.switch_to_tab(ShowAndSellPage.TAB_WORK)
     for scout in scouts[:2]:
-        sched.confirm_work(scout["name"], "We Owe Shift", 30)
+        sched.confirm_work(scout["name"], "Sales Shift", 30)
 
     # The three sales: Cash, Other (deferred), and Other (split cash+Venmo).
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    sales.record_sale({"Chocolate": (1, 0)}, buyer_name="Nora Cash", payment_label="Cash")
+    sales.record_sale({"Chocolate": 1}, buyer_name="Nora Cash", payment_label="Cash")
     sales.record_sale(
-        {"Chocolate": (1, 2)},
-        buyer_name="Quinn WeOwe",
+        {"Chocolate": 3},
+        buyer_name="Quinn Deferred",
         payment_label="Other",
         other_details="Apple Pay; Kernel reimbursed unit by Venmo",
     )
     sales.record_sale(
-        {"Butter": (1, 0)},
+        {"Butter": 1},
         buyer_name="Sam Split",
         payment_label="Other",
         other_details="$10 cash + $10 Venmo",
@@ -1255,25 +1165,24 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     nora = sales.sale_row_text("Nora Cash")
     assert "· Cash · $25.00" in nora, f"Nora's row must carry the cash snapshot and total: {nora!r}"
     assert "Chocolate × 1" in nora, f"Nora's row must carry the product line: {nora!r}"
-    quinn = sales.sale_row_text("Quinn WeOwe")
+    quinn = sales.sale_row_text("Quinn Deferred")
     assert "· Other · $75.00" in quinn, f"Quinn's row must carry the Other snapshot and total: {quinn!r}"
-    assert "Chocolate × 3 · 2 owed" in quinn, f"Quinn's row must carry the owed share: {quinn!r}"
+    assert "Chocolate × 3" in quinn, f"Quinn's row must carry the product line: {quinn!r}"
     sam = sales.sale_row_text("Sam Split")
     assert "· Other · $20.00" in sam, f"Sam's row must carry the Other snapshot and total: {sam!r}"
     assert "Butter × 1" in sam, f"Sam's row must carry the product line: {sam!r}"
 
     # The Printable Sheets dialog: the Sales Sheet prints every sale's buyer,
-    # payment snapshot, and total — Quinn's owed share rides in the printed
-    # quantity — plus the $120 running total; the Payment Help Sheet lists
-    # the unit's active methods, the built-ins as blank text-only rows and
-    # Venmo with its data-URL QR image.
+    # payment snapshot, and total plus the $120 running total; the Payment
+    # Help Sheet lists the unit's active methods, the built-ins as blank
+    # text-only rows and Venmo with its data-URL QR image.
     sheets = sales.open_printable_sheets()
     sales.switch_sheet_tab(ShowAndSellSalesPage._SALES_SHEET_TAB_ID)
     sheet = sales.sales_sheet_text()
     assert "Nora Cash · Cash · $25.00" in sheet, f"Sales Sheet must print Nora's row: {sheet!r}"
-    assert "Quinn WeOwe · Other · $75.00" in sheet, f"Sales Sheet must print Quinn's row: {sheet!r}"
+    assert "Quinn Deferred · Other · $75.00" in sheet, f"Sales Sheet must print Quinn's row: {sheet!r}"
     assert "Sam Split · Other · $20.00" in sheet, f"Sales Sheet must print Sam's row: {sheet!r}"
-    assert "Chocolate × 3 · $75.00" in sheet, f"Sales Sheet must fold Quinn's owed share into the quantity: {sheet!r}"
+    assert "Chocolate × 3 · $75.00" in sheet, f"Sales Sheet must print Quinn's product line: {sheet!r}"
     assert "Total: $120.00" in sheet, f"Sales Sheet total must sum the three sales: {sheet!r}"
     sales.switch_sheet_tab(ShowAndSellSalesPage._PAYMENT_HELP_TAB_ID)
     help_text = sheets.inner_text()
@@ -1288,31 +1197,11 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     assert len(pdf_bytes) > 500, f"Booth PDF looks truncated ({len(pdf_bytes)} bytes)"
     sales.close_printable_sheets()
 
-    # The We Owe ledger: Quinn's owed share opened one obligation carrying
-    # the buyer's snapshot — 2 owed Chocolate worth $50.00, all uncovered.
-    sales.goto_campaign(unit_id, unit_campaign_id)
-    sales.switch_to_tab(ShowAndSellSalesPage.TAB_WE_OWE)
-    obligation = sales.obligation_text("Quinn WeOwe")
-    assert "Original: 2" in obligation, f"Obligation card missing its original chip: {obligation!r}"
-    assert "Fulfilled: 0" in obligation, f"Obligation card missing its fulfilled chip: {obligation!r}"
-    assert "Remaining: 2" in obligation, f"Obligation card missing its remaining chip: {obligation!r}"
-    assert "Covered: 0" in obligation, f"Obligation card missing its covered chip: {obligation!r}"
-    assert "Uncovered: 2" in obligation, f"Obligation card missing its uncovered chip: {obligation!r}"
-    assert "$50.00" in obligation, f"Obligation card must carry the owed value: {obligation!r}"
-    assert "Open" in obligation, f"Obligation card must read Open: {obligation!r}"
-
-    # Reserving one Chocolate covers a unit of the obligation: the reserved
-    # unit leaves sellable stock and lands in sold-in-possession.
-    sales.reserve_stock("Quinn WeOwe", 1)
-    reserved = sales.obligation_text("Quinn WeOwe")
-    assert "Covered: 1" in reserved, f"Reservation must raise the covered chip: {reserved!r}"
-    assert "Uncovered: 1" in reserved, f"Reservation must lower the uncovered chip: {reserved!r}"
-
     # The finalization workspace: the drawer reconciles against the $25 of
     # cash sales with a +$10 adjustment (reason required) and a $34 count —
     # a -$1 discrepancy that demands its explanation — and the $120 pool
     # splits $60.00 to each confirmed scout with no rounding cents left.
-    sales.goto_event(unit_id, unit_campaign_id, owes_id)
+    sales.goto_event(unit_id, unit_campaign_id, market_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_FINALIZATION)
     sales.fill_cash_form(
         adjustment="10.00",
@@ -1338,29 +1227,6 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     assert "$30.00" in sales.credit_card_text(scouts[0]["name"]), "Scout 1 must keep its story 1 credit entry"
     assert "$60.00" in sales.credit_card_text(scouts[0]["name"]), "Scout 1's story 2 credit entry is wrong"
     assert "$60.00" in sales.credit_card_text(scouts[1]["name"]), "Scout 2's story 2 credit entry is wrong"
-
-    # The obligation fulfills from both sources: 1 from the reserved kernel
-    # stock (the reserve is spent) and 1 Council Direct (stock untouched),
-    # closing it; the ledger's Closed filter shows it closed.
-    sales.goto_campaign(unit_id, unit_campaign_id)
-    sales.switch_to_tab(ShowAndSellSalesPage.TAB_WE_OWE)
-    sales.fulfill_we_owe("Quinn WeOwe", 1, "Reserved Kernel Stock")
-    first = sales.obligation_text("Quinn WeOwe")
-    assert "Fulfilled: 1" in first, f"First fulfillment must land: {first!r}"
-    assert "Remaining: 1" in first, f"First fulfillment must reduce the remainder: {first!r}"
-    assert "Open" in first, f"A partially fulfilled obligation stays Open: {first!r}"
-    sales.fulfill_we_owe("Quinn WeOwe", 1, "Council Direct")
-    closed = sales.obligation_text("Quinn WeOwe")
-    assert "Fulfilled: 2" in closed, f"Second fulfillment must land: {closed!r}"
-    assert "Remaining: 0" in closed, f"Second fulfillment must close the remainder: {closed!r}"
-    assert "Closed" in closed, f"A fully fulfilled obligation must read Closed: {closed!r}"
-
-    sales.set_we_owe_filter("Closed")
-    sales.wait_for_loading()
-    filtered = sales.obligation_text("Quinn WeOwe")
-    assert "Closed" in filtered, f"The Closed filter must show the obligation: {filtered!r}"
-
-    _module_state.update({"owes_event_id": owes_id, "blocked_event_id": blocked_id})
 
 
 # ---------------------------------------------------------------------------
@@ -1405,10 +1271,11 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
         for index in range(5, 8)
     ]
 
-    # Top the Chocolate stock up to the sale's 4 boxes (story 2 left 1).
+    # Top the Chocolate stock up to the sale's 4 boxes (story 2 sold all 4
+    # of its Chocolate).
     campaign.goto(unit_id, unit_campaign_id)
     campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
-    campaign.record_receipt("Chocolate", 3)
+    campaign.record_receipt("Chocolate", 4)
 
     sales.goto_campaign(unit_id, unit_campaign_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
@@ -1417,7 +1284,6 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
         _iso(base - timedelta(hours=15)),
         _iso(base - timedelta(hours=13)),
         split_method="EQUAL",
-        we_owe_enabled=False,
     )
     _show_sell_sales_cleaner.track_event(pool_id)
 
@@ -1446,7 +1312,7 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
 
     # The sale: 4 immediate Chocolate under the unit's Venmo method.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    sales.record_sale({"Chocolate": (4, 0)}, buyer_name="Pool Shopper", payment_label="Venmo")
+    sales.record_sale({"Chocolate": 4}, buyer_name="Pool Shopper", payment_label="Venmo")
     row = sales.sale_row_text("Pool Shopper")
     assert "· Venmo · $100.00" in row, f"Sale row must carry the Venmo snapshot and total: {row!r}"
     assert "Chocolate × 4" in row, f"Sale row must carry the product line: {row!r}"

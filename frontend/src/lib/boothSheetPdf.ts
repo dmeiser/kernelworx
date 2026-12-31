@@ -61,7 +61,6 @@ export interface BoothSheetPdfInput {
   startAt: string;
   endAt: string;
   unitTimezone: string;
-  weOweEnabled: boolean;
   catalogProducts: BoothSheetProduct[];
   paymentMethods: BoothSheetPaymentMethod[];
   /** Optional offline-safe base64 data URLs keyed by paymentMethodId (PNG, JPEG, or WebP). */
@@ -184,10 +183,6 @@ const toProductColumn = (product: BoothSheetProduct): ProductColumn => ({
   priceLabel: formatCents(product.priceCents),
 });
 
-function resolveNotesWidth(weOweEnabled: boolean): number {
-  return weOweEnabled ? WE_OWE_NOTES_WIDTH : NOTES_WIDTH;
-}
-
 /**
  * Payment-column width for `payColumnCount` columns: 42pt up to 4, 38pt for
  * 5-6, 28pt for 7-10, then shrinking (never below 1pt) so even an absurd
@@ -214,23 +209,21 @@ function resolveProductAreaWidth(payColumnCount: number, notesWidth: number): nu
   );
 }
 
-function supportsMatrixMode(count: number, payColumnCount: number, weOweEnabled: boolean): boolean {
+function supportsMatrixMode(count: number, payColumnCount: number): boolean {
   if (count < 1 || count > MATRIX_MAX_PRODUCTS) return false;
-  const notesWidth = resolveNotesWidth(weOweEnabled);
-  return resolveProductAreaWidth(payColumnCount, notesWidth) / count >= MIN_PRODUCT_COL_WIDTH;
+  return resolveProductAreaWidth(payColumnCount, NOTES_WIDTH) / count >= MIN_PRODUCT_COL_WIDTH;
 }
 
 /** Sort catalog products (sortOrder asc, then name asc) and pick the grid mode. */
 export function resolveProductColumns(
   products: BoothSheetProduct[],
   payColumnCount: number,
-  weOweEnabled: boolean,
 ): ProductColumnPlan {
   const sorted = [...products].sort(
     (a, b) => a.sortOrder - b.sortOrder || a.productName.localeCompare(b.productName),
   );
   const columns = sorted.map(toProductColumn);
-  if (supportsMatrixMode(columns.length, payColumnCount, weOweEnabled)) {
+  if (supportsMatrixMode(columns.length, payColumnCount)) {
     return { mode: 'matrix', columns };
   }
   return { mode: 'wide', columns };
@@ -293,7 +286,6 @@ const PRODUCT_AREA_MIN_WIDTH = 40; // the product area never collapses below thi
 const MIN_PRODUCT_COL_WIDTH = 44; // matrix mode requires >= 44pt per product column
 const MATRIX_MAX_PRODUCTS = 10;
 const NOTES_WIDTH = 76;
-const WE_OWE_NOTES_WIDTH = 110;
 
 const TALLY_BAND_HEIGHT = 40;
 const TALLY_HEADER_HEIGHT = 20;
@@ -618,9 +610,8 @@ function computeColumnEdges(geometry: SalesGeometry, withProductColumns: boolean
 function buildSalesGeometry(
   plan: ProductColumnPlan,
   payCount: number,
-  weOweEnabled: boolean,
 ): SalesGeometry {
-  const notesWidth = resolveNotesWidth(weOweEnabled);
+  const notesWidth = NOTES_WIDTH;
   const payWidth = resolvePayWidth(payCount, notesWidth);
   const productAreaWidth = resolveProductAreaWidth(payCount, notesWidth);
   const productAreaX = CONTENT_LEFT + NUM_WIDTH;
@@ -871,7 +862,6 @@ function drawSalesGridHeader(
   plan: ProductColumnPlan,
   payColumns: PaymentColumn[],
   geometry: SalesGeometry,
-  weOweEnabled: boolean,
   y: number,
 ): void {
   const topY = y + SALES_HEADER_HEIGHT;
@@ -916,12 +906,11 @@ function drawSalesGridHeader(
       geometry.payWidth - 4,
     );
   });
-  const notesLabel = weOweEnabled ? 'Buyer / We Owe / Notes' : 'Notes';
   drawSingleLineHeaderCell(
     page,
     fonts,
     palette,
-    notesLabel,
+    'Notes',
     geometry.notesX + geometry.notesWidth / 2,
     topY,
     geometry.notesWidth - 6,
@@ -1131,8 +1120,8 @@ function drawSalesTable(
   areaTop: number,
 ): void {
   const payColumns = resolveActivePaymentColumns(input.paymentMethods);
-  const plan = resolveProductColumns(input.catalogProducts, payColumns.length, input.weOweEnabled);
-  const geometry = buildSalesGeometry(plan, payColumns.length, input.weOweEnabled);
+  const plan = resolveProductColumns(input.catalogProducts, payColumns.length);
+  const geometry = buildSalesGeometry(plan, payColumns.length);
   const tableTop =
     plan.mode === 'wide' && plan.columns.length > 0
       ? drawPriceStrip(page, fonts, palette, plan.columns, areaTop) - 4
@@ -1141,7 +1130,7 @@ function drawSalesTable(
   const rowCount = resolveSalesRowCount(available);
   const rowHeight = resolveSalesRowHeight(available, rowCount);
   const headerBottom = tableTop - SALES_HEADER_HEIGHT;
-  drawSalesGridHeader(page, fonts, palette, plan, payColumns, geometry, input.weOweEnabled, headerBottom);
+  drawSalesGridHeader(page, fonts, palette, plan, payColumns, geometry, headerBottom);
   drawSalesDataRows(page, fonts, palette, geometry, payColumns, headerBottom, rowHeight, rowCount);
   // The TOTALS row sits one row BELOW the last data row (never over it), at
   // headerBottom - (rowCount + 1) * rowHeight; rowHeight reserved that row
@@ -1529,7 +1518,7 @@ function drawTallyPages(
   input: BoothSheetPdfInput,
 ): void {
   const payColumns = resolveActivePaymentColumns(input.paymentMethods);
-  const plan = resolveProductColumns(input.catalogProducts, payColumns.length, input.weOweEnabled);
+  const plan = resolveProductColumns(input.catalogProducts, payColumns.length);
   const geometry = buildTallyGeometry(payColumns.length);
   const chunkSizes = planTallyProductChunks(
     plan.columns.length,

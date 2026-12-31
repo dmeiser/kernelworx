@@ -97,13 +97,12 @@ def _queue_fulfill_ledger(
     source: str,
     now: str,
     bal_v: int,
-    sold: int,
-) -> Tuple[Tuple[int, int, int, int], str]:
+) -> Tuple[Tuple[int, int, int], str]:
     """Queue the source-specific balance write (none for COUNCIL_DIRECT); return (deltas, movement_type)."""
     if source == "KERNEL_STOCK":
-        ledger._queue_balance(unit, ctx["pk"], product_id, "kernelPhysicalQty", -quantity, bal_v, now, min_after=sold)
-        return (-quantity, 0, 0, 0), "ORDER_KERNEL_FULFILLMENT"
-    return (0, 0, 0, 0), "ORDER_COUNCIL_FULFILLMENT"
+        ledger._queue_balance(unit, ctx["pk"], product_id, "kernelPhysicalQty", -quantity, bal_v, now)
+        return (-quantity, 0, 0), "ORDER_KERNEL_FULFILLMENT"
+    return (0, 0, 0), "ORDER_COUNCIL_FULFILLMENT"
 
 
 def _queue_reversal_ledger(
@@ -114,15 +113,15 @@ def _queue_reversal_ledger(
     quantity: int,
     source: str,
     now: str,
-) -> Tuple[Tuple[int, int, int, int], str | None]:
+) -> Tuple[Tuple[int, int, int], str | None]:
     """Restore only the original fulfillment source (none for COUNCIL_DIRECT); return (deltas, profile_id)."""
     if source == "SCOUT_CUSTODY":
         ledger._queue_custody(unit, ctx["pk"], pair, product_id, quantity, None, now)
-        return (0, 0, 0, quantity), pair[0]
+        return (0, 0, quantity), pair[0]
     if source == "COUNCIL_DIRECT":
-        return (0, 0, 0, 0), None
+        return (0, 0, 0), None
     ledger._queue_balance(unit, ctx["pk"], product_id, "kernelPhysicalQty", quantity, None, now)
-    return (quantity, 0, 0, 0), None
+    return (quantity, 0, 0), None
 
 
 def _require_return_membership(ctx: Dict[str, Any], profile_id: str) -> None:
@@ -149,7 +148,7 @@ def return_stock_from_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[s
     reason = inventory_rules.validate_optional_reason(arguments.get("reason"))
     names = ledger._catalog_products(ctx["catalogId"])
     seller = ledger._seller_name(profile_id)
-    alloc, owed, scout, unfulfilled = ledger._demand_sums(ctx)
+    alloc, scout, unfulfilled = ledger._demand_sums(ctx)
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Dict[str, Any], None]:
         positions: List[Dict[str, Any]] = []
@@ -160,7 +159,7 @@ def return_stock_from_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[s
             ledger._queue_custody(unit, pk, pair, product_id, -quantity, expected, now)
             ledger._queue_balance(unit, pk, product_id, "kernelPhysicalQty", quantity, None, now)
             mid = str(uuid.uuid4())
-            deltas = (quantity, 0, 0, -quantity)
+            deltas = (quantity, 0, -quantity)
             unit.put(
                 ledger._ledger().table_name,
                 ledger._movement_row(
@@ -169,15 +168,13 @@ def return_stock_from_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[s
             )
             sums = {
                 "assigned": alloc.get(product_id, 0),
-                "owed": owed.get(product_id, 0),
-                "scout": scout.get(product_id, 0) + deltas[3],
+                "scout": scout.get(product_id, 0) + deltas[2],
                 "unfulfilled": unfulfilled.get(product_id, 0),
             }
             after_balance = {
                 **balance,
                 "kernelPhysicalQty": ledger._int_of(balance.get("kernelPhysicalQty")) + deltas[0],
-                "soldInPossessionQty": ledger._int_of(balance.get("soldInPossessionQty")) + deltas[1],
-                "councilOnOrderQty": ledger._int_of(balance.get("councilOnOrderQty")) + deltas[2],
+                "councilOnOrderQty": ledger._int_of(balance.get("councilOnOrderQty")) + deltas[1],
                 "version": ledger._int_of(balance.get("version")) + 1,
                 "updatedAt": now,
             }
@@ -218,9 +215,8 @@ def fulfill_individual_order_line(arguments: Dict[str, Any], caller_id: str) -> 
     line = _find_line(order, payment._clean_text(arguments, "lineItemId"))
     product_id = str(line.get("productId", ""))
     balance = ledger._read_balance(ctx["pk"], product_id)
-    sold = ledger._int_of(balance.get("soldInPossessionQty"))
-    sellable = ledger._int_of(balance.get("kernelPhysicalQty")) - sold
-    alloc, _, _, _ = ledger._demand_sums(ctx)
+    sellable = ledger._int_of(balance.get("kernelPhysicalQty"))
+    alloc, _, _ = ledger._demand_sums(ctx)
     unassigned = max(0, sellable - alloc.get(product_id, 0))
     bal_v = ledger._int_of(balance.get("version"))
     remaining = ledger._int_of(line.get("quantity")) - ledger._int_of(line.get("fulfilledQuantity"))
@@ -249,7 +245,7 @@ def fulfill_individual_order_line(arguments: Dict[str, Any], caller_id: str) -> 
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Dict[str, Any], None]:
         ledger._queue_order_update(unit, _order_key(order), lines, records, expected)
-        deltas, movement_type = _queue_fulfill_ledger(unit, ctx, product_id, quantity, source, now, bal_v, sold)
+        deltas, movement_type = _queue_fulfill_ledger(unit, ctx, product_id, quantity, source, now, bal_v)
         unit.put(
             ledger._ledger().table_name,
             ledger._movement_row(

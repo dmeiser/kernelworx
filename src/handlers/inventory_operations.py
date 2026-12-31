@@ -65,8 +65,8 @@ def _before_end(row: Dict[str, Any], end: Optional[str]) -> bool:
 
 
 def _movement_matches(row: Dict[str, Any], arguments: Dict[str, Any], end: Optional[str]) -> bool:
-    """True when a movement row passes the date bound and product/type/profile filters."""
-    if not _before_end(row, end):
+    """True when a movement row passes the date bound, valid-type check, and product/type/profile filters."""
+    if not _before_end(row, end) or str(row.get("movementType", "")) not in inventory_rules.VALID_MOVEMENT_TYPES:
         return False
     for field in ("productId", "movementType", "profileId"):
         wanted = arguments.get(field)
@@ -89,21 +89,21 @@ def _movement_spec(cond: str, vals: Dict[str, Any], remaining: int, key: Optiona
 
 
 def _movement_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    """A movement row as its GraphQL view without DynamoDB key attributes."""
-    return {key: value for key, value in row.items() if key not in ("pk", "sk")}
+    """A movement row as its GraphQL view without DynamoDB key or retired attributes."""
+    return {key: value for key, value in row.items() if key not in ("pk", "sk", "soldInPossessionDelta")}
 
 
 def _snapshot_view(ctx: Dict[str, Any]) -> Dict[str, Any]:
     """The campaign's full inventory snapshot: every catalog position plus every custody balance."""
     names = ledger._catalog_products(ctx["catalogId"])
     bal = ledger._fold_rows(ledger._prefix_rows(ctx["pk"], ledger._BAL_PREFIX), ledger._BAL_PREFIX)
-    a, o, s, u = ledger._demand_sums(ctx)
+    a, s, u = ledger._demand_sums(ctx)
     positions = [
         ledger._position_from(
             pid,
             name,
             bal.get(pid, {}),
-            {"assigned": a.get(pid, 0), "owed": o.get(pid, 0), "scout": s.get(pid, 0), "unfulfilled": u.get(pid, 0)},
+            {"assigned": a.get(pid, 0), "scout": s.get(pid, 0), "unfulfilled": u.get(pid, 0)},
         )
         for pid, name in names.items()
     ]
@@ -158,7 +158,7 @@ def _balance_mutation(
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Dict[str, Any], None]:
         balance = ledger._read_balance(pk, product_id)
-        deltas = (delta, 0, 0, 0) if attr == "kernelPhysicalQty" else (0, 0, delta, 0)
+        deltas = (delta, 0, 0) if attr == "kernelPhysicalQty" else (0, delta, 0)
         ledger._queue_balance(unit, pk, product_id, attr, delta, expected, now, min_after=min_after)
         unit.put(
             ledger._ledger().table_name,
@@ -191,10 +191,8 @@ def adjust_inventory(arguments: Dict[str, Any], caller_id: str) -> Dict[str, Any
     product_id = payment._clean_text(arguments, "productId")
     balance = ledger._read_balance(ctx["pk"], product_id)
     current = ledger._int_of(balance.get("kernelPhysicalQty"))
-    sold = ledger._int_of(balance.get("soldInPossessionQty"))
     new_physical, reason = inventory_rules.validate_stock_adjustment(
         current_physical=current,
-        sold_in_possession=sold,
         quantity_delta=arguments.get("quantityDelta"),
         reason=arguments.get("reason"),
     )
@@ -207,7 +205,6 @@ def adjust_inventory(arguments: Dict[str, Any], caller_id: str) -> Dict[str, Any
         new_physical - current,
         reason,
         "ADJUSTMENT",
-        min_after=sold,
     )
 
 
@@ -252,7 +249,6 @@ def issue_stock_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[str,
     now = ledger._now_canonical()
     mid = str(uuid.uuid4())
     pk = ctx["pk"]
-    sold = ledger._int_of(balance.get("soldInPossessionQty"))
     bal_version = ledger._int_of(balance.get("version"))
     pair = (profile_id, campaign_id)
     names = ledger._catalog_products(ctx["catalogId"])
@@ -260,7 +256,7 @@ def issue_stock_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[str,
     def queue(unit: TransactUnitOfWork) -> Tuple[Dict[str, Any], None]:
         row = ledger._read_custody(pk, profile_id, product_id)
         ledger._queue_custody(unit, pk, pair, product_id, qty, None, now)
-        ledger._queue_balance(unit, pk, product_id, "kernelPhysicalQty", -qty, bal_version, now, min_after=sold)
+        ledger._queue_balance(unit, pk, product_id, "kernelPhysicalQty", -qty, bal_version, now)
         unit.put(
             ledger._ledger().table_name,
             ledger._movement_row(
@@ -268,7 +264,7 @@ def issue_stock_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[str,
                 mid,
                 "SCOUT_ISSUE",
                 product_id,
-                (-qty, 0, 0, qty),
+                (-qty, 0, qty),
                 now,
                 actor,
                 idem,

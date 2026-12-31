@@ -40,10 +40,8 @@ Interpretation notes
   everything created here is run-scoped (unique suffixes) and torn down by
   a per-test zero-Scan cleaner: base-table Queries (``pk = :pk``,
   paginated) plus DeleteItems on the units and unit-campaign-ledger
-  tables, the ``WE_OWE_LOOKUP#`` pointer partitions harvested from the
-  ledger before the ledger sweep, the scout orders swept from the orders
-  table by campaignId, and the unit's payment QR objects swept from the
-  exports bucket.  Cleanup failures warn, or hard-fail under
+  tables, the scout orders swept from the orders table by campaignId, and
+  the unit's payment QR objects swept from the exports bucket.  Cleanup failures warn, or hard-fail under
   ``E2E_FAIL_ON_CLEANUP_ERROR`` — the same contract as conftest's global
   cleanup.  The scout profiles, seller campaigns, and the catalog stay
   run-scoped for the global harness, exactly as the sales suite leaves
@@ -98,9 +96,7 @@ _UNIT_PK = "UNIT#"
 _JOIN_CODE_PK = "JOIN#"
 _CAMPAIGN_JOIN_PK = "CAMPAIGN_JOIN#"
 _EVENT_PK = "EVENT_LOOKUP#"
-_WE_OWE_LOOKUP_PK = "WE_OWE_LOOKUP#"
 _SCOUT_COMMIT_PK = "SCOUT_COMMIT#"
-_WE_OWE_SK_PREFIX = "WE_OWE#"
 _PROFILE_PREFIX = "PROFILE#"
 _CAMPAIGN_PREFIX = "CAMPAIGN#"
 
@@ -136,7 +132,6 @@ _INVENTORY_SCREEN_TO_EXPORT: dict[str, str] = {
     "Total Unit-Owned": "Total Unit Owned Undelivered",
     "On Order": "Council On Order",
     "Unfulfilled Demand": "Unfulfilled Individual",
-    "Uncovered We Owe": "Uncovered We-Owe",
     "Actual Demand": "Actual Council Demand",
     "Physical Stock Need": "Physical Stock Council Need",
     "After Assignments Need": "After Assignments Council Need",
@@ -487,11 +482,8 @@ class _BrowserReportsCleaner:
     Mirrors the sales suite's cleaner: for every tracked partition key, a
     base-table Query (``pk = :pk``, paginated) on BOTH the units table and
     the unit-campaign-ledger table plus a DeleteItem per item found.  The
-    sale/We Owe rows ride the ledger partition (``SALE#``/``WE_OWE#`` sort
-    keys), so the ledger sweep covers them — but the ``WE_OWE_LOOKUP#``
-    pointer partitions are separate keys: they are harvested from the
-    ledger's ``WE_OWE#`` sort keys BEFORE the ledger sweep deletes them,
-    then swept themselves.  Scout orders are swept from the orders table by
+    sale rows ride the ledger partition (``SALE#`` sort keys), so the ledger
+    sweep covers them.  Scout orders are swept from the orders table by
     campaignId, and the unit's uploaded payment QR objects are swept from
     the exports bucket under ``payment-qr-codes/units/{unitId}/`` (a missing
     bucket means nothing was uploaded and counts as clean).  One cleaner
@@ -661,42 +653,6 @@ class _BrowserReportsCleaner:
                 failures.append(f"purge orders {candidate}: {error}")
         return failures
 
-    def _harvest_we_owe_ids(self) -> tuple[list[str], list[str]]:
-        """Collect the We Owe obligation ids from the tracked ledger partitions.
-
-        The obligation rows (``WE_OWE#`` sort keys) live under the ledger
-        partition; their ``WE_OWE_LOOKUP#`` pointer partitions are separate
-        keys that only this harvest can discover.  The harvest runs BEFORE
-        the ledger sweep deletes the rows it reads.
-
-        Returns:
-            Tuple of the harvested bare obligation ids and any query failures.
-        """
-        ids: list[str] = []
-        failures: list[str] = []
-        table = self._table("unit-campaign-ledger")
-        for unit_campaign_id in self._unit_campaigns:
-            try:
-                key: dict[str, Any] | None = None
-                while True:
-                    kwargs: dict[str, Any] = {
-                        "KeyConditionExpression": "pk = :pk",
-                        "ExpressionAttributeValues": {":pk": unit_campaign_id},
-                    }
-                    if key is not None:
-                        kwargs["ExclusiveStartKey"] = key
-                    response = table.query(**kwargs)
-                    for item in response.get("Items", []):
-                        sk = str(item.get("sk", ""))
-                        if sk.startswith(_WE_OWE_SK_PREFIX):
-                            ids.append(sk.removeprefix(_WE_OWE_SK_PREFIX))
-                    key = response.get("LastEvaluatedKey")
-                    if key is None:
-                        break
-            except Exception as error:  # noqa: BLE001
-                failures.append(f"harvest we-owe ids from {unit_campaign_id}: {error}")
-        return ids, failures
-
     def _purge_qr_prefix(self, unit_id: str) -> list[str]:
         """Delete every object (versions included) under the unit's QR prefix.
 
@@ -758,20 +714,13 @@ class _BrowserReportsCleaner:
     def cleanup(self) -> list[str]:
         """Sweep every tracked partition key; return failure strings.
 
-        The We Owe pointer partitions are harvested first (they are only
-        discoverable from the ledger rows the ledger sweep deletes), then
-        the pointer partitions, the unit/ledger/join/membership/locator
-        partitions, the scout orders, and finally the QR uploads.
+        Sweeps the unit/ledger/join/membership/locator partitions, the scout
+        orders, and finally the QR uploads.
 
         Returns:
             Every failure collected across the sweeps (empty on a clean run).
         """
         failures: list[str] = []
-        we_owe_ids, harvest_failures = self._harvest_we_owe_ids()
-        failures.extend(harvest_failures)
-        for we_owe_id in we_owe_ids:
-            for pk in self._pk_candidates(_WE_OWE_LOOKUP_PK, we_owe_id):
-                failures.extend(self._purge_partition(pk))
         for unit_id in self._units:
             for pk in self._pk_candidates(_UNIT_PK, unit_id):
                 failures.extend(self._purge_partition(pk))
@@ -969,9 +918,8 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
     Council on-order, a 10-Butter individual order under the scout's
     campaign (the formula customer name rides the order row but never
     surfaces — the unit's order projection redacts it), 4 Butter assigned
-    to a future event, and a We-Owe-enabled past event whose 2-Caramel
-    allocation backs a (1 immediate + 1 owed) Caramel sale that opens a
-    $30.00 uncovered obligation.
+    to a future event, and a past market event whose 2-Caramel allocation
+    backs a 2-Caramel immediate sale.
 
     On the reports page the Inventory & Council Needs tab reads *Primary
     Basis: Physical Stock* with the Butter row at Physical 6 / Sellable 6 /
@@ -1076,7 +1024,6 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
             day_wall_instant(_UNIT_TIMEZONE, 1, "10:00"),
             day_wall_instant(_UNIT_TIMEZONE, 1, "13:00"),
             split_method="EQUAL",
-            we_owe_enabled=False,
         )
         cleaner.track_event(future_id)
         sales.goto_event(unit_id, unit_campaign_id, future_id)
@@ -1084,43 +1031,42 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         sched.set_target_quantity("Butter", 4)
         sched.save_allocations()
 
-        # The We-Owe event: a past window, 2 Caramel allocated, and a
-        # (1 immediate + 1 owed) sale that opens the $30.00 obligation.
+        # The market event: a past window, 2 Caramel allocated, and a
+        # 2-Caramel immediate sale.
         sales.goto_campaign(unit_id, unit_campaign_id)
         sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
-        owes_id = sales.create_event(
-            f"We Owe Market {suffix}",
+        market_id = sales.create_event(
+            f"Sales Market {suffix}",
             _iso(base - timedelta(hours=11)),
             _iso(base - timedelta(hours=9)),
             split_method="EQUAL",
-            we_owe_enabled=True,
         )
-        cleaner.track_event(owes_id)
-        sales.goto_event(unit_id, unit_campaign_id, owes_id)
+        cleaner.track_event(market_id)
+        sales.goto_event(unit_id, unit_campaign_id, market_id)
         sched.switch_to_tab(ShowAndSellPage.TAB_ALLOCATIONS)
         sched.set_target_quantity("Caramel", 2)
         sched.save_allocations()
         sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
         sales.record_sale(
-            {"Caramel": (1, 1)},
+            {"Caramel": 2},
             buyer_name="Council Buyer",
             payment_label="Other",
             other_details="Check expected next week",
         )
         row = sales.sale_row_text("Council Buyer")
         assert "· Other · $60.00" in row, f"Sale row must carry the Other snapshot and total: {row!r}"
-        assert "Caramel × 2 · 1 owed" in row, f"Sale row must carry the owed share: {row!r}"
+        assert "Caramel × 2" in row, f"Sale row must carry the product line: {row!r}"
 
         # ---- the reports surface ----
         reports = BrowserReportsPage(owner_page)
         reports.goto(unit_id, unit_campaign_id)
 
         # The Show & Sell tab (the page's default): both events listed; the
-        # We Owe event carries its one sale.
+        # market event carries its one sale.
         future_row = reports.display_row("Show & Sell events", f"Council Future Booth {suffix}")
         assert future_row[2] == "0", f"The future event has no sales yet: {future_row!r}"
-        owes_row = reports.display_row("Show & Sell events", f"We Owe Market {suffix}")
-        assert owes_row[2] == "1", f"The owes event's row must carry its sale: {owes_row!r}"
+        market_row = reports.display_row("Show & Sell events", f"Sales Market {suffix}")
+        assert market_row[2] == "1", f"The market event's row must carry its sale: {market_row!r}"
         _assert_chip(owner_page, "Total Sales: 1")
 
         # The Seller Report tab: the scout's 10-Butter order is the unit's
@@ -1129,13 +1075,6 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         _assert_chip(owner_page, "Individual Sales: $200.00")
         _assert_chip(owner_page, "Show & Sell Approved: $0.00")
         _assert_chip(owner_page, "Grand Total: $200.00")
-
-        # The We Owe tab: the sale's owed share opened one uncovered obligation.
-        reports.switch_to_unit_tab(BrowserReportsPage.TAB_WE_OWE)
-        obligation = reports.display_row("We owe obligations", "Council Buyer")
-        assert obligation[2] == "Caramel", f"Obligation row must carry the product: {obligation!r}"
-        assert obligation[7] == "1", f"Obligation row must carry the uncovered count: {obligation!r}"
-        assert obligation[8] == "$30.00", f"Obligation row must carry the owed value: {obligation!r}"
 
         # The Inventory & Council Needs tab (Physical Stock basis): both need
         # readings visible, the Butter position exactly as seeded.
@@ -1333,7 +1272,7 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
         orders.goto(scout["profile_id"], scout["campaign_id"])
         orders.create_order(_FORMULA_PAYLOAD, [{"product_name": "Butter", "quantity": 1}])
 
-        # The credit event: past window, EQUAL split, We Owe off.
+        # The credit event: past window, EQUAL split.
         sales.goto_campaign(unit_id, unit_campaign_id)
         sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
         credit_id = sales.create_event(
@@ -1341,7 +1280,6 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
             _iso(base - timedelta(hours=13)),
             _iso(base - timedelta(hours=11)),
             split_method="EQUAL",
-            we_owe_enabled=False,
         )
         cleaner.track_event(credit_id)
 
@@ -1371,7 +1309,7 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
 
         # The sale: 1 immediate Caramel cash sale ($30.00) fills the pool.
         sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-        sales.record_sale({"Caramel": (1, 0)}, buyer_name="Credit Buyer", payment_label="Cash")
+        sales.record_sale({"Caramel": 1}, buyer_name="Credit Buyer", payment_label="Cash")
         row = sales.sale_row_text("Credit Buyer")
         assert "· Cash · $30.00" in row, f"Sale row must carry the cash snapshot and total: {row!r}"
         assert "Caramel × 1" in row, f"Sale row must carry the product line: {row!r}"

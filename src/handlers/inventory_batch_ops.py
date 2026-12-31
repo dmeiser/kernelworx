@@ -70,12 +70,7 @@ def _require_known_products(names: Dict[str, str], items: Any) -> None:
 def _unassigned_by_product(balances_by_pid: Dict[str, Dict[str, Any]], alloc: Dict[str, int]) -> Dict[str, int]:
     """Every product's unassigned kernel balance: sellable minus open assignments, clamped at zero."""
     return {
-        product_id: max(
-            0,
-            ledger._int_of(balance.get("kernelPhysicalQty"))
-            - ledger._int_of(balance.get("soldInPossessionQty"))
-            - alloc.get(product_id, 0),
-        )
+        product_id: max(0, ledger._int_of(balance.get("kernelPhysicalQty")) - alloc.get(product_id, 0))
         for product_id, balance in balances_by_pid.items()
     }
 
@@ -83,7 +78,6 @@ def _unassigned_by_product(balances_by_pid: Dict[str, Dict[str, Any]], alloc: Di
 def _sums_for(
     product_id: str,
     alloc: Dict[str, int],
-    owed: Dict[str, int],
     scout: Dict[str, int],
     unfulfilled: Dict[str, int],
     scout_delta: int = 0,
@@ -91,7 +85,6 @@ def _sums_for(
     """The demand-sum slice one product line's position view needs (scout_delta for a custody move)."""
     return {
         "assigned": alloc.get(product_id, 0),
-        "owed": owed.get(product_id, 0),
         "scout": scout.get(product_id, 0) + scout_delta,
         "unfulfilled": unfulfilled.get(product_id, 0),
     }
@@ -150,7 +143,7 @@ def record_inventory_receipts(arguments: Dict[str, Any], caller_id: str) -> List
     reason = inventory_rules.validate_optional_reason(arguments.get("reason"))
     names = ledger._catalog_products(ctx["catalogId"])
     _require_catalog_membership(names, validated)
-    alloc, owed, scout, unfulfilled = ledger._demand_sums(ctx)
+    alloc, scout, unfulfilled = ledger._demand_sums(ctx)
     actor = payment._db_caller(caller_id)
     idem = validate_idempotency_key(arguments.get("idempotencyKey"))
     now = ledger._now_canonical()
@@ -165,10 +158,10 @@ def record_inventory_receipts(arguments: Dict[str, Any], caller_id: str) -> List
             unit.put(
                 ledger._ledger().table_name,
                 ledger._movement_row(
-                    ctx, mid, "RECEIPT", product_id, (quantity, 0, 0, 0), now, actor, idem, reason=reason
+                    ctx, mid, "RECEIPT", product_id, (quantity, 0, 0), now, actor, idem, reason=reason
                 ),
             )
-            sums = _sums_for(product_id, alloc, owed, scout, unfulfilled)
+            sums = _sums_for(product_id, alloc, scout, unfulfilled)
             positions.append(
                 _rewritten_position(balance, product_id, names.get(product_id, product_id), quantity, sums, now)
             )
@@ -194,7 +187,7 @@ def issue_stock_batch_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dic
     # ONE strongly consistent read of every balance row beats N GetItems: the
     # fold gives each product's quantities AND its OCC version up front.
     balances_by_pid = ledger._fold_rows(ledger._prefix_rows(pk, ledger._BAL_PREFIX), ledger._BAL_PREFIX)
-    alloc, owed, scout, unfulfilled = ledger._demand_sums(ctx)
+    alloc, scout, unfulfilled = ledger._demand_sums(ctx)
     validated = inventory_rules.validate_issue_batch(
         arguments.get("items"), _unassigned_by_product(balances_by_pid, alloc)
     )
@@ -209,13 +202,10 @@ def issue_stock_batch_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dic
         custody: List[Dict[str, Any]] = []
         for product_id, quantity in validated:
             balance = balances_by_pid.get(product_id, {})
-            sold = ledger._int_of(balance.get("soldInPossessionQty"))
             bal_version = ledger._int_of(balance.get("version"))
             row = ledger._read_custody(pk, profile_id, product_id)
             ledger._queue_custody(unit, pk, pair, product_id, quantity, None, now)
-            ledger._queue_balance(
-                unit, pk, product_id, "kernelPhysicalQty", -quantity, bal_version, now, min_after=sold
-            )
+            ledger._queue_balance(unit, pk, product_id, "kernelPhysicalQty", -quantity, bal_version, now)
             mid = str(uuid.uuid4())
             unit.put(
                 ledger._ledger().table_name,
@@ -224,7 +214,7 @@ def issue_stock_batch_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dic
                     mid,
                     "SCOUT_ISSUE",
                     product_id,
-                    (-quantity, 0, 0, quantity),
+                    (-quantity, 0, quantity),
                     now,
                     actor,
                     idem,
@@ -232,7 +222,7 @@ def issue_stock_batch_to_scout(arguments: Dict[str, Any], caller_id: str) -> Dic
                     reason=reason,
                 ),
             )
-            sums = _sums_for(product_id, alloc, owed, scout, unfulfilled, scout_delta=quantity)
+            sums = _sums_for(product_id, alloc, scout, unfulfilled, scout_delta=quantity)
             positions.append(
                 _rewritten_position(balance, product_id, names.get(product_id, product_id), -quantity, sums, now)
             )

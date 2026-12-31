@@ -1,7 +1,7 @@
 """Show & Sell dataset reads: the admin bundle, credit summaries, and the rounding draft.
 
-Read-only views over one event's allocations, signups, sales, We Owe
-obligations, and finalization history, plus the rounding-draft write.
+Read-only views over one event's allocations, signups, sales, and
+finalization history, plus the rounding-draft write.
 """
 
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -14,7 +14,6 @@ try:  # pragma: no cover
     from domain.units import BUILT_IN_UNIT_PAYMENT_METHODS, is_valid_unit_qr_attachment_key
     from handlers import inventory_ledger_ops as ledger
     from handlers import show_and_sell_store as store
-    from handlers import show_and_sell_we_owe_ops as we_owe
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
     from storage.uow import TransactUnitOfWork
@@ -26,7 +25,6 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..domain.units import BUILT_IN_UNIT_PAYMENT_METHODS, is_valid_unit_qr_attachment_key
     from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import show_and_sell_store as store
-    from ..handlers import show_and_sell_we_owe_ops as we_owe
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
     from ..storage.uow import TransactUnitOfWork
@@ -124,7 +122,7 @@ def _prior_for_preview(row: OptRow) -> OptRow:
     """The latest finalization as the preview's prior snapshot, or None."""
     if row is None:
         return None
-    sales = [we_owe._sale_view(sale) for sale in row.get("salesSnapshot") or []]
+    sales = [store._sale_view(sale) for sale in row.get("salesSnapshot") or []]
     return {**_finalization_view(row), "sales": sales}
 
 
@@ -173,7 +171,7 @@ def _event_allocations(pk: str, event_id: str) -> Rows:
 
 
 def _product_views(catalog_id: str) -> Rows:
-    products = we_owe._catalog_products_full(catalog_id)
+    products = store._catalog_products_full(catalog_id)
     ordered = sorted(products.values(), key=lambda row: (row["sortOrder"], row["productName"], row["productId"]))
     return [
         {
@@ -200,7 +198,6 @@ def _build_preview_view(
     alloc_views: Rows,
     signup_views: Rows,
     sale_views: Rows,
-    we_owe_views: Rows,
     catalog_names: Dict[str, str],
     effective_status: str,
     prior_row: OptRow = None,
@@ -217,10 +214,9 @@ def _build_preview_view(
     override: Row = {**event, "wholePoolCents": pool, "splitMethod": split_method}
     prior = _prior_for_preview(prior_row)
     raw = sales_rules.build_finalization_preview(
-        override, alloc_views, signup_views, sale_views, we_owe_views, catalog_names, effective_status, prior, draft
+        override, alloc_views, signup_views, sale_views, catalog_names, effective_status, prior, draft
     )
     scout_previews, _ = money.build_scout_credits(pool, split_method, eligible, draft)
-    open_we_owe_count = sum(1 for row in we_owe_views if row.get("status") == sales_rules.WE_OWE_STATUS_OPEN)
     return {
         "wholePoolCents": pool,
         "calculatedExpectedCashCents": raw["expectedCashCents"],
@@ -229,7 +225,6 @@ def _build_preview_view(
         "unassignedCents": raw["unassignedCents"],
         "expectedReturns": raw["expectedReturns"],
         "scoutPreviews": scout_previews,
-        "openWeOweCount": open_we_owe_count,
         "canFinalize": raw["canFinalize"],
         "blockingReasons": raw["blockingReasons"],
     }
@@ -254,13 +249,12 @@ def show_and_sell_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     names = ledger._catalog_products(bundle["catalogId"])
     alloc_views = [store._allocation_view(row, names) for row in _event_allocations(pk, event_id)]
     signup_views = [store._signup_view(row) for row in store._prefix_rows(pk, f"{store._SIGNUP_PREFIX}{event_id}#")]
-    sale_views = we_owe._event_sales(pk, event_id)
-    we_owe_views = we_owe._event_we_owes(pk, event_id)
+    sale_views = store._event_sales(pk, event_id)
     final_rows = _event_finalization_rows(pk, event_id)
     final_views = [_finalization_view(row) for row in final_rows]
     selected = _selected_finalization(final_views, arguments)
     prior = final_rows[-1] if final_rows else None
-    preview = _build_preview_view(event, alloc_views, signup_views, sale_views, we_owe_views, names, effective, prior)
+    preview = _build_preview_view(event, alloc_views, signup_views, sale_views, names, effective, prior)
     return {
         "unitId": bundle["unitId"],
         "unitDisplayName": _unit_display_name(bundle["metadata"]),
@@ -275,7 +269,6 @@ def show_and_sell_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
         "allocations": alloc_views,
         "signups": signup_views,
         "sales": sale_views,
-        "weOweObligations": we_owe_views,
         "finalizationPreview": preview,
         "finalizations": final_views,
         "selectedFinalization": selected,
@@ -304,7 +297,7 @@ def update_show_and_sell_rounding_draft(arguments: Dict[str, Any], caller_id: st
     ss_rules.require_not_locked(store._effective_status(event, now), "update the rounding draft")
     signup_views = [store._signup_view(row) for row in store._prefix_rows(pk, f"{store._SIGNUP_PREFIX}{event_id}#")]
     eligible = money.aggregate_eligible_scouts(signup_views)
-    pool = _pool_cents(we_owe._event_sales(pk, event_id))
+    pool = _pool_cents(store._event_sales(pk, event_id))
     _, unassigned = money.compute_base_shares(pool, str(event.get("splitMethod", "")), eligible)
     raw = arguments.get("roundingAssignments")
     draft_map = money.validate_rounding_assignments(

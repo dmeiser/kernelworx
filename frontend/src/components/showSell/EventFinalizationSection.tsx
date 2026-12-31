@@ -3,7 +3,7 @@
  * Show & Sell event (Show & Sell, slice 5).
  *
  * Renders the finalization summary tiles (whole-event pool, split method,
- * confirmed minutes, calculated expected cash, open we-owe count) and branches
+ * confirmed minutes, calculated expected cash) and branches
  * on the event's effective status:
  *
  * - SCHEDULED / ACTIVE / CANCELLED: a status info alert explains finalization
@@ -453,14 +453,13 @@ interface SummaryTilesProps {
   preview: PreviewRow;
 }
 
-/** The finalization summary tiles: pool, split method, minutes, cash, and we-owe. */
+/** The finalization summary tiles: pool, split method, minutes, and cash. */
 const SummaryTiles: React.FC<SummaryTilesProps> = ({ preview }) => (
   <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', border: 1, borderColor: 'divider' }}>
     <SummaryTile label="Whole-Event Pool" value={formatCents(preview.wholePoolCents)} />
     <SummaryTile label="Split Method" value={splitMethodLabel(preview.splitMethod)} />
     <SummaryTile label="Confirmed Minutes" value={String(preview.totalConfirmedMinutes)} />
     <SummaryTile label="Calculated Expected Cash" value={formatCents(preview.calculatedExpectedCashCents)} />
-    <SummaryTile label="Open We Owe" value={String(preview.openWeOweCount)} />
   </Stack>
 );
 

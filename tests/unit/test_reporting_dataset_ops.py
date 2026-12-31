@@ -59,10 +59,9 @@ FUTURE_START = "2027-06-01T09:00:00.000000Z"
 FUTURE_END = "2027-06-01T12:00:00.000000Z"
 SALE_TS = "2026-01-10T00:00:00.000000Z"
 LATER_TS = "2026-02-01T00:00:00.000000Z"
-OBE_1_TS = "2026-01-01T00:00:00.000000Z"
 _CANONICAL_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 
-# The 27 keys the admin bundle answers with, and the exact 13-key
+# The 26 keys the admin bundle answers with, and the exact 15-key
 # ShowAndSellOpportunity projection and 12-key order-line projection.
 _BUNDLE_FIELDS = frozenset(
     {
@@ -90,7 +89,6 @@ _BUNDLE_FIELDS = frozenset(
         "signups",
         "sales",
         "finalizations",
-        "weOweObligations",
         "creditSummaries",
         "snapshotAt",
     }
@@ -110,10 +108,9 @@ _OPPORTUNITY_FIELDS = frozenset(
         "campaignName",
         "effectiveStatus",
         "mySignups",
-        # The booth-sheet extras the shared projection always emits: we-owe
-        # derives from the event row, while the catalog products and the
-        # strictly-active payment methods load once per joined dataset.
-        "weOweEnabled",
+        # The booth-sheet extras the shared projection always emits: the
+        # catalog products and the strictly-active payment methods load once
+        # per joined dataset.
         "catalogProducts",
         "unitPaymentMethods",
     }
@@ -388,15 +385,14 @@ def _seed_read_share(profile_id: str, target_sub: str) -> None:
     )
 
 
-# Extra vocabulary for the event matrix: the slot windows, the cancelled
-# event's earlier window, and the earlier obligation stamp.
+# Extra vocabulary for the event matrix: the slot windows and the cancelled
+# event's earlier window.
 SLOT_1_START = "2000-01-10T10:00:00.000000Z"
 SLOT_1_END = "2000-01-10T11:00:00.000000Z"
 SLOT_2_START = "2000-01-10T13:00:00.000000Z"
 SLOT_2_END = "2000-01-10T14:00:00.000000Z"
 EVENT_B_START = "2000-01-10T08:00:00.000000Z"
 EVENT_B_END = "2000-01-10T09:30:00.000000Z"
-OBE_2_TS = "2025-12-31T00:00:00.000000Z"
 
 
 def _slot(slot_id: str, label: str, start_at: str, end_at: str, *, active: int = 1) -> Dict[str, Any]:
@@ -435,7 +431,6 @@ def _seed_event(
         "endAt": end_at,
         "status": status,
         "splitMethod": "EQUAL",
-        "weOweEnabled": True,
         "productIds": [PRODUCT],
         "version": 1,
         "createdAt": SEED_TS,
@@ -500,14 +495,13 @@ def _seed_allocation(event_id: str, product_id: str, *, remaining: int = 1) -> N
     )
 
 
-def _seed_balance(product_id: str, *, physical: int = 10, sold: int = 2, council: int = 3) -> None:
+def _seed_balance(product_id: str, *, physical: int = 10, council: int = 3) -> None:
     """One ledger BAL# row."""
     tables.unit_campaign_ledger.put_item(
         Item={
             "pk": LEDGER_PK,
             "sk": f"BAL#{product_id}",
             "kernelPhysicalQty": physical,
-            "soldInPossessionQty": sold,
             "councilOnOrderQty": council,
             "version": 2,
             "updatedAt": SEED_TS,
@@ -549,32 +543,9 @@ def _seed_sale(event_id: str, sale_id: str, *, sale_at: str, total_cents: int) -
                     "productId": PRODUCT,
                     "unitPriceCentsSnapshot": total_cents,
                     "immediateQty": 1,
-                    "weOweQty": 0,
                     "subtotalCents": total_cents,
                 }
             ],
-        }
-    )
-
-
-def _seed_obligation(we_owe_id: str, *, created_at: str, remaining: int, reserved: int) -> None:
-    """One ledger WE_OWE# obligation row."""
-    tables.unit_campaign_ledger.put_item(
-        Item={
-            "pk": LEDGER_PK,
-            "sk": f"WE_OWE#{we_owe_id}",
-            "weOweId": we_owe_id,
-            "showAndSellId": EVENT_A,
-            "productId": PRODUCT,
-            "createdAt": created_at,
-            "unitPriceCentsSnapshot": 500,
-            "originalQty": 2,
-            "fulfilledQty": 0,
-            "cancelledQty": 0,
-            "remainingQty": remaining,
-            "reservedQty": reserved,
-            "version": 1,
-            "fulfillments": [],
         }
     )
 
@@ -635,8 +606,8 @@ def _seed_ledger_stack(*, credit_row: bool = True) -> None:
     The four events span the status arcs (a past SCHEDULED window deriving
     ENDED, a CANCELLED row, a FINALIZED row, a future SCHEDULED row with no
     slots); the signups give the caller one ACTIVE row per worked event plus
-    one other-scout row; the sales and obligations are seeded out of their
-    view-sort order so the sorts are proven, not assumed. The credit row
+    one other-scout row; the sales are seeded out of their view-sort order
+    so the sort is proven, not assumed. The credit row
     pairs one entry with a real event and one with a ghost event id; the
     ``credit_row=False`` variant drops it entirely for the ``or {}`` arc.
     """
@@ -670,8 +641,6 @@ def _seed_ledger_stack(*, credit_row: bool = True) -> None:
     _seed_custody(PROFILE_P2, PRODUCT, qty=1)
     _seed_sale(EVENT_A, "sale-1", sale_at=LATER_TS, total_cents=2000)
     _seed_sale(EVENT_A, "sale-2", sale_at=SALE_TS, total_cents=1500)
-    _seed_obligation("we-owe-1", created_at=OBE_1_TS, remaining=2, reserved=1)
-    _seed_obligation("we-owe-2", created_at=OBE_2_TS, remaining=1, reserved=0)
     _seed_finalization(EVENT_A, 1)
     if credit_row:
         _seed_credit_summary(
@@ -865,7 +834,7 @@ class TestRosterRows:
 
 
 class TestUnitCampaignDataset:
-    """The admin bundle: the full 27-key snapshot, the roster arcs, and the admin gate."""
+    """The admin bundle: the full 26-key snapshot, the roster arcs, and the admin gate."""
 
     def _seed_stack(self) -> None:
         """The full admin stack: unit rows, catalog, ledger matrix, and the three-member roster."""
@@ -885,7 +854,7 @@ class TestUnitCampaignDataset:
         _seed_campaign_row(PROFILE_P3, CAMPAIGN_ID)
 
     def test_full_snapshot(self, dynamodb_table: Any) -> None:
-        """The 27-key bundle with every scalar the metadata and campaign rows carry."""
+        """The 26-key bundle with every scalar the metadata and campaign rows carry."""
         self._seed_stack()
         bundle = ops.unit_campaign_dataset({"unitCampaignId": UC_ID}, ADMIN_SUB)
         assert set(bundle) == _BUNDLE_FIELDS
@@ -931,13 +900,11 @@ class TestUnitCampaignDataset:
         widget = next(p for p in positions if p["productId"] == PRODUCT)
         assert widget["productName"] == "Widget"
         assert widget["kernelPhysicalQty"] == 10
-        assert widget["soldInPossessionQty"] == 2
-        assert widget["sellableKernelQty"] == 8
+        assert widget["sellableKernelQty"] == 10  # sellable is the physical stock in full
         assert widget["assignedOpenQty"] == 1
         assert widget["withScoutQty"] == 3
-        assert widget["uncoveredWeOweQty"] == 2
         assert widget["unfulfilledIndividualQty"] == 0
-        assert widget["actualCouncilDemandQty"] == 2
+        assert widget["actualCouncilDemandQty"] == 0
         assert widget["version"] == 2
         assert widget["updatedAt"] == SEED_TS
         gadget = next(p for p in positions if p["productId"] == OTHER_PRODUCT)
@@ -968,7 +935,7 @@ class TestUnitCampaignDataset:
         assert fallback["status"] == "ACTIVE"
 
     def test_event_ledger_views(self, dynamodb_table: Any) -> None:
-        """Events, allocations, signups, sales, finalizations, obligations, and credits."""
+        """Events, allocations, signups, sales, finalizations, and credits."""
         self._seed_stack()
         bundle = ops.unit_campaign_dataset({"unitCampaignId": UC_ID}, ADMIN_SUB)
         events = bundle["events"]
@@ -1014,13 +981,6 @@ class TestUnitCampaignDataset:
         assert "salesSnapshot" not in finalization
         assert finalization["credits"][0]["totalCreditCents"] == 300
         assert finalization["totalConfirmedMinutes"] == 105
-        obligations = bundle["weOweObligations"]
-        assert [obligation["weOweId"] for obligation in obligations] == ["we-owe-2", "we-owe-1"]
-        assert obligations[0]["createdAt"] == OBE_2_TS
-        assert obligations[0]["uncoveredQty"] == 1
-        assert obligations[1]["uncoveredQty"] == 1
-        assert obligations[0]["totalValueCents"] == 1000
-        assert type(obligations[0]["remainingQty"]) is int
         credits = bundle["creditSummaries"]
         assert len(credits) == 1
         assert credits[0]["profileId"] == PROFILE_P1
@@ -1459,7 +1419,7 @@ class TestScoutCampaignDataset:
                 "endAt": UC2_END,
                 "status": "SCHEDULED",
                 "splitMethod": "EQUAL",
-                "weOweEnabled": True,
+                "weOweEnabled": True,  # legacy row attribute: the projection must never carry it
                 "productIds": [PRODUCT],
                 "version": 1,
                 "createdAt": SEED_TS,
@@ -1669,7 +1629,7 @@ class TestScoutCampaignDataset:
             assert "PM#inactive" not in method_ids, "an inactive method must never ride the sheet"
             assert "PM#active" in method_ids
             assert "BUILTIN#CASH" in method_ids
-            assert opportunity["weOweEnabled"] is True
+            assert "weOweEnabled" not in opportunity  # the retired flag never rides a legacy event row
         _assert_no_leakage(result)
 
     def test_joined_without_events(self, dynamodb_table: Any) -> None:

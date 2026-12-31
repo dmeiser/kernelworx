@@ -55,7 +55,6 @@ const makePosition = (
   productId: 'prod-1',
   productName: 'Popcorn',
   kernelPhysicalQty: 10,
-  soldInPossessionQty: 2,
   sellableKernelQty: 8,
   assignedOpenQty: 3,
   unassignedKernelQty: 5,
@@ -64,7 +63,6 @@ const makePosition = (
   totalUnitOwnedUndeliveredQty: 12,
   councilOnOrderQty: 6,
   unfulfilledIndividualQty: 2,
-  uncoveredWeOweQty: 0,
   actualCouncilDemandQty: 6,
   physicalStockCouncilNeed: 4,
   afterAssignmentsCouncilNeed: 6,
@@ -246,10 +244,9 @@ describe('InventoryPositionsSection', () => {
 
     await user.click(screen.getByRole('switch', { name: /show all columns/i }));
 
-    // Product + all twelve §4.1 metric columns + Actions.
-    expect(screen.getAllByRole('columnheader')).toHaveLength(14);
+    // Product + all eleven §4.1 metric columns + Actions.
+    expect(screen.getAllByRole('columnheader')).toHaveLength(13);
     expect(screen.getByRole('columnheader', { name: /^Kernel Physical$/ })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: /^Sold in Possession$/ })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /^Sellable$/ })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /^Assigned$/ })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /^Unassigned$/ })).toBeInTheDocument();
@@ -310,7 +307,7 @@ describe('InventoryPositionsSection', () => {
     // still what reveals the metrics — the sticky Product column is the fix
     // for identity, not a reason to crush it.
     await user.click(screen.getByRole('switch', { name: /show all columns/i }));
-    expect(screen.getAllByRole('columnheader')).toHaveLength(14);
+    expect(screen.getAllByRole('columnheader')).toHaveLength(13);
     expect(screen.getByRole('button', { name: /^record receipt$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^adjust stock$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^adjust on order$/i })).toBeInTheDocument();

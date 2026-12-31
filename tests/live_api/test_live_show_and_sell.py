@@ -2594,7 +2594,7 @@ class TestEventLifecycle:
                     "input": {
                         "showAndSellId": event_id,
                         "paymentMethodCode": "CASH",
-                        "lineItems": [{"productId": stack.caramel_id, "immediateQty": 1, "weOweQty": 0}],
+                        "lineItems": [{"productId": stack.caramel_id, "immediateQty": 1}],
                         "expectedEventVersion": _event_version(stack.owner, event_id),
                         "idempotencyKey": _idem(),
                     }

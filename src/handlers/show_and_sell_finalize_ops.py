@@ -11,7 +11,6 @@ try:  # pragma: no cover
     from handlers import inventory_ledger_ops as ledger
     from handlers import show_and_sell_dataset_ops as dataset
     from handlers import show_and_sell_store as store
-    from handlers import show_and_sell_we_owe_ops as we_owe
     from handlers import unit_payment_ops as payment
     from storage.uow import TransactUnitOfWork
     from utils import errors
@@ -22,7 +21,6 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import show_and_sell_dataset_ops as dataset
     from ..handlers import show_and_sell_store as store
-    from ..handlers import show_and_sell_we_owe_ops as we_owe
     from ..handlers import unit_payment_ops as payment
     from ..storage.uow import TransactUnitOfWork
     from ..utils import errors
@@ -34,7 +32,7 @@ Row = Dict[str, Any]
 Rows = List[Dict[str, Any]]
 OptRow = Optional[Row]
 Puts = List[Tuple[Row, int]]
-Sums = Tuple[Dict[str, int], Dict[str, int], Dict[str, int], Dict[str, int]]
+Sums = Tuple[Dict[str, int], Dict[str, int], Dict[str, int]]
 _EVENT_RELEASE, _EVENT_RETURN_VARIANCE = "EVENT_RELEASE", "EVENT_RETURN_VARIANCE"
 _EVENT_AUTO_REDUCE = "EVENT_AUTO_REDUCE"
 _STATUS_FINALIZED, _STATUS_REOPENED, _STATUS_OPEN = "FINALIZED", "REOPENED", "OPEN"
@@ -47,11 +45,11 @@ def _queue_versioned_put(unit: TransactUnitOfWork, row: Row, expected_version: i
     unit.put(store._ledger().table_name, row, condition=cond, expr_names={"#v": "version"}, expr_values=vals)
 
 
-def _variance_post_phys(phys: int, sip: int, variance: int) -> int:
-    """The post-variance physical stock, refused when it would drop below zero or sold-in-possession stock."""
+def _variance_post_phys(phys: int, variance: int) -> int:
+    """The post-variance physical stock, refused when it would drop below zero."""
     post = phys + variance
-    if post < 0 or post < sip:
-        message = "Return variance would reduce kernel physical stock below zero or sold-in-possession stock"
+    if post < 0:
+        message = "Return variance would reduce kernel physical stock below zero"
         raise AppError(ErrorCode.CONFLICT, message)
     return post
 
@@ -67,7 +65,7 @@ def _own_release(own_alloc: OptRow, now: str) -> OptRow:
     return {"put": row, "expected_version": alloc_v, "released_qty": remaining}
 
 
-def _movement(ctx: Row, pid: str, kind: str, deltas: Tuple[int, int, int, int], eid: str, **tags: Any) -> Any:
+def _movement(ctx: Row, pid: str, kind: str, deltas: Tuple[int, int, int], eid: str, **tags: Any) -> Any:
     """One append-only movement row for the given event id."""
     who = (ctx["bundle"], str(uuid.uuid4()), kind, pid, deltas, ctx["now"], ctx["actor"], ctx["idem"])
     return ledger._movement_row(*who, showAndSellId=eid, **tags)
@@ -77,9 +75,9 @@ def _product_movements(ctx: Row, pid: str, reason: Optional[str], variance: int,
     """The EVENT_RELEASE and EVENT_RETURN_VARIANCE movements one product emits."""
     moves: Rows = []
     if own_plan is not None:
-        moves.append(_movement(ctx, pid, _EVENT_RELEASE, (0, 0, 0, 0), ctx["event_id"]))
+        moves.append(_movement(ctx, pid, _EVENT_RELEASE, (0, 0, 0), ctx["event_id"]))
     if variance != 0:
-        moves.append(_movement(ctx, pid, _EVENT_RETURN_VARIANCE, (variance, 0, 0, 0), ctx["event_id"], reason=reason))
+        moves.append(_movement(ctx, pid, _EVENT_RETURN_VARIANCE, (variance, 0, 0), ctx["event_id"], reason=reason))
     return moves
 
 
@@ -201,7 +199,7 @@ def _later_reductions(ctx: Row, pid: str, post_sellable: int) -> Tuple[Puts, Row
         rewritten: Row = {**orig, "status": red["newStatus"], "remainingQty": red["newRemainingQty"]}
         rewritten.update({"releasedQty": red["newReleasedQty"], "version": orig_v + 1, "updatedAt": ctx["now"]})
         puts.append((rewritten, orig_v))
-        moved.append(_movement(ctx, pid, _EVENT_AUTO_REDUCE, (0, 0, 0, 0), eid, reason=warning["message"]))
+        moved.append(_movement(ctx, pid, _EVENT_AUTO_REDUCE, (0, 0, 0), eid, reason=warning["message"]))
         total += store._int_of(orig.get("remainingQty")) - red["newRemainingQty"]
     return puts, moved, warns, total
 
@@ -217,21 +215,21 @@ def _balance_after(balance: Row, post_phys: int, bal_v: int, changed: bool, now:
 def _product_plan(ctx: Row, pid: str, sums: Sums) -> Row:
     """One product's finalize write plan: release, variance, later reductions, position."""
     balance = ledger._read_balance(ctx["pk"], pid)
-    phys, sip = store._int_of(balance.get("kernelPhysicalQty")), store._int_of(balance.get("soldInPossessionQty"))
+    phys = store._int_of(balance.get("kernelPhysicalQty"))
     bal_v = store._int_of(balance.get("version"))
     line = ctx["return_by_pid"][pid]
     variance = int(line["varianceQty"])
-    post_phys = _variance_post_phys(phys, sip, variance)
+    post_phys = _variance_post_phys(phys, variance)
     own_plan = _own_release(ctx["own_alloc_by_pid"].get(pid), ctx["now"])
-    later_puts, later_moves, warnings, auto_reduced = _later_reductions(ctx, pid, max(0, post_phys - sip))
+    later_puts, later_moves, warnings, auto_reduced = _later_reductions(ctx, pid, max(0, post_phys))
     versioned_puts: Puts = [(own_plan["put"], own_plan["expected_version"])] if own_plan is not None else []
     versioned_puts.extend(later_puts)
     released = own_plan["released_qty"] if own_plan is not None else 0
     movements = _product_movements(ctx, pid, line.get("reason"), variance, own_plan) + later_moves
-    alloc, owed, scout, unfulfilled = sums
+    alloc, scout, unfulfilled = sums
     new_assigned = max(0, alloc.get(pid, 0) - released - auto_reduced)
     view: Row = {"assigned": new_assigned}
-    view.update({"owed": owed.get(pid, 0), "scout": scout.get(pid, 0), "unfulfilled": unfulfilled.get(pid, 0)})
+    view.update({"scout": scout.get(pid, 0), "unfulfilled": unfulfilled.get(pid, 0)})
     after = _balance_after(balance, post_phys, bal_v, variance != 0, ctx["now"])
     position = ledger._position_from(pid, ctx["names"].get(pid, pid), after, view)
     entry: Row = {"pid": pid, "versioned_puts": versioned_puts, "variance": variance, "bal_version": bal_v}
@@ -258,7 +256,7 @@ def _finalize_context(bundle: Row, arguments: Dict[str, Any], caller_id: str) ->
     sales_rules.require_finalizable(store._effective_status(event, now))
     names = ledger._catalog_products(bundle["catalogId"])
     alloc_rows = dataset._event_allocations(pk, event_id)
-    sale_views = we_owe._event_sales(pk, event_id)
+    sale_views = store._event_sales(pk, event_id)
     active_sales = dataset._active_sales(sale_views)
     final_rows = dataset._event_finalization_rows(pk, event_id)
     prior_row: OptRow = next(reversed(final_rows), None)
@@ -273,8 +271,7 @@ def _finalize_context(bundle: Row, arguments: Dict[str, Any], caller_id: str) ->
     cash["adjustedExpectedCashCents"] = cash["calculatedExpectedCashCents"] + cash["manualAdjustmentCents"]
     views = [store._allocation_view(row, names) for row in alloc_rows]
     prior = dataset._prior_for_preview(prior_row)
-    we_owe_views = we_owe._event_we_owes(pk, event_id)
-    expected = sales_rules.compute_expected_returns(views, active_sales, names, prior, we_owe_views)
+    expected = sales_rules.compute_expected_returns(views, active_sales, names, prior)
     validated = sales_rules.validate_return_reconciliation(arguments.get("returns"), expected)
     return_lines = [{**line, "productName": names.get(line["productId"], line["productId"])} for line in validated]
     ctx: Row = {"bundle": bundle, "event": event, "pk": pk, "event_id": event_id, "expected_version": expected_version}
@@ -311,7 +308,9 @@ def _queue_inventory_writes(unit: TransactUnitOfWork, plan: Row, pk: str, now: s
         for row, expected in entry["versioned_puts"]:
             _queue_versioned_put(unit, row, expected)
         if entry["variance"] != 0:
-            we_owe._queue_dual_balance(unit, pk, entry["pid"], entry["variance"], 0, entry["bal_version"], now)
+            ledger._queue_balance(
+                unit, pk, entry["pid"], "kernelPhysicalQty", entry["variance"], entry["bal_version"], now
+            )
         for movement in entry["movements"]:
             unit.put(store._ledger().table_name, movement)
 

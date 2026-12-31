@@ -366,7 +366,6 @@ export function buildIssueBatchItems(
 /** The signed stock deltas one ledger movement carries (see `InventoryMovement`). */
 export interface MovementDeltas {
   physicalDelta: number;
-  soldInPossessionDelta: number;
   councilOnOrderDelta: number;
   custodyDelta: number;
 }
@@ -387,7 +386,6 @@ function formatDeltaPart(label: string, delta: number): string | null {
 export function formatMovementDelta(movement: MovementDeltas): string {
   const parts = [
     formatDeltaPart('Physical', movement.physicalDelta),
-    formatDeltaPart('In Possession', movement.soldInPossessionDelta),
     formatDeltaPart('On Order', movement.councilOnOrderDelta),
     formatDeltaPart('Custody', movement.custodyDelta),
   ].filter((part): part is string => part !== null);

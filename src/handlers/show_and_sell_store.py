@@ -45,6 +45,9 @@ _EVENT_PREFIX, _LOOKUP_PREFIX, _SIGNUP_PREFIX = "EVENT#", "EVENT_LOOKUP#", "SIGN
 _ALLOC_PREFIX, _BAL_PREFIX, _MOV_PREFIX = "ALLOC#", "BAL#", "MOV#"
 _COMMIT_PREFIX, _COMMIT_PK_PREFIX, _GUARD_SK, _POINTER_SK = "COMMIT#", "SCOUT_COMMIT#", "GUARD", "POINTER"
 _UNIT_PK_PREFIX, _METADATA_SK = "UNIT#", "METADATA"
+_SALE_PREFIX = "SALE#"
+# Numeric fields coerced to plain ints for a GraphQL sale-line view.
+_LINE_QTY_FIELDS = ("unitPriceCentsSnapshot", "immediateQty", "subtotalCents")
 
 # A queued write step returns the stored view plus the optional cancellation hook.
 WriteQueue = Callable[
@@ -289,7 +292,8 @@ def _event_view(row: Dict[str, Any], now_iso: str) -> Dict[str, Any]:
         {"address": row.get("address"), "startAt": str(row.get("startAt", "")), "endAt": str(row.get("endAt", ""))}
     )
     view.update({"status": str(row.get("status", "")), "effectiveStatus": _effective_status(row, now_iso)})
-    view.update({"splitMethod": str(row.get("splitMethod", "")), "weOweEnabled": bool(row.get("weOweEnabled", False))})
+    view.update({"splitMethod": str(row.get("splitMethod", ""))})
+    view.pop("weOweEnabled", None)  # a legacy row may still carry the retired We Owe flag
     view.update({"roundingDraft": _draft_list(row), "slots": [_slot_view(slot) for slot in row.get("slots") or []]})
     view.update({"productIds": [str(pid) for pid in row.get("productIds") or []]})
     view.update(
@@ -341,6 +345,72 @@ def _signup_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "createdAt": str(row.get("createdAt", "")),
         "updatedAt": str(row.get("updatedAt", "")),
     }
+
+
+def _sale_key(pk: str, event_id: str, sale_id: str) -> Dict[str, Any]:
+    """The base-table key of one ``SALE#<eventId>#<saleId>`` row."""
+    return {"pk": pk, "sk": f"{_SALE_PREFIX}{event_id}#{sale_id}"}
+
+
+def _get_row(key: Dict[str, Any], what: str) -> Dict[str, Any]:
+    """A strongly consistent base-table read, or NOT_FOUND when the row is gone."""
+    item = _get_item(_ledger(), key)
+    if item is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"{what} not found")
+    return item
+
+
+def _catalog_products_full(catalog_id: str) -> Dict[str, Dict[str, Any]]:
+    """The catalog's products in sale-validation shape, keyed by productId."""
+    row = campaign._catalog_row(catalog_id)
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    products: Dict[str, Dict[str, Any]] = {}
+    for product in row.get("products", []):
+        pid = str(product.get("productId", ""))
+        price = _int_of(product.get("priceCents"))
+        products[pid] = {"productId": pid, "productName": str(product.get("productName", "")), "priceCents": price}
+        products[pid].update({"description": product.get("description"), "unitPriceCents": price})
+        products[pid]["sortOrder"] = _int_of(product.get("sortOrder"))
+    return products
+
+
+def _line_view(line: Dict[str, Any]) -> Dict[str, Any]:
+    """The ShowAndSellSaleLine projection of one stored sale line."""
+    view: Dict[str, Any] = {**line}
+    view.pop("weOweQty", None)  # a legacy line may still carry the retired We Owe field
+    for field in _LINE_QTY_FIELDS:
+        view[field] = _int_of(line.get(field))
+    return view
+
+
+def _revision_view(rev: Dict[str, Any]) -> Dict[str, Any]:
+    """The ShowAndSellSaleRevision projection of one stored correction."""
+    view: Dict[str, Any] = {**rev}
+    view["revision"] = _int_of(rev.get("revision"))
+    view["totalCents"] = _int_of(rev.get("totalCents"))
+    view["lineItems"] = [_line_view(line) for line in rev.get("lineItems") or []]
+    return view
+
+
+def _sale_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The exact GraphQL ShowAndSellSale projection of one stored sale row."""
+    view: Dict[str, Any] = {**row}
+    view.pop("pk", None)
+    view.pop("sk", None)
+    view["revision"] = _int_of(row.get("revision"))
+    view["totalCents"] = _int_of(row.get("totalCents"))
+    view["version"] = _int_of(row.get("version"))
+    view["lineItems"] = [_line_view(line) for line in row.get("lineItems") or []]
+    view["priorRevisions"] = [_revision_view(rev) for rev in row.get("priorRevisions") or []]
+    return view
+
+
+def _event_sales(pk: str, event_id: str) -> List[Dict[str, Any]]:
+    """Every sale recorded for one event, ordered by (saleAt, saleId)."""
+    views = [_sale_view(row) for row in _prefix_rows(pk, f"{_SALE_PREFIX}{event_id}#")]
+    views.sort(key=lambda view: (view["saleAt"], view["saleId"]))
+    return views
 
 
 def _version_clause(expected: int) -> str:

@@ -1306,9 +1306,9 @@ resource "aws_appsync_resolver" "confirm_show_and_sell_work" {
   code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
-# === SHOW & SELL SALES, WE-OWE & FINALIZATION MUTATIONS (slice 4) ===
+# === SHOW & SELL SALES & FINALIZATION MUTATIONS (slice 4) ===
 
-# All 8 slice-4 mutations are Cognito-only UNIT resolvers on the
+# All 6 slice-4 mutations are Cognito-only UNIT resolvers on the
 # show-and-sell-operations Lambda datasource: the handler dispatches on
 # info.fieldName and enforces the unit access-grant checks itself (schema-level
 # directives do not authorize). lambda_unit_resolver.js forwards the whole
@@ -1347,34 +1347,6 @@ resource "aws_appsync_resolver" "void_show_and_sell_sale" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "voidShowAndSellSale"
-  data_source = aws_appsync_datasource.show_and_sell_operations.name
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
-}
-
-resource "aws_appsync_resolver" "set_we_owe_reservation" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Mutation"
-  field       = "setWeOweReservation"
-  data_source = aws_appsync_datasource.show_and_sell_operations.name
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
-}
-
-resource "aws_appsync_resolver" "fulfill_we_owe" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Mutation"
-  field       = "fulfillWeOwe"
   data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {

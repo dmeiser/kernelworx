@@ -1080,7 +1080,7 @@ class TestOpportunityProjection:
         "confirmedByAccountId",
     )
 
-    def test_projects_exactly_the_sixteen_opportunity_keys(self):
+    def test_projects_exactly_the_fifteen_opportunity_keys(self):
         event = {
             "showAndSellId": EVENT_ID,
             "unitId": "UNIT#1",
@@ -1090,7 +1090,7 @@ class TestOpportunityProjection:
             "startAt": EVENT_START,
             "endAt": EVENT_END,
             "slots": [{"slotId": SLOT_ID}],
-            "weOweEnabled": True,
+            "weOweEnabled": True,  # a legacy row may carry it; the projection must never
             "stock": 5,
             "allocations": [{"productId": PRODUCT_ID}],
             "sales": 3,
@@ -1124,7 +1124,6 @@ class TestOpportunityProjection:
             "effectiveStatus",
             "slots",
             "mySignups",
-            "weOweEnabled",
             "catalogProducts",
             "unitPaymentMethods",
         }
@@ -1134,7 +1133,7 @@ class TestOpportunityProjection:
         assert projected["campaignName"] == "January Campaign"
         assert projected["effectiveStatus"] == "ACTIVE"
         assert projected["mySignups"] == [{"slotId": SLOT_ID, "status": "CONFIRMED"}]
-        assert projected["weOweEnabled"] is True
+        assert "weOweEnabled" not in projected, "the retired We Owe flag must never ride the projection"
         assert projected["catalogProducts"] == [{"productId": PRODUCT_ID, "productName": "Widget", "priceCents": 1500}]
         assert projected["unitPaymentMethods"] == [
             {"paymentMethodId": "BUILTIN#CASH", "displayName": "Cash", "isActive": True}
@@ -1144,14 +1143,13 @@ class TestOpportunityProjection:
 
     def test_booth_sheet_extras_default_to_empty_and_copy_the_loaded_rows(self):
         bare = sas.project_show_and_sell_opportunity(
-            {"weOweEnabled": True},
+            {},
             unit_display_name="Downtown Kitchen",
             unit_timezone="America/New_York",
             campaign_name="January Campaign",
             effective_status="SCHEDULED",
             my_signups=[],
         )
-        assert bare["weOweEnabled"] is True
         assert bare["catalogProducts"] == []
         assert bare["unitPaymentMethods"] == []
         products = [{"productId": PRODUCT_ID, "productName": "Widget", "priceCents": 1500}]
@@ -1166,7 +1164,6 @@ class TestOpportunityProjection:
             catalog_products=products,
             unit_payment_methods=methods,
         )
-        assert loaded["weOweEnabled"] is False  # the event row lacks the flag
         assert loaded["catalogProducts"] == products
         assert loaded["unitPaymentMethods"] == methods
         # The projection copies the lists: the caller's rows are never aliased.
@@ -1182,9 +1179,8 @@ class TestOpportunityProjection:
             effective_status="SCHEDULED",
             my_signups=[],
         )
-        assert len(projected) == 16
+        assert len(projected) == 15
         assert projected["effectiveStatus"] == "SCHEDULED"
         assert projected["locationName"] is None
-        assert projected["weOweEnabled"] is False
         assert projected["catalogProducts"] == []
         assert projected["unitPaymentMethods"] == []

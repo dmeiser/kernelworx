@@ -1,4 +1,4 @@
-"""Pure sales, We Owe, cash, returns, and finalization-preview rules.
+"""Pure sales, cash, returns, and finalization-preview rules.
 
 This module is deliberately dependency-free: no boto3, no botocore, and no
 AWS service clients -- only the Python standard library, the shared payout
@@ -9,10 +9,10 @@ Lambda zip layout (top-level ``utils`` package) and the unit-test layout
 (``src`` package).
 
 Every rule here is pure: validate sale inputs, snapshot payment methods and
-buyer identity, plan We Owe reserve/fulfillment movements, reconcile cash
-and returns, plan the automatic allocation reductions a finalization forces
-on later events, and assemble the finalization preview. Money stays integer
-cents end to end. Nothing in this module touches the network or a database.
+buyer identity, reconcile cash and returns, plan the automatic allocation
+reductions a finalization forces on later events, and assemble the
+finalization preview. Money stays integer cents end to end. Nothing in this
+module touches the network or a database.
 """
 
 import uuid
@@ -34,19 +34,6 @@ except ModuleNotFoundError:  # pragma: no cover
 SALE_STATUS_ACTIVE = "ACTIVE"
 SALE_STATUS_VOIDED = "VOIDED"
 
-# We Owe obligation statuses and close reasons.
-WE_OWE_STATUS_OPEN = "OPEN"
-WE_OWE_STATUS_CLOSED = "CLOSED"
-WE_OWE_CLOSE_FULFILLED = "FULFILLED"
-WE_OWE_CLOSE_CANCELLED = "CANCELLED"
-
-# The fulfillment sources a We Owe obligation may draw from: kernel stock the
-# obligation already reserved, or Council stock delivered directly.
-WE_OWE_SOURCE_RESERVED = "RESERVED_KERNEL"
-WE_OWE_SOURCE_COUNCIL = "COUNCIL_DIRECT"
-
-_WE_OWE_SOURCES = frozenset({WE_OWE_SOURCE_RESERVED, WE_OWE_SOURCE_COUNCIL})
-
 # Finalization record statuses.
 FINAL_STATUS_APPROVED = "APPROVED"
 FINAL_STATUS_SUSPENDED = "SUSPENDED"
@@ -67,10 +54,6 @@ MAX_REASON_LEN = 500
 MAX_BUYER_NAME_LEN = 100
 _MAX_BUYER_PHONE_LEN = 100
 _MAX_BUYER_EMAIL_LEN = 254
-
-# The stock-movement types the We Owe planner emits (None = no movement).
-_MOVEMENT_RESERVE = "WE_OWE_RESERVE"
-_MOVEMENT_RELEASE = "WE_OWE_RELEASE"
 
 # The allocation-row statuses a reduction plan writes.
 _STATUS_OPEN = "OPEN"
@@ -234,35 +217,23 @@ def resolve_payment_method_snapshot(
     }
 
 
-def _resolve_buyer_name(buyer_name: Any, require_name: bool) -> str | None:
-    """The buyer name: required exactly when the sale owes goods."""
-    cleaned = _clean_optional_text(buyer_name, "Buyer name", MAX_BUYER_NAME_LEN)
-    if require_name and cleaned is None:
-        raise AppError(ErrorCode.INVALID_INPUT, "Buyer name is required when the sale carries We Owe quantity")
-    return cleaned
-
-
-def validate_sale_buyer(
-    buyer_name: Any, buyer_phone: Any, buyer_email: Any, *, require_name: bool
-) -> dict[str, str | None]:
+def validate_sale_buyer(buyer_name: Any, buyer_phone: Any, buyer_email: Any) -> dict[str, str | None]:
     """The buyer identity snapshot of one sale.
 
-    ``buyerName`` is required (non-blank, at most MAX_BUYER_NAME_LEN) exactly
-    when the sale carries We Owe quantity -- a nameless buyer cannot be owed
-    goods. Phone and email are always optional: trimmed or None, bounded (at
-    most 100 and 254 characters respectively).
+    All three fields are optional: trimmed or None, bounded (at most 100,
+    100, and 254 characters respectively).
     """
     return {
-        "buyerName": _resolve_buyer_name(buyer_name, require_name),
+        "buyerName": _clean_optional_text(buyer_name, "Buyer name", MAX_BUYER_NAME_LEN),
         "buyerPhone": _clean_optional_text(buyer_phone, "Buyer phone", _MAX_BUYER_PHONE_LEN),
         "buyerEmail": _clean_optional_text(buyer_email, "Buyer email", _MAX_BUYER_EMAIL_LEN),
     }
 
 
 def _validate_sale_line_qty(value: Any, field: str) -> int:
-    """One sale line quantity: a true int in 0..MAX_SALE_QTY."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > MAX_SALE_QTY:
-        raise AppError(ErrorCode.INVALID_INPUT, f"{field} must be an integer between 0 and {MAX_SALE_QTY}")
+    """One sale line quantity: a true int in 1..MAX_SALE_QTY."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > MAX_SALE_QTY:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{field} must be an integer between 1 and {MAX_SALE_QTY}")
     return value
 
 
@@ -277,7 +248,6 @@ def _sale_line_row(
     product: dict[str, Any],
     product_id: str,
     immediate: int,
-    owed: int,
     existing_line_ids_by_product: dict[str, str] | None,
 ) -> dict[str, Any]:
     """One validated sale line with its product snapshots and line item id."""
@@ -288,8 +258,7 @@ def _sale_line_row(
         "productNameSnapshot": product.get("productName"),
         "unitPriceCentsSnapshot": unit_price,
         "immediateQty": immediate,
-        "weOweQty": owed,
-        "subtotalCents": (immediate + owed) * unit_price,
+        "subtotalCents": immediate * unit_price,
     }
 
 
@@ -306,12 +275,7 @@ def _validate_sale_line(
     if product is None:
         raise AppError(ErrorCode.INVALID_INPUT, f"Sale line product {product_id} is not in the unit catalog")
     immediate = _validate_sale_line_qty(item.get("immediateQty"), "Sale line immediateQty")
-    owed = _validate_sale_line_qty(item.get("weOweQty"), "Sale line weOweQty")
-    if immediate + owed < 1:
-        raise AppError(
-            ErrorCode.INVALID_INPUT, "Sale line must carry at least one unit across immediate and We Owe quantity"
-        )
-    return _sale_line_row(product, product_id, immediate, owed, existing_line_ids_by_product)
+    return _sale_line_row(product, product_id, immediate, existing_line_ids_by_product)
 
 
 def _require_sale_line_batch_shape(raw_lines: Any) -> None:
@@ -329,17 +293,6 @@ def _reject_duplicate_sale_products(lines: list[dict[str, Any]]) -> None:
         raise AppError(ErrorCode.INVALID_INPUT, "Sale lines contain duplicate products")
 
 
-def _has_we_owe(lines: list[dict[str, Any]]) -> bool:
-    """True when any sale line carries We Owe quantity."""
-    return any(line["weOweQty"] > 0 for line in lines)
-
-
-def _require_we_owe_enabled(lines: list[dict[str, Any]], we_owe_enabled: bool) -> None:
-    """A sale may not carry We Owe quantity on a We-Owe-disabled event."""
-    if _has_we_owe(lines) and not we_owe_enabled:
-        raise AppError(ErrorCode.CONFLICT, "We Owe is disabled for this Show & Sell")
-
-
 def _total_cents(lines: list[dict[str, Any]]) -> int:
     """The sale's total cents: the sum of its line subtotals."""
     return sum(line["subtotalCents"] for line in lines)
@@ -349,23 +302,20 @@ def validate_sale_lines(
     raw_lines: Any,
     catalog_products: dict[str, dict[str, Any]],
     *,
-    we_owe_enabled: bool,
     existing_line_ids_by_product: dict[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], int, bool]:
+) -> tuple[list[dict[str, Any]], int]:
     """Validate one sale's lines and total them (SS-SM-07).
 
     The batch is a non-empty list of 1..MAX_SALE_LINES entries naming unique
-    catalog products, each carrying true-int quantities in 0..MAX_SALE_QTY
-    whose sum is at least one unit. We Owe quantity is only allowed when the
-    event has We Owe enabled. Every line snapshots its product name and unit
-    price; a correction keeps the stored line item ids through
+    catalog products, each carrying a true-int immediateQty in
+    1..MAX_SALE_QTY. Every line snapshots its product name and unit price; a
+    correction keeps the stored line item ids through
     ``existing_line_ids_by_product``, and a new line mints a UUID4.
     """
     _require_sale_line_batch_shape(raw_lines)
     lines = [_validate_sale_line(item, catalog_products, existing_line_ids_by_product) for item in raw_lines]
     _reject_duplicate_sale_products(lines)
-    _require_we_owe_enabled(lines, we_owe_enabled)
-    return lines, _total_cents(lines), _has_we_owe(lines)
+    return lines, _total_cents(lines)
 
 
 def _require_cash_int(value: Any, field: str) -> int:
@@ -426,131 +376,11 @@ def validate_cash_reconciliation(
     }
 
 
-def _require_open_obligation(obligation: dict[str, Any]) -> None:
-    """Only an OPEN We Owe obligation can be reserved against or fulfilled."""
-    if obligation.get("status") != WE_OWE_STATUS_OPEN:
-        raise AppError(ErrorCode.CONFLICT, "Only an OPEN We Owe obligation can be modified")
-
-
 def _require_non_negative_int(value: Any, field: str) -> int:
     """A true int at or above zero; bool is NOT an int here."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise AppError(ErrorCode.INVALID_INPUT, f"{field} must be a non-negative integer")
     return value
-
-
-def _require_reservation_target(obligation: dict[str, Any], target: Any) -> int:
-    """The reservation target must be a true int in 0..the obligation's remainder."""
-    clean_target = _require_non_negative_int(target, "Reserved quantity")
-    remaining = obligation["remainingQty"]
-    if clean_target > remaining:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            f"Reserved quantity cannot exceed the obligation's remaining quantity ({remaining})",
-        )
-    return clean_target
-
-
-def _require_unassigned_coverage(delta: int, unassigned_kernel_qty: int) -> None:
-    """Reserving more than the unassigned kernel balance holds is a CONFLICT."""
-    if delta > 0 and delta > unassigned_kernel_qty:
-        raise AppError(ErrorCode.CONFLICT, "Insufficient unassigned kernel stock to reserve for We Owe")
-
-
-def _movement_type(delta: int) -> str | None:
-    """Reserve up, release down, or no movement at all."""
-    if delta > 0:
-        return _MOVEMENT_RESERVE
-    if delta < 0:
-        return _MOVEMENT_RELEASE
-    return None
-
-
-def plan_we_owe_reservation(
-    obligation: dict[str, Any], target_reserved_qty: Any, unassigned_kernel_qty: int
-) -> dict[str, Any]:
-    """Plan moving an obligation's reserved kernel stock to a target (SS-SM-07).
-
-    Reserving more stock pulls it out of the unassigned kernel balance --
-    reserving beyond what is unassigned is a CONFLICT -- and the reserved
-    stock counts as sold-in-possession until it is fulfilled. The plan
-    reports the new reserved/uncovered quantities, the sold-in-possession
-    delta the ledger must apply, and the movement type.
-    """
-    _require_open_obligation(obligation)
-    target = _require_reservation_target(obligation, target_reserved_qty)
-    delta = target - obligation["reservedQty"]
-    _require_unassigned_coverage(delta, unassigned_kernel_qty)
-    return {
-        "reservedQty": target,
-        "uncoveredQty": obligation["remainingQty"] - target,
-        "soldInPossessionDelta": delta,
-        "movementType": _movement_type(delta),
-    }
-
-
-def _require_fulfillment_source(source: Any) -> str:
-    """The source must be RESERVED_KERNEL or COUNCIL_DIRECT."""
-    if not isinstance(source, str) or source not in _WE_OWE_SOURCES:
-        raise AppError(
-            ErrorCode.INVALID_INPUT,
-            f"We Owe fulfillment source must be one of: {', '.join(sorted(_WE_OWE_SOURCES))}",
-        )
-    return source
-
-
-def _require_source_coverage(source: str, quantity: int, remaining: int, reserved: int) -> None:
-    """A Council-direct fulfillment may not eat into the reserved kernel stock."""
-    if source == WE_OWE_SOURCE_RESERVED and reserved < quantity:
-        raise AppError(ErrorCode.CONFLICT, "Fulfillment quantity exceeds the obligation's reserved kernel stock")
-    if source == WE_OWE_SOURCE_COUNCIL and quantity > remaining - reserved:
-        raise AppError(ErrorCode.CONFLICT, "Release reserved stock before fulfilling that quantity from Council Direct")
-
-
-def _require_fulfillment_quantity(obligation: dict[str, Any], quantity: Any) -> int:
-    """The fulfillment quantity must be a true int in 1..the remainder."""
-    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
-        raise AppError(ErrorCode.INVALID_INPUT, "Fulfillment quantity must be at least 1")
-    clean_quantity = quantity
-    remaining = obligation["remainingQty"]
-    if clean_quantity > remaining:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            f"Fulfillment quantity exceeds the obligation's remaining quantity ({remaining})",
-        )
-    return clean_quantity
-
-
-def plan_we_owe_fulfillment(obligation: dict[str, Any], quantity: Any, source: Any) -> dict[str, Any]:
-    """Plan fulfilling part of an OPEN We Owe obligation (SS-SM-07).
-
-    A RESERVED_KERNEL draw consumes the obligation's reserved stock and its
-    sold-in-possession balance together (the goods leave the unit's shelf and
-    the commitment is spent); a COUNCIL_DIRECT draw leaves both untouched and
-    may not eat into reserved stock. The plan reports the new obligation
-    state -- fulfilled/remaining/reserved/uncovered, the close status and
-    reason once the remainder hits zero -- plus the two stock deltas.
-    """
-    _require_open_obligation(obligation)
-    clean_source = _require_fulfillment_source(source)
-    clean_quantity = _require_fulfillment_quantity(obligation, quantity)
-    reserved = obligation["reservedQty"]
-    _require_source_coverage(clean_source, clean_quantity, obligation["remainingQty"], reserved)
-    new_reserved = reserved - clean_quantity if clean_source == WE_OWE_SOURCE_RESERVED else reserved
-    new_remaining = obligation["remainingQty"] - clean_quantity
-    new_fulfilled = obligation["fulfilledQty"] + clean_quantity
-    physical_delta = -clean_quantity if clean_source == WE_OWE_SOURCE_RESERVED else 0
-    sold_delta = physical_delta
-    return {
-        "fulfilledQty": new_fulfilled,
-        "remainingQty": new_remaining,
-        "reservedQty": new_reserved,
-        "uncoveredQty": new_remaining - new_reserved,
-        "status": WE_OWE_STATUS_CLOSED if new_remaining == 0 else WE_OWE_STATUS_OPEN,
-        "closeReason": WE_OWE_CLOSE_FULFILLED if new_remaining == 0 else None,
-        "physicalDelta": physical_delta,
-        "soldInPossessionDelta": sold_delta,
-    }
 
 
 def _union_product_ids(allocations: list[dict[str, Any]], active_sales: list[dict[str, Any]]) -> set[str]:
@@ -599,42 +429,10 @@ def _refinalization_qty(
     prior_returns: dict[str, int],
     prior_sold: dict[str, int],
     current_sold: dict[str, int],
-    fulfilled_since: dict[str, int],
 ) -> int:
-    """What should come back now: prior actual minus sold and kernel We Owe deliveries since."""
+    """What should come back now: prior actual minus what sold immediately since."""
     sold_delta = current_sold.get(product_id, 0) - prior_sold.get(product_id, 0)
-    return max(0, prior_returns.get(product_id, 0) - sold_delta - fulfilled_since.get(product_id, 0))
-
-
-def _is_reserved_after(entry: dict[str, Any], cutoff: str) -> bool:
-    """True when a fulfillment drew RESERVED_KERNEL stock strictly after ``cutoff``."""
-    occurred = entry.get("occurredAt")
-    if entry.get("source") != WE_OWE_SOURCE_RESERVED or not occurred:
-        return False
-    return canonical_utc_iso(str(occurred)) > cutoff
-
-
-def _add_obligation_fulfilled_since(obligation: dict[str, Any], cutoff: str, totals: dict[str, int]) -> None:
-    """Accumulate one obligation's post-cutoff RESERVED_KERNEL fulfillments."""
-    pid = obligation.get("productId")
-    if not pid:
-        return
-    for entry in obligation.get("fulfillments") or []:
-        if _is_reserved_after(entry, cutoff):
-            totals[pid] = totals.get(pid, 0) + entry.get("quantity", 0)
-
-
-def _reserved_fulfilled_since(
-    we_owe_obligations: list[dict[str, Any]] | None, prior_approved_at: str | None
-) -> dict[str, int]:
-    """RESERVED_KERNEL We Owe quantities fulfilled strictly after ``prior_approved_at``."""
-    if not we_owe_obligations or not prior_approved_at:
-        return {}
-    cutoff = canonical_utc_iso(prior_approved_at)
-    totals: dict[str, int] = {}
-    for obligation in we_owe_obligations:
-        _add_obligation_fulfilled_since(obligation, cutoff, totals)
-    return totals
+    return max(0, prior_returns.get(product_id, 0) - sold_delta)
 
 
 def _refinalization_rows(
@@ -642,20 +440,16 @@ def _refinalization_rows(
     prior_finalization: dict[str, Any],
     active_sales: list[dict[str, Any]],
     catalog_names: dict[str, str],
-    we_owe_obligations: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The re-finalization expected-return rows for every touched product."""
     prior_returns = _prior_return_map(prior_finalization)
     prior_sold = _immediate_sold_by_product(prior_finalization.get("sales", []))
     current_sold = _immediate_sold_by_product(active_sales)
-    fulfilled_since = _reserved_fulfilled_since(we_owe_obligations, prior_finalization.get("approvedAt"))
     return [
         {
             "productId": product_id,
             "productName": catalog_names.get(product_id, ""),
-            "expectedReturnQty": _refinalization_qty(
-                product_id, prior_returns, prior_sold, current_sold, fulfilled_since
-            ),
+            "expectedReturnQty": _refinalization_qty(product_id, prior_returns, prior_sold, current_sold),
         }
         for product_id in product_ids
     ]
@@ -666,22 +460,20 @@ def compute_expected_returns(
     active_sales: list[dict[str, Any]],
     catalog_names: dict[str, str],
     prior_finalization: dict[str, Any] | None = None,
-    we_owe_obligations: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The products stock must come back for, sorted by productId.
 
     On the FIRST finalization every allocated product expects its whole
     remaining quantity back (zero when it has no allocation row). On a
     RE-finalization the prior finalization's actual returns are the baseline,
-    shrunk by whatever sold immediately since and any RESERVED_KERNEL We Owe
-    deliveries fulfilled after the prior finalization's ``approvedAt``, and
-    the expectation never goes negative.
+    shrunk by whatever sold immediately since, and the expectation never goes
+    negative.
     """
     product_ids = sorted(_union_product_ids(allocations, active_sales))
     if prior_finalization is None:
         remaining_by_product = _remaining_qty_by_product(allocations)
         return [_first_return_row(product_id, remaining_by_product, catalog_names) for product_id in product_ids]
-    return _refinalization_rows(product_ids, prior_finalization, active_sales, catalog_names, we_owe_obligations)
+    return _refinalization_rows(product_ids, prior_finalization, active_sales, catalog_names)
 
 
 def _validate_return_item(item: Any, expected_by_product: dict[str, int]) -> tuple[str, int, str | None]:
@@ -941,20 +733,6 @@ def _finalization_blocking_reasons(
     ]
 
 
-def _we_owe_preview(obligations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The We Owe obligation rows the finalization preview carries."""
-    return [
-        {
-            "weOweId": obligation.get("weOweId"),
-            "status": obligation.get("status"),
-            "remainingQty": obligation.get("remainingQty", 0),
-            "reservedQty": obligation.get("reservedQty", 0),
-            "uncoveredQty": obligation.get("remainingQty", 0) - obligation.get("reservedQty", 0),
-        }
-        for obligation in obligations
-    ]
-
-
 def _is_valid_draft_entry(profile_id: str, cents: Any, eligible_profile_ids: Collection[str], remaining: int) -> bool:
     """True when a draft entry names an eligible scout and fits within ``remaining``."""
     return (
@@ -988,7 +766,6 @@ def build_finalization_preview(
     allocations: list[dict[str, Any]],
     signups: list[dict[str, Any]],
     sales: list[dict[str, Any]],
-    we_owe_obligations: list[dict[str, Any]],
     catalog_names: dict[str, str],
     effective_status: str,
     prior_finalization: dict[str, Any] | None = None,
@@ -998,12 +775,12 @@ def build_finalization_preview(
 
     The preview runs the whole payout machinery read-only: the eligible
     scouts and their base shares come from the event's pool and the signup
-    rows, the expected cash is what the active sales add up to, the expected
-    returns are computed against the prior finalization when there is one,
-    and the open We Owe obligations ride along. ``canFinalize`` is true
-    exactly when there are no blocking reasons: the status allows
-    finalization, a non-zero pool has confirmed scouts, and no rounding
-    cents remain after applying the sanitized rounding draft.
+    rows, the expected cash is what the active sales add up to, and the
+    expected returns are computed against the prior finalization when there
+    is one. ``canFinalize`` is true exactly when there are no blocking
+    reasons: the status allows finalization, a non-zero pool has confirmed
+    scouts, and no rounding cents remain after applying the sanitized
+    rounding draft.
     """
     active_sales = _active_sales(sales)
     scouts = aggregate_eligible_scouts(signups)
@@ -1024,10 +801,7 @@ def build_finalization_preview(
         "baseShares": base_rows,
         "unassignedCents": unassigned_cents,
         "expectedCashCents": _expected_cash_from_sales(active_sales),
-        "expectedReturns": compute_expected_returns(
-            allocations, active_sales, catalog_names, prior_finalization, we_owe_obligations
-        ),
-        "openWeOweObligations": _we_owe_preview(we_owe_obligations),
+        "expectedReturns": compute_expected_returns(allocations, active_sales, catalog_names, prior_finalization),
         "allocations": allocations,
         "sales": active_sales,
         "priorFinalization": prior_finalization,

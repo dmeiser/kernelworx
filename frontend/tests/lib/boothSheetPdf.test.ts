@@ -70,7 +70,6 @@ const baseInput = (overrides: Partial<BoothSheetPdfInput> = {}): BoothSheetPdfIn
   startAt: '2026-09-12T14:00:00Z',
   endAt: '2026-09-12T17:00:00Z',
   unitTimezone: 'America/Chicago',
-  weOweEnabled: false,
   catalogProducts: makeProducts(4),
   paymentMethods: makeMethods(3),
   generatedAt: '2026-09-01T12:00:00Z',
@@ -225,12 +224,11 @@ describe('buildBoothSheetPdf', () => {
     expect((await PDFDocument.load(inactive)).getPageCount()).toBe(2);
   });
 
-  it('renders 14 products, 8 payment methods, and We Owe enabled on 2 landscape pages', async () => {
+  it('renders 14 products, 8 payment methods, and 2 landscape pages', async () => {
     const bytes = await buildBoothSheetPdf(
       baseInput({
         catalogProducts: makeProducts(14),
         paymentMethods: makeMethods(8),
-        weOweEnabled: true,
       }),
     );
     const doc = await PDFDocument.load(bytes);
@@ -393,7 +391,7 @@ describe('resolveProductColumns', () => {
     ];
     // 2 payment columns (42pt each) leave 456pt of product area: 3 products
     // -> 152pt per column, comfortably above the 44pt matrix floor.
-    const plan = resolveProductColumns(products, 2, false);
+    const plan = resolveProductColumns(products, 2);
     expect(plan.mode).toBe('matrix');
     expect(matrixColumns(plan).map((column) => column.name)).toEqual(['Apple', 'Mango', 'Zebra']);
     expect(matrixColumns(plan).map((column) => column.priceLabel)).toEqual([
@@ -406,21 +404,21 @@ describe('resolveProductColumns', () => {
   it('uses matrix mode for 1..10 products when every column gets >= 44pt', () => {
     // 2 payment columns leave 456pt: 10 products -> 45.6pt per column (matrix);
     // 11 products trips the count gate regardless of width (wide).
-    expect(resolveProductColumns(makeProducts(1), 2, false).mode).toBe('matrix');
-    expect(resolveProductColumns(makeProducts(10), 2, false).mode).toBe('matrix');
-    expect(resolveProductColumns(makeProducts(11), 2, false).mode).toBe('wide');
-    expect(resolveProductColumns(makeProducts(14), 2, false).mode).toBe('wide');
-    expect(resolveProductColumns([], 2, false).mode).toBe('wide');
+    expect(resolveProductColumns(makeProducts(1), 2).mode).toBe('matrix');
+    expect(resolveProductColumns(makeProducts(10), 2).mode).toBe('matrix');
+    expect(resolveProductColumns(makeProducts(11), 2).mode).toBe('wide');
+    expect(resolveProductColumns(makeProducts(14), 2).mode).toBe('wide');
+    expect(resolveProductColumns([], 2).mode).toBe('wide');
   });
 
   it('falls back to wide mode when the matrix would be narrower than 44pt per column', () => {
-    // 6 payment columns (38pt) + We Owe notes (110pt) leave 278pt of product
-    // area: 10 products -> 27.8pt per column, below the 44pt readability floor.
-    expect(resolveProductColumns(makeProducts(10), 6, true).mode).toBe('wide');
-    // Even without We Owe, 3 payment columns leave 414pt: 10 -> 41.4pt (wide).
-    expect(resolveProductColumns(makeProducts(10), 3, false).mode).toBe('wide');
-    // The same 6-column setup stays matrix for a small catalog (278/4 = 69.5).
-    expect(resolveProductColumns(makeProducts(4), 6, true).mode).toBe('matrix');
+    // 6 payment columns (38pt) + notes (76pt) leave 312pt of product area:
+    // 10 products -> 31.2pt per column, below the 44pt readability floor.
+    expect(resolveProductColumns(makeProducts(10), 6).mode).toBe('wide');
+    // 3 payment columns (42pt) leave 414pt: 10 -> 41.4pt (wide).
+    expect(resolveProductColumns(makeProducts(10), 3).mode).toBe('wide');
+    // The same 6-column setup stays matrix for a small catalog (312/4 = 78).
+    expect(resolveProductColumns(makeProducts(4), 6).mode).toBe('matrix');
   });
 
   it('does not mutate the caller product order', () => {
@@ -428,7 +426,7 @@ describe('resolveProductColumns', () => {
       { productId: 'x', productName: 'X', priceCents: 100, sortOrder: 9 },
       { productId: 'y', productName: 'Y', priceCents: 200, sortOrder: 1 },
     ];
-    resolveProductColumns(products, 2, false);
+    resolveProductColumns(products, 2);
     expect(products.map((product) => product.productId)).toEqual(['x', 'y']);
   });
 });
@@ -546,9 +544,9 @@ describe('booth sheet layout regressions', () => {
     expect(totals.y).toBeGreaterThanOrEqual(46);
   });
 
-  it('renders 10 products + 6 payment methods + We Owe as wide mode without throwing', async () => {
+  it('renders 10 products + 6 payment methods as wide mode without throwing', async () => {
     const bytes = await buildBoothSheetPdf(
-      baseInput({ catalogProducts: makeProducts(10), paymentMethods: makeMethods(6), weOweEnabled: true }),
+      baseInput({ catalogProducts: makeProducts(10), paymentMethods: makeMethods(6) }),
     );
     const doc = await PDFDocument.load(bytes);
     expect(doc.getPageCount()).toBe(2);

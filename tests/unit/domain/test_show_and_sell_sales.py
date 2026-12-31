@@ -65,18 +65,6 @@ def _cash_sale(total_cents: int) -> dict[str, Any]:
     return _sale_row(total_cents, "CASH", [])
 
 
-def _obligation(*, status: str = "OPEN", remaining: int = 8, reserved: int = 2, fulfilled: int = 0) -> dict[str, Any]:
-    """One We Owe obligation row as the reservation/fulfillment planners receive it."""
-    return {
-        "weOweId": "WE_OWE#owe-1",
-        "status": status,
-        "orderedQty": remaining + fulfilled,
-        "fulfilledQty": fulfilled,
-        "reservedQty": reserved,
-        "remainingQty": remaining,
-    }
-
-
 def _allocation(
     event_id: str, start_at: str, end_at: str, remaining: int, *, status: str = "OPEN", released: int = 0
 ) -> dict[str, Any]:
@@ -120,12 +108,6 @@ def test_contract_constants():
     """The status/source/vocabulary constants are part of the domain contract."""
     assert sales.SALE_STATUS_ACTIVE == "ACTIVE"
     assert sales.SALE_STATUS_VOIDED == "VOIDED"
-    assert sales.WE_OWE_STATUS_OPEN == "OPEN"
-    assert sales.WE_OWE_STATUS_CLOSED == "CLOSED"
-    assert sales.WE_OWE_CLOSE_FULFILLED == "FULFILLED"
-    assert sales.WE_OWE_CLOSE_CANCELLED == "CANCELLED"
-    assert sales.WE_OWE_SOURCE_RESERVED == "RESERVED_KERNEL"
-    assert sales.WE_OWE_SOURCE_COUNCIL == "COUNCIL_DIRECT"
     assert sales.FINAL_STATUS_APPROVED == "APPROVED"
     assert sales.FINAL_STATUS_SUSPENDED == "SUSPENDED"
     assert sales.FINAL_STATUS_SUPERSEDED == "SUPERSEDED"
@@ -222,46 +204,37 @@ class TestPaymentMethodSnapshot:
 
 class TestSaleBuyer:
     def test_buyer_identity_trims(self):
-        buyer = sales.validate_sale_buyer("  Buyer One  ", " 555-0100 ", " buyer@example.com ", require_name=True)
+        buyer = sales.validate_sale_buyer("  Buyer One  ", " 555-0100 ", " buyer@example.com ")
         assert buyer == {"buyerName": "Buyer One", "buyerPhone": "555-0100", "buyerEmail": "buyer@example.com"}
 
-    def test_name_required_only_for_we_owe_sales(self):
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer(None, None, None, require_name=True)
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer("   ", None, None, require_name=True)
-        )
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer(5, None, None, require_name=True))
-        buyer = sales.validate_sale_buyer(None, None, None, require_name=False)
+    def test_all_buyer_fields_are_optional(self):
+        """Buyer identity is a convenience snapshot: every field trims to None when absent."""
+        buyer = sales.validate_sale_buyer(None, None, None)
         assert buyer == {"buyerName": None, "buyerPhone": None, "buyerEmail": None}
-        assert sales.validate_sale_buyer("  Buyer Two  ", None, None, require_name=False)["buyerName"] == "Buyer Two"
+        assert sales.validate_sale_buyer("  Buyer Two  ", None, None)["buyerName"] == "Buyer Two"
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer(5, None, None))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer(None, 5, None))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer(None, None, 5))
 
     def test_buyer_contact_bounds(self):
-        buyer = sales.validate_sale_buyer("Buyer", "p" * 100, "e" * 248 + "@x.com", require_name=False)
+        buyer = sales.validate_sale_buyer("Buyer", "p" * 100, "e" * 248 + "@x.com")
         assert buyer["buyerPhone"] == "p" * 100
         assert buyer["buyerEmail"] == "e" * 248 + "@x.com"
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer("Buyer", "p" * 101, None, require_name=False)
-        )
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer("Buyer", "p" * 101, None))
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: sales.validate_sale_buyer("Buyer", None, "e" * 250 + "@x.com", require_name=False),
+            lambda: sales.validate_sale_buyer("Buyer", None, "e" * 250 + "@x.com"),
         )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer("Buyer", 5, None, require_name=False)
-        )
-        assert sales.validate_sale_buyer("Buyer", "   ", "  ", require_name=False) == {
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer("Buyer", 5, None))
+        assert sales.validate_sale_buyer("Buyer", "   ", "  ") == {
             "buyerName": "Buyer",
             "buyerPhone": None,
             "buyerEmail": None,
         }
 
     def test_name_length_boundary(self):
-        assert sales.validate_sale_buyer("n" * 100, None, None, require_name=True)["buyerName"] == "n" * 100
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer("n" * 101, None, None, require_name=True)
-        )
+        assert sales.validate_sale_buyer("n" * 100, None, None)["buyerName"] == "n" * 100
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_buyer("n" * 101, None, None))
 
 
 class TestReasonAndNote:
@@ -288,143 +261,98 @@ class TestSaleLines:
     def test_valid_sale_lines_snapshot_products_and_totals(self):
         catalog = _catalog(_product(PRODUCT_ID, "Kernels", 250), _product(OTHER_PRODUCT_ID, "Batteries", 100))
         raw = [
-            {"productId": PRODUCT_ID, "immediateQty": 2, "weOweQty": 0},
-            {"productId": OTHER_PRODUCT_ID, "immediateQty": 1, "weOweQty": 1},
+            {"productId": PRODUCT_ID, "immediateQty": 2},
+            {"productId": OTHER_PRODUCT_ID, "immediateQty": 1},
         ]
-        lines, total, has_we_owe = sales.validate_sale_lines(raw, catalog, we_owe_enabled=True)
-        assert total == 700  # 2*250 + 2*100
-        assert has_we_owe is True
+        lines, total = sales.validate_sale_lines(raw, catalog)
+        assert total == 600  # 2*250 + 1*100
         assert lines[0]["productNameSnapshot"] == "Kernels"
         assert lines[0]["unitPriceCentsSnapshot"] == 250
         assert lines[0]["subtotalCents"] == 500
-        assert lines[1]["subtotalCents"] == 200
+        assert lines[1]["subtotalCents"] == 100
         for line in lines:
             assert uuid.UUID(line["lineItemId"]).version == 4
+            assert "weOweQty" not in line, "the retired We Owe field must never ride a line"
 
     def test_minted_line_item_ids_are_unique(self):
         catalog = _catalog(_product(PRODUCT_ID))
-        raw = [{"productId": PRODUCT_ID, "immediateQty": 1, "weOweQty": 0}]
-        first = sales.validate_sale_lines(raw, catalog, we_owe_enabled=False)[0][0]["lineItemId"]
-        second = sales.validate_sale_lines(raw, catalog, we_owe_enabled=False)[0][0]["lineItemId"]
+        raw = [{"productId": PRODUCT_ID, "immediateQty": 1}]
+        first = sales.validate_sale_lines(raw, catalog)[0][0]["lineItemId"]
+        second = sales.validate_sale_lines(raw, catalog)[0][0]["lineItemId"]
         assert first != second
 
     def test_corrections_keep_stored_line_item_ids(self):
         catalog = _catalog(_product(PRODUCT_ID), _product(OTHER_PRODUCT_ID))
         raw = [
-            {"productId": PRODUCT_ID, "immediateQty": 1, "weOweQty": 0},
-            {"productId": OTHER_PRODUCT_ID, "immediateQty": 1, "weOweQty": 0},
+            {"productId": PRODUCT_ID, "immediateQty": 1},
+            {"productId": OTHER_PRODUCT_ID, "immediateQty": 1},
         ]
-        lines, _, _ = sales.validate_sale_lines(
-            raw, catalog, we_owe_enabled=False, existing_line_ids_by_product={PRODUCT_ID: "LINE#stored"}
-        )
+        lines, _ = sales.validate_sale_lines(raw, catalog, existing_line_ids_by_product={PRODUCT_ID: "LINE#stored"})
         assert lines[0]["lineItemId"] == "LINE#stored"
         assert uuid.UUID(lines[1]["lineItemId"]).version == 4
 
     def test_rejects_bad_batch_shapes(self):
         catalog = _catalog(_product(PRODUCT_ID))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines([], catalog, we_owe_enabled=False))
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(None, catalog, we_owe_enabled=False)
-        )
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines([], catalog))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(None, catalog))
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: sales.validate_sale_lines(({"productId": PRODUCT_ID},), catalog, we_owe_enabled=False),
+            lambda: sales.validate_sale_lines(({"productId": PRODUCT_ID},), catalog),
         )
 
     def test_line_count_cap(self):
         catalog = _catalog(*(_product(f"PRODUCT#p{i}") for i in range(50)))
-        raw = [{"productId": f"PRODUCT#p{i}", "immediateQty": 1, "weOweQty": 0} for i in range(50)]
-        lines, total, _ = sales.validate_sale_lines(raw, catalog, we_owe_enabled=False)
+        raw = [{"productId": f"PRODUCT#p{i}", "immediateQty": 1} for i in range(50)]
+        lines, total = sales.validate_sale_lines(raw, catalog)
         assert len(lines) == 50
         assert total == 50 * 250
-        over = raw + [{"productId": "PRODUCT#extra", "immediateQty": 1, "weOweQty": 0}]
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(over, catalog, we_owe_enabled=False)
-        )
+        over = raw + [{"productId": "PRODUCT#extra", "immediateQty": 1}]
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(over, catalog))
 
     def test_rejects_malformed_lines(self):
         catalog = _catalog(_product(PRODUCT_ID))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(["nope"], catalog))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines([{}], catalog))
         _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(["nope"], catalog, we_owe_enabled=False)
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines([{}], catalog, we_owe_enabled=False)
+            ErrorCode.INVALID_INPUT,
+            lambda: sales.validate_sale_lines([{"productId": "  ", "immediateQty": 1}], catalog),
         )
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: sales.validate_sale_lines(
-                [{"productId": "  ", "immediateQty": 1, "weOweQty": 0}], catalog, we_owe_enabled=False
-            ),
+            lambda: sales.validate_sale_lines([{"productId": 5, "immediateQty": 1}], catalog),
         )
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: sales.validate_sale_lines(
-                [{"productId": 5, "immediateQty": 1, "weOweQty": 0}], catalog, we_owe_enabled=False
-            ),
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT,
-            lambda: sales.validate_sale_lines(
-                [{"productId": "PRODUCT#ghost", "immediateQty": 1, "weOweQty": 0}], catalog, we_owe_enabled=False
-            ),
+            lambda: sales.validate_sale_lines([{"productId": "PRODUCT#ghost", "immediateQty": 1}], catalog),
         )
 
     def test_rejects_duplicate_products(self):
         catalog = _catalog(_product(PRODUCT_ID))
         raw = [
-            {"productId": PRODUCT_ID, "immediateQty": 1, "weOweQty": 0},
-            {"productId": PRODUCT_ID, "immediateQty": 2, "weOweQty": 0},
+            {"productId": PRODUCT_ID, "immediateQty": 1},
+            {"productId": PRODUCT_ID, "immediateQty": 2},
         ]
-        raised = _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(raw, catalog, we_owe_enabled=False)
-        )
+        raised = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.validate_sale_lines(raw, catalog))
         assert "duplicate products" in raised.message
 
     def test_quantity_bounds_and_true_int(self):
         catalog = _catalog(_product(PRODUCT_ID))
         base = {"productId": PRODUCT_ID}
-        lines, _, _ = sales.validate_sale_lines(
-            [{**base, "immediateQty": 0, "weOweQty": 1_000_000}], catalog, we_owe_enabled=True
-        )
+        lines, _ = sales.validate_sale_lines([{**base, "immediateQty": 1_000_000}], catalog)
         assert lines[0]["subtotalCents"] == 1_000_000 * 250
-        lines, _, _ = sales.validate_sale_lines(
-            [{**base, "immediateQty": 1_000_000, "weOweQty": 0}], catalog, we_owe_enabled=False
-        )
-        assert lines[0]["subtotalCents"] == 1_000_000 * 250
-        for bad in (True, 1.5, -1, 1_000_001, "1", None):
+        for bad in (True, 1.5, 0, -1, 1_000_001, "1", None):
             _expect_app_error(
                 ErrorCode.INVALID_INPUT,
-                lambda bad=bad: sales.validate_sale_lines(
-                    [{**base, "immediateQty": bad, "weOweQty": 1}], catalog, we_owe_enabled=False
-                ),
-            )
-            _expect_app_error(
-                ErrorCode.INVALID_INPUT,
-                lambda bad=bad: sales.validate_sale_lines(
-                    [{**base, "immediateQty": 1, "weOweQty": bad}], catalog, we_owe_enabled=False
-                ),
+                lambda bad=bad: sales.validate_sale_lines([{**base, "immediateQty": bad}], catalog),
             )
 
     def test_a_line_needs_at_least_one_unit(self):
         catalog = _catalog(_product(PRODUCT_ID))
         raised = _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: sales.validate_sale_lines(
-                [{"productId": PRODUCT_ID, "immediateQty": 0, "weOweQty": 0}], catalog, we_owe_enabled=False
-            ),
+            lambda: sales.validate_sale_lines([{"productId": PRODUCT_ID, "immediateQty": 0}], catalog),
         )
-        assert "at least one unit" in raised.message
-
-    def test_we_owe_on_a_disabled_event_is_a_conflict(self):
-        catalog = _catalog(_product(PRODUCT_ID))
-        raw = [{"productId": PRODUCT_ID, "immediateQty": 1, "weOweQty": 2}]
-        raised = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: sales.validate_sale_lines(raw, catalog, we_owe_enabled=False)
-        )
-        assert raised.message == "We Owe is disabled for this Show & Sell"
-        lines, total, has_we_owe = sales.validate_sale_lines(raw, catalog, we_owe_enabled=True)
-        assert total == 3 * 250
-        assert has_we_owe is True
+        assert "between 1 and" in raised.message
 
 
 class TestCashReconciliation:
@@ -512,160 +440,9 @@ class TestCashReconciliation:
         assert summary["discrepancyCents"] == 0
 
 
-class TestWeOweReservation:
-    def test_reserve_up_moves_stock_into_sold_in_possession(self):
-        obligation = _obligation(remaining=8, reserved=2, fulfilled=0)
-        plan = sales.plan_we_owe_reservation(obligation, 6, 5)
-        assert plan == {
-            "reservedQty": 6,
-            "uncoveredQty": 2,
-            "soldInPossessionDelta": 4,
-            "movementType": "WE_OWE_RESERVE",
-        }
-
-    def test_reserve_exactly_the_unassigned_balance_passes(self):
-        obligation = _obligation(remaining=8, reserved=2)
-        plan = sales.plan_we_owe_reservation(obligation, 6, 4)
-        assert plan["movementType"] == "WE_OWE_RESERVE"
-
-    def test_ss_sm_07_reserve_beyond_unassigned_is_a_conflict(self):
-        obligation = _obligation(remaining=8, reserved=2)
-        raised = _expect_app_error(ErrorCode.CONFLICT, lambda: sales.plan_we_owe_reservation(obligation, 6, 3))
-        assert raised.message == "Insufficient unassigned kernel stock to reserve for We Owe"
-
-    def test_release_to_zero_and_no_op(self):
-        obligation = _obligation(remaining=8, reserved=2)
-        plan = sales.plan_we_owe_reservation(obligation, 0, 0)
-        assert plan == {
-            "reservedQty": 0,
-            "uncoveredQty": 8,
-            "soldInPossessionDelta": -2,
-            "movementType": "WE_OWE_RELEASE",
-        }
-        plan = sales.plan_we_owe_reservation(obligation, 2, 0)
-        assert plan["movementType"] is None
-        assert plan["soldInPossessionDelta"] == 0
-        assert plan["uncoveredQty"] == 6
-
-    def test_target_bounds(self):
-        obligation = _obligation(remaining=8, reserved=2)
-        assert sales.plan_we_owe_reservation(obligation, 8, 6)["reservedQty"] == 8
-        _expect_app_error(ErrorCode.CONFLICT, lambda: sales.plan_we_owe_reservation(obligation, 9, 9))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_reservation(obligation, -1, 9))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_reservation(obligation, True, 9))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_reservation(obligation, 1.5, 9))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_reservation(obligation, "6", 9))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_reservation(obligation, None, 9))
-
-    def test_closed_obligation_is_a_conflict(self):
-        obligation = _obligation(status="CLOSED")
-        raised = _expect_app_error(ErrorCode.CONFLICT, lambda: sales.plan_we_owe_reservation(obligation, 1, 5))
-        assert "OPEN We Owe obligation" in raised.message
-
-
-class TestWeOweFulfillment:
-    def test_reserved_kernel_partial_fulfillment(self):
-        obligation = _obligation(remaining=8, reserved=6, fulfilled=0)
-        plan = sales.plan_we_owe_fulfillment(obligation, 4, sales.WE_OWE_SOURCE_RESERVED)
-        assert plan == {
-            "fulfilledQty": 4,
-            "remainingQty": 4,
-            "reservedQty": 2,
-            "uncoveredQty": 2,
-            "status": "OPEN",
-            "closeReason": None,
-            "physicalDelta": -4,
-            "soldInPossessionDelta": -4,
-        }
-
-    def test_full_fulfillment_closes_the_obligation(self):
-        obligation = _obligation(remaining=4, reserved=4, fulfilled=0)
-        plan = sales.plan_we_owe_fulfillment(obligation, 4, sales.WE_OWE_SOURCE_RESERVED)
-        assert plan["status"] == "CLOSED"
-        assert plan["closeReason"] == "FULFILLED"
-        assert plan["remainingQty"] == 0
-        assert plan["uncoveredQty"] == 0
-        assert plan["reservedQty"] == 0
-        assert plan["physicalDelta"] == -4
-        assert plan["soldInPossessionDelta"] == -4
-
-    def test_reserved_at_the_boundary_passes(self):
-        obligation = _obligation(remaining=8, reserved=4)
-        plan = sales.plan_we_owe_fulfillment(obligation, 4, sales.WE_OWE_SOURCE_RESERVED)
-        assert plan["reservedQty"] == 0
-        assert plan["status"] == "OPEN"
-
-    def test_council_direct_leaves_stock_alone(self):
-        obligation = _obligation(remaining=8, reserved=2, fulfilled=1)
-        plan = sales.plan_we_owe_fulfillment(obligation, 3, sales.WE_OWE_SOURCE_COUNCIL)
-        assert plan == {
-            "fulfilledQty": 4,
-            "remainingQty": 5,
-            "reservedQty": 2,
-            "uncoveredQty": 3,
-            "status": "OPEN",
-            "closeReason": None,
-            "physicalDelta": 0,
-            "soldInPossessionDelta": 0,
-        }
-
-    def test_council_direct_at_the_unreserved_boundary_passes(self):
-        obligation = _obligation(remaining=8, reserved=2)
-        plan = sales.plan_we_owe_fulfillment(obligation, 6, sales.WE_OWE_SOURCE_COUNCIL)
-        assert plan["status"] == "OPEN"
-        assert plan["remainingQty"] == 2
-
-    def test_council_direct_beyond_unreserved_is_a_conflict(self):
-        obligation = _obligation(remaining=8, reserved=2)
-        raised = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: sales.plan_we_owe_fulfillment(obligation, 7, sales.WE_OWE_SOURCE_COUNCIL)
-        )
-        assert raised.message == "Release reserved stock before fulfilling that quantity from Council Direct"
-
-    def test_reserved_fulfillment_beyond_reserved_is_a_conflict(self):
-        obligation = _obligation(remaining=8, reserved=2)
-        raised = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: sales.plan_we_owe_fulfillment(obligation, 4, sales.WE_OWE_SOURCE_RESERVED)
-        )
-        assert "reserved kernel stock" in raised.message
-
-    def test_bad_source_and_quantity(self):
-        obligation = _obligation()
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_fulfillment(obligation, 3, "KERNEL_STOCK"))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_fulfillment(obligation, 3, None))
-        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_fulfillment(obligation, 3, 5))
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_fulfillment(obligation, 0, sales.WE_OWE_SOURCE_RESERVED)
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_fulfillment(obligation, -1, sales.WE_OWE_SOURCE_COUNCIL)
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT,
-            lambda: sales.plan_we_owe_fulfillment(obligation, True, sales.WE_OWE_SOURCE_COUNCIL),
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_fulfillment(obligation, 1.5, sales.WE_OWE_SOURCE_COUNCIL)
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT, lambda: sales.plan_we_owe_fulfillment(obligation, "3", sales.WE_OWE_SOURCE_COUNCIL)
-        )
-        raised = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: sales.plan_we_owe_fulfillment(obligation, 9, sales.WE_OWE_SOURCE_RESERVED)
-        )
-        assert "remaining quantity" in raised.message
-
-    def test_closed_obligation_is_a_conflict(self):
-        obligation = _obligation(status="CLOSED")
-        raised = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: sales.plan_we_owe_fulfillment(obligation, 1, sales.WE_OWE_SOURCE_RESERVED)
-        )
-        assert "OPEN We Owe obligation" in raised.message
-
-
-def _sale_line(product_id: str, immediate: int, owed: int = 0) -> dict[str, Any]:
+def _sale_line(product_id: str, immediate: int) -> dict[str, Any]:
     """One sale line row as the return rules read it."""
-    return {"productId": product_id, "immediateQty": immediate, "weOweQty": owed}
+    return {"productId": product_id, "immediateQty": immediate}
 
 
 class TestExpectedReturns:
@@ -746,59 +523,11 @@ class TestExpectedReturns:
             [],
             [],
             [current_sale],
-            [],
             NAMES,
             "REOPENED",
             prior,
         )
         assert preview["expectedReturns"] == re_final_rows
-
-    def test_re_finalization_subtracts_reserved_we_owe_fulfillments_after_prior_approved_at(self):
-        prior = {
-            "approvedAt": "2026-01-15T12:00:00Z",
-            "returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 5}],
-            "sales": [],
-        }
-        obligations = [
-            {
-                "productId": PRODUCT_ID,
-                "fulfillments": [
-                    {"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:00:00Z", "quantity": 1},
-                    {"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 2},
-                    {"source": "COUNCIL_DIRECT", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 3},
-                    {"source": "RESERVED_KERNEL", "occurredAt": None, "quantity": 4},
-                ],
-            },
-            {"fulfillments": [{"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 9}]},
-            {"productId": PRODUCT_ID, "fulfillments": None},
-        ]
-        current = [_sale_row(250, "CASH", [_sale_line(PRODUCT_ID, 0, 5)])]
-        rows = sales.compute_expected_returns([], current, NAMES, prior, obligations)
-        assert rows == [{"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 3}]
-
-    def test_re_finalization_we_owe_fulfillments_clamp_and_skip_without_cutoff(self):
-        obligations = [
-            {
-                "productId": PRODUCT_ID,
-                "fulfillments": [{"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 9}],
-            }
-        ]
-        current = [_sale_row(250, "CASH", [_sale_line(PRODUCT_ID, 0, 5)])]
-        prior_with_cutoff = {
-            "approvedAt": "2026-01-15T12:00:00Z",
-            "returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 5}],
-            "sales": [],
-        }
-        assert sales.compute_expected_returns([], current, NAMES, prior_with_cutoff, obligations) == [
-            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 0}
-        ]
-        prior_without_cutoff = {"returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 5}], "sales": []}
-        assert sales.compute_expected_returns([], current, NAMES, prior_without_cutoff, obligations) == [
-            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 5}
-        ]
-        assert sales.compute_expected_returns([], current, NAMES, prior_with_cutoff, []) == [
-            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 5}
-        ]
 
 
 class TestReturnReconciliation:
@@ -1030,9 +759,7 @@ class TestFinalizationPreview:
         cash_sale = _sale_row(2500, "CASH", [_sale_line(PRODUCT_ID, 2)])
         check_sale = _sale_row(2000, "CHECK", [_sale_line(OTHER_PRODUCT_ID, 1)])
         allocations = [_allocation(EVENT_ID, MORNING_START, "2026-01-15T13:00:00Z", 4)]
-        preview = sales.build_finalization_preview(
-            event, allocations, signups, [cash_sale, check_sale], [_obligation(remaining=3, reserved=1)], NAMES, "ENDED"
-        )
+        preview = sales.build_finalization_preview(event, allocations, signups, [cash_sale, check_sale], NAMES, "ENDED")
         assert preview["showAndSellId"] == EVENT_ID
         assert preview["effectiveStatus"] == "ENDED"
         assert preview["canFinalize"] is True
@@ -1047,15 +774,12 @@ class TestFinalizationPreview:
             {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 4},
             {"productId": OTHER_PRODUCT_ID, "productName": "Batteries", "expectedReturnQty": 0},
         ]
-        assert preview["openWeOweObligations"] == [
-            {"weOweId": "WE_OWE#owe-1", "status": "OPEN", "remainingQty": 3, "reservedQty": 1, "uncoveredQty": 2}
-        ]
         assert preview["allocations"] == allocations
         assert preview["sales"] == [cash_sale, check_sale]
         assert preview["priorFinalization"] is None
 
     def test_active_event_is_blocked_by_its_status(self):
-        preview = sales.build_finalization_preview(_event(), [], [], [], [], NAMES, "ACTIVE")
+        preview = sales.build_finalization_preview(_event(), [], [], [], NAMES, "ACTIVE")
         assert preview["canFinalize"] is False
         assert preview["blockingReasons"] == [
             "Only an ENDED or REOPENED Show & Sell event can be finalized, not ACTIVE",
@@ -1064,11 +788,11 @@ class TestFinalizationPreview:
         ]
 
     def test_reopened_event_can_finalize(self):
-        preview = sales.build_finalization_preview(_event(pool=0), [], [], [], [], NAMES, "REOPENED")
+        preview = sales.build_finalization_preview(_event(pool=0), [], [], [], NAMES, "REOPENED")
         assert preview["canFinalize"] is True
 
     def test_non_zero_pool_without_scouts_blocks_on_both_counts(self):
-        preview = sales.build_finalization_preview(_event(pool=6000), [], [], [], [], NAMES, "ENDED")
+        preview = sales.build_finalization_preview(_event(pool=6000), [], [], [], NAMES, "ENDED")
         assert preview["canFinalize"] is False
         assert preview["eligibleScoutCount"] == 0
         assert preview["blockingReasons"] == [
@@ -1078,7 +802,7 @@ class TestFinalizationPreview:
 
     def test_zero_minute_signups_are_not_confirmed_scouts(self):
         preview = sales.build_finalization_preview(
-            _event(pool=6000), [], [_signup("PROFILE#a", minutes=0)], [], [], NAMES, "ENDED"
+            _event(pool=6000), [], [_signup("PROFILE#a", minutes=0)], [], NAMES, "ENDED"
         )
         assert "A non-zero whole pool requires at least one confirmed scout" in preview["blockingReasons"]
 
@@ -1087,7 +811,6 @@ class TestFinalizationPreview:
             _event(pool=10000, split="EQUAL"),
             [],
             [_signup("PROFILE#a"), _signup("PROFILE#b"), _signup("PROFILE#c")],
-            [],
             [],
             NAMES,
             "ENDED",
@@ -1099,13 +822,13 @@ class TestFinalizationPreview:
         ]
 
     def test_zero_pool_without_scouts_still_can_finalize(self):
-        preview = sales.build_finalization_preview(_event(pool=0), [], [], [], [], NAMES, "ENDED")
+        preview = sales.build_finalization_preview(_event(pool=0), [], [], [], NAMES, "ENDED")
         assert preview["canFinalize"] is True
         assert preview["blockingReasons"] == []
         assert preview["unassignedCents"] == 0
 
     def test_event_defaults_fill_missing_keys(self):
-        preview = sales.build_finalization_preview({}, [], [], [], [], NAMES, "ENDED")
+        preview = sales.build_finalization_preview({}, [], [], [], NAMES, "ENDED")
         assert preview["showAndSellId"] is None
         assert preview["wholePoolCents"] == 0
         assert preview["splitMethod"] == "EQUAL"
@@ -1114,7 +837,7 @@ class TestFinalizationPreview:
     def test_voided_sales_drop_out_of_every_count(self):
         live = _sale_row(2500, "CASH", [_sale_line(PRODUCT_ID, 2)])
         voided = _sale_row(9999, "CASH", [_sale_line(OTHER_PRODUCT_ID, 5)], status="VOIDED")
-        preview = sales.build_finalization_preview(_event(pool=0), [], [], [live, voided], [], NAMES, "ENDED")
+        preview = sales.build_finalization_preview(_event(pool=0), [], [], [live, voided], NAMES, "ENDED")
         assert preview["sales"] == [live]
         assert preview["expectedCashCents"] == 2500
         assert [row["productId"] for row in preview["expectedReturns"]] == [PRODUCT_ID]
@@ -1125,18 +848,10 @@ class TestFinalizationPreview:
             "sales": [_sale_row(500, "CASH", [_sale_line(PRODUCT_ID, 1)])],
         }
         current = [_sale_row(1250, "CASH", [_sale_line(PRODUCT_ID, 6)])]
-        preview = sales.build_finalization_preview(_event(pool=0), [], [], current, [], NAMES, "ENDED", prior)
+        preview = sales.build_finalization_preview(_event(pool=0), [], [], current, NAMES, "ENDED", prior)
         assert preview["priorFinalization"] is prior
         assert preview["expectedReturns"] == [
             {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 0}
-        ]
-
-    def test_we_owe_preview_defaults_missing_quantity_keys(self):
-        preview = sales.build_finalization_preview(
-            _event(pool=0), [], [], [], [{"weOweId": "WE_OWE#x", "status": "OPEN"}], NAMES, "ENDED"
-        )
-        assert preview["openWeOweObligations"] == [
-            {"weOweId": "WE_OWE#x", "status": "OPEN", "remainingQty": 0, "reservedQty": 0, "uncoveredQty": 0}
         ]
 
     def test_sanitize_rounding_draft_drops_stale_invalid_and_over_allocated_entries(self):
@@ -1161,7 +876,6 @@ class TestFinalizationPreview:
             [],
             signups,
             [],
-            [],
             NAMES,
             "ENDED",
             rounding_draft={"PROFILE#b": 1},
@@ -1169,27 +883,3 @@ class TestFinalizationPreview:
         assert preview["unassignedCents"] == 1
         assert preview["canFinalize"] is True
         assert preview["blockingReasons"] == []
-
-    def test_preview_passes_we_owe_obligations_to_expected_returns(self):
-        prior = {
-            "approvedAt": "2026-01-15T12:00:00Z",
-            "returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 4}],
-            "sales": [],
-        }
-        obligations = [
-            {
-                "weOweId": "WE_OWE#owe-1",
-                "status": "OPEN",
-                "productId": PRODUCT_ID,
-                "remainingQty": 1,
-                "reservedQty": 1,
-                "fulfillments": [{"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T13:00:00Z", "quantity": 2}],
-            }
-        ]
-        current = [_sale_row(250, "CASH", [_sale_line(PRODUCT_ID, 0, 3)])]
-        preview = sales.build_finalization_preview(
-            _event(pool=0), [], [], current, obligations, NAMES, "REOPENED", prior
-        )
-        assert preview["expectedReturns"] == [
-            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 2}
-        ]

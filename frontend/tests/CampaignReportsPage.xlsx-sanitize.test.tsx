@@ -128,7 +128,6 @@ const makeUnitDataset = (overrides: Overrides = {}): Overrides => ({
   signups: [],
   sales: [],
   finalizations: [],
-  weOweObligations: [],
   creditSummaries: [],
   snapshotAt: '2025-11-01T12:00:00Z',
   ...overrides,

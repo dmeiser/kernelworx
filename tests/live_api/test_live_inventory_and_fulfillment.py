@@ -319,7 +319,6 @@ _UNIT_CAMPAIGN_INVENTORY = """query UnitCampaignInventory($unitCampaignId: ID!) 
       productId
       productName
       kernelPhysicalQty
-      soldInPossessionQty
       sellableKernelQty
       assignedOpenQty
       unassignedKernelQty
@@ -328,7 +327,6 @@ _UNIT_CAMPAIGN_INVENTORY = """query UnitCampaignInventory($unitCampaignId: ID!) 
       totalUnitOwnedUndeliveredQty
       councilOnOrderQty
       unfulfilledIndividualQty
-      uncoveredWeOweQty
       actualCouncilDemandQty
       physicalStockCouncilNeed
       afterAssignmentsCouncilNeed
@@ -355,7 +353,6 @@ _INVENTORY_MOVEMENTS = """query InventoryMovements($unitCampaignId: ID!, $produc
       productId
       movementType
       physicalDelta
-      soldInPossessionDelta
       councilOnOrderDelta
       custodyDelta
       profileId
@@ -414,7 +411,6 @@ _RECEIPT = """mutation RecordInventoryReceipt($input: RecordInventoryReceiptInpu
     productId
     productName
     kernelPhysicalQty
-    soldInPossessionQty
     sellableKernelQty
     unassignedKernelQty
     withScoutQty
@@ -426,7 +422,6 @@ _ADJUST = """mutation AdjustInventory($input: AdjustInventoryInput!) {
   adjustInventory(input: $input) {
     productId
     kernelPhysicalQty
-    soldInPossessionQty
     sellableKernelQty
     unassignedKernelQty
     version
@@ -475,7 +470,6 @@ _RECEIPTS_BATCH = """mutation RecordInventoryReceipts($input: RecordInventoryRec
     productId
     productName
     kernelPhysicalQty
-    soldInPossessionQty
     sellableKernelQty
     unassignedKernelQty
     withScoutQty
@@ -1069,11 +1063,7 @@ class TestLedgerBounds:
             },
         )
         _expect_error(unreasoned, "INVALID_INPUT")
-        # A well-formed correction lands. NOTE: the sold-in-possession floor
-        # is SUBSUMED by the below-zero rule on this surface — slice-3
-        # mutations never raise soldInPossessionQty above 0, so "below the
-        # sold-in-possession balance" cannot fire here; the domain unit tests
-        # pin that branch instead.
+        # A well-formed correction lands; physical stock is the only floor.
         adjusted = expect_data(
             stack.owner.execute(
                 _ADJUST,

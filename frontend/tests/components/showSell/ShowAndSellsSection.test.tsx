@@ -3,11 +3,11 @@
  *
  * Covers the loading / query-error / empty states, the event cards (location,
  * optional address, the timezone-formatted window, status chip, slot count,
- * the "We Owe Enabled" chip, and the status-gated Open Event / Edit / Cancel
+ * and the status-gated Open Event / Edit / Cancel
  * Event actions), Open Event navigation with encoded route params, the create
  * dialog (the single-day Date + Start/End time fields, the unit-timezone
  * conversion to ISO UTC instants including the DST-gap refusal, the shrunk
- * labels, the we-owe clarity helper, cancel, submit with captured idempotency
+ * labels, cancel, submit with captured idempotency
  * input, refetch, mutation-error alert), the edit dialog (prefill from the
  * event including the unit-timezone Date/Start/End window, cancel, validation,
  * submit with the untouched window OMITTED from the input, resubmission of
@@ -84,7 +84,6 @@ const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
   status: 'SCHEDULED',
   effectiveStatus: 'SCHEDULED',
   splitMethod: 'EQUAL',
-  weOweEnabled: true,
   productIds: [],
   approvedFinalizationId: null,
   latestFinalizationId: null,
@@ -98,8 +97,8 @@ const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
 
 /**
  * The list used by most tests: a SCHEDULED event with everything set (Edit +
- * Cancel Event, address, we-owe chip, two slots), an ACTIVE event without an
- * address or we-owe (Edit + Cancel Event, since cancellation is offered on
+ * Cancel Event, address, two slots), an ACTIVE event without an
+ * address (Edit + Cancel Event, since cancellation is offered on
  * every unlocked status, one slot), and FINALIZED / CANCELLED events that
  * offer neither action.
  */
@@ -113,7 +112,6 @@ const LIST_EVENTS: EventRow[] = [
     address: null,
     effectiveStatus: 'ACTIVE',
     status: 'ACTIVE',
-    weOweEnabled: false,
   }),
   makeEvent({
     showAndSellId: 'ss-3',
@@ -121,7 +119,6 @@ const LIST_EVENTS: EventRow[] = [
     address: null,
     effectiveStatus: 'FINALIZED',
     status: 'FINALIZED',
-    weOweEnabled: false,
   }),
   makeEvent({
     showAndSellId: 'ss-4',
@@ -129,7 +126,6 @@ const LIST_EVENTS: EventRow[] = [
     address: null,
     effectiveStatus: 'CANCELLED',
     status: 'CANCELLED',
-    weOweEnabled: false,
   }),
 ];
 
@@ -282,14 +278,13 @@ describe('ShowAndSellsSection', () => {
     // a same-day window collapses its date.
     expect(screen.getAllByText('Mar 1, 2026, 9:00 AM – 5:00 PM')).toHaveLength(4);
 
-    // Status chips, slot counts (pluralized), and the we-owe chip (first event only).
+    // Status chips and slot counts (pluralized).
     expect(screen.getByText('Scheduled')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
     expect(screen.getByText('Finalized')).toBeInTheDocument();
     expect(screen.getByText('Cancelled')).toBeInTheDocument();
     expect(screen.getByText('2 slots')).toBeInTheDocument();
     expect(screen.getAllByText('1 slot')).toHaveLength(3);
-    expect(screen.getAllByText('We Owe Enabled')).toHaveLength(1);
 
     // Actions: Open Event on every card; Edit and Cancel Event on the
     // unlocked statuses (SCHEDULED/ACTIVE) only — FINALIZED and CANCELLED
@@ -391,13 +386,12 @@ describe('ShowAndSellsSection', () => {
       expect(screen.getByText('The start time must be before the end time.')).toBeInTheDocument();
     });
 
-    // A valid window, an optional address left blank, a non-default split
-    // method, and the we-owe switch on.
+    // A valid window, an optional address left blank, and a non-default split
+    // method.
     fireEvent.change(within(reopened).getByLabelText(/^End/), { target: { value: '18:00' } });
     await user.type(within(reopened).getByLabelText(/^Address/), '789 Elm St');
     await user.clear(within(reopened).getByLabelText(/^Address/));
     await pickOption(user, reopened, /^split method$/i, 'Split by Actual Time Worked');
-    await user.click(within(reopened).getByRole('switch'));
     await user.click(within(reopened).getByRole('button', { name: /^create show & sell$/i }));
 
     await waitFor(() => {
@@ -411,7 +405,6 @@ describe('ShowAndSellsSection', () => {
       startAt: '2026-04-01T15:00:00.000Z',
       endAt: '2026-04-01T23:00:00.000Z',
       splitMethod: 'TIME_WORKED',
-      weOweEnabled: true,
       unitCampaignId: 'uc-1',
       idempotencyKey: 'test-idempotency-key',
     });
@@ -443,11 +436,6 @@ describe('ShowAndSellsSection', () => {
     // The single-day copy and the unit's timezone are stated in the dialog.
     expect(within(dialog).getByText(/Show & Sells run on a single day/)).toBeInTheDocument();
     expect(within(dialog).getByText(/America\/Chicago/)).toBeInTheDocument();
-
-    // The we-owe switch states it is optional and off by default, while its
-    // label stays exactly "We Owe Enabled" for the E2E locator.
-    expect(within(dialog).getByRole('switch', { name: 'We Owe Enabled' })).toBeInTheDocument();
-    expect(within(dialog).getByText(/Optional — off by default/)).toBeInTheDocument();
   });
 
   test('surfaces a create mutation error, keeps the dialog open, and dismisses the alert', async () => {
@@ -493,9 +481,6 @@ describe('ShowAndSellsSection', () => {
     expect(within(dialog).getByLabelText(/^End/)).toHaveValue('17:00');
     expect(within(dialog).getByText(/Times are in America\/Chicago/)).toBeInTheDocument();
     expect(within(dialog).getByText(/moves any existing slots to the new day/)).toBeInTheDocument();
-    // The switch keeps its exact E2E locator label and gains the clarity helper.
-    expect(within(dialog).getByRole('switch', { name: 'We Owe Enabled' })).toBeChecked();
-    expect(within(dialog).getByText(/Optional — off by default/)).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
     await waitFor(() => {
@@ -504,7 +489,7 @@ describe('ShowAndSellsSection', () => {
     expect(capturedUpdateInput).toBeUndefined();
   });
 
-  test('edits a Show & Sell: validates, submits with the new split and we-owe, refetches, and closes', async () => {
+  test('edits a Show & Sell: validates, submits with the new split, refetches, and closes', async () => {
     const user = userEvent.setup();
     renderSection([eventsMock(LIST_EVENTS), updateMock(), refetchedMock()]);
 
@@ -530,7 +515,6 @@ describe('ShowAndSellsSection', () => {
     await user.type(within(dialog).getByLabelText(/^Location Name/), 'New Location');
     await user.type(within(dialog).getByLabelText(/^Address/), '456 Oak Ave');
     await pickOption(user, dialog, /^split method$/i, 'Split by Actual Time Worked');
-    await user.click(within(dialog).getByRole('switch'));
     await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
 
     await waitFor(() => {
@@ -540,7 +524,6 @@ describe('ShowAndSellsSection', () => {
       locationName: 'New Location',
       address: '456 Oak Ave',
       splitMethod: 'TIME_WORKED',
-      weOweEnabled: true,
       showAndSellId: 'ss-2',
       expectedVersion: 3,
       idempotencyKey: 'test-idempotency-key',
@@ -707,8 +690,8 @@ describe('ShowAndSellsSection', () => {
     const reopened = await screen.findByRole('dialog');
 
     // The dialog states what cancelling does and — matching the backend's
-    // _require_cancellable_ledger precondition — what blocks it: live sales,
-    // open We Owe obligations, or stranded finalization variance. The old
+    // _require_cancellable_ledger precondition — what blocks it: live sales
+    // or stranded finalization variance. The old
     // "recorded sales ... are unaffected" claim is gone. The reason is
     // clearly OPTIONAL: the label stays exactly "Reason" (the E2E locator),
     // with the optionality stated in the placeholder and the helper text.
@@ -1059,7 +1042,7 @@ describe('ShowAndSellsSection', () => {
     // The helper caption explains why.
     expect(within(dialog).getByText(/Reopened events cannot be rescheduled/)).toBeInTheDocument();
 
-    // Location, address, split method, and we-owe remain editable.
+    // Location, address, and split method remain editable.
     expect(within(dialog).getByLabelText(/^Location Name/)).not.toBeDisabled();
 
     // Editing Location Name succeeds without sending startAt/endAt.

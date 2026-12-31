@@ -3,15 +3,15 @@
 Direct op-function calls riding moto DynamoDB through the conftest
 ``dynamodb_table`` fixture, with ``uow._default_client`` patched to a plain
 ``boto3.client("dynamodb")`` so ``TransactUnitOfWork.commit`` lands in the
-mock, mirroring the We Owe suite. Every write is asserted at three layers:
-the returned view, the stored rows, and the idempotency marker.
+mock. Every write is asserted at three layers: the returned view, the stored
+rows, and the idempotency marker.
 
 The event stack is seeded per test: the unit's METADATA/GRANT/UC rows, the
 catalog, the EVENT# row plus its locating pointer, the product's BAL# row,
-and -- for the sale writes -- its ALLOC# row, SALE# row, and WE_OWE#
-obligations. The default event window is far-past (derives ENDED,
-sale-allowed); a far-future window derives SCHEDULED and an explicit
-FINALIZED/REOPENED status passes through verbatim.
+and -- for the sale writes -- its ALLOC# row and SALE# row. The default
+event window is far-past (derives ENDED, sale-allowed); a far-future window
+derives SCHEDULED and an explicit FINALIZED/REOPENED status passes through
+verbatim.
 """
 
 import re
@@ -41,7 +41,6 @@ UC_ID = "UC#unit-1#row-1"
 LEDGER_PK = UC_ID  # ledger_pk() keeps the UC#-prefixed spelling as-is
 EVENT_ID = "ss-event-1"
 SALE_ID = "sale-1"
-WE_OWE_ID = "we-owe-1"
 LINE_ITEM_ID = "li-1"
 SEED_TS = "2026-01-15T10:00:00.000000Z"
 SALE_TS = "2000-01-10T10:00:00.000000Z"  # inside the default far-past event window
@@ -140,7 +139,6 @@ def _seed_event(
     status: str = "SCHEDULED",
     start_at: str = PAST_START,
     end_at: str = PAST_END,
-    we_owe_enabled: bool = True,
     product_ids: Optional[List[str]] = None,
     latest_finalization_id: Optional[str] = None,
     version: int = 1,
@@ -156,7 +154,6 @@ def _seed_event(
         "startAt": start_at,
         "endAt": end_at,
         "status": status,
-        "weOweEnabled": we_owe_enabled,
         "createdAt": SEED_TS,
         "updatedAt": SEED_TS,
         "version": version,
@@ -171,7 +168,7 @@ def _seed_event(
     )
 
 
-def _seed_balance(*, product: str = PRODUCT, kernel: int = 10, sold: int = 0, version: int = 5) -> None:
+def _seed_balance(*, product: str = PRODUCT, kernel: int = 10, version: int = 5) -> None:
     """Seed the product's BAL# row in the ledger."""
     tables.unit_campaign_ledger.put_item(
         Item={
@@ -179,7 +176,6 @@ def _seed_balance(*, product: str = PRODUCT, kernel: int = 10, sold: int = 0, ve
             "sk": f"BAL#{product}",
             "productId": product,
             "kernelPhysicalQty": kernel,
-            "soldInPossessionQty": sold,
             "version": version,
             "updatedAt": SEED_TS,
         }
@@ -214,7 +210,7 @@ def _seed_allocation(
     )
 
 
-def _stored_line(product: str, immediate: int, owed: int, line_item_id: str = LINE_ITEM_ID) -> Dict[str, Any]:
+def _stored_line(product: str, immediate: int, line_item_id: str = LINE_ITEM_ID) -> Dict[str, Any]:
     """One stored sale line in the snapshot shape the sale writes store."""
     return {
         "lineItemId": line_item_id,
@@ -222,14 +218,13 @@ def _stored_line(product: str, immediate: int, owed: int, line_item_id: str = LI
         "productNameSnapshot": _NAMES[product],
         "unitPriceCentsSnapshot": _PRICES[product],
         "immediateQty": immediate,
-        "weOweQty": owed,
-        "subtotalCents": (immediate + owed) * _PRICES[product],
+        "subtotalCents": immediate * _PRICES[product],
     }
 
 
-def _arg_line(product: str, immediate: int, owed: int) -> Dict[str, Any]:
-    """One incoming sale-line argument: the product id plus the two quantities."""
-    return {"productId": product, "immediateQty": immediate, "weOweQty": owed}
+def _arg_line(product: str, immediate: int) -> Dict[str, Any]:
+    """One incoming sale-line argument: the product id plus the immediate quantity."""
+    return {"productId": product, "immediateQty": immediate}
 
 
 def _seed_sale_row(
@@ -281,62 +276,6 @@ def _seed_sale_row(
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
-def _seed_obligation(
-    *,
-    we_owe_id: str = WE_OWE_ID,
-    sale_id: str = SALE_ID,
-    product: str = PRODUCT,
-    status: str = "OPEN",
-    original: int = 5,
-    fulfilled: int = 0,
-    remaining: int = 5,
-    reserved: int = 0,
-    cancelled: int = 0,
-    version: int = 1,
-    buyer_name: Optional[str] = "Sam Buyer",
-    buyer_phone: Optional[str] = None,
-    buyer_email: Optional[str] = None,
-    line_item_id: str = LINE_ITEM_ID,
-    fulfillments: Optional[List[Dict[str, Any]]] = None,
-    close_reason: Optional[str] = None,
-) -> None:
-    """Seed one WE_OWE# obligation row tied to a sale, buyer snapshot included."""
-    item: Dict[str, Any] = {
-        "pk": LEDGER_PK,
-        "sk": f"WE_OWE#{we_owe_id}",
-        "weOweId": we_owe_id,
-        "productId": product,
-        "productNameSnapshot": _NAMES[product],
-        "unitPriceCentsSnapshot": _PRICES[product],
-        "lineItemId": line_item_id,
-        "showAndSellId": EVENT_ID,
-        "saleId": sale_id,
-        "locationName": "Community Hall",
-        "unitId": UNIT,
-        "unitCampaignId": UC_ID,
-        "status": status,
-        "originalQty": original,
-        "fulfilledQty": fulfilled,
-        "cancelledQty": cancelled,
-        "remainingQty": remaining,
-        "reservedQty": reserved,
-        "version": version,
-        "createdAt": SEED_TS,
-        "updatedAt": SEED_TS,
-    }
-    if buyer_name is not None:
-        item["buyerName"] = buyer_name
-    if buyer_phone is not None:
-        item["buyerPhone"] = buyer_phone
-    if buyer_email is not None:
-        item["buyerEmail"] = buyer_email
-    if fulfillments is not None:
-        item["fulfillments"] = fulfillments
-    if close_reason is not None:
-        item["closeReason"] = close_reason
-    tables.unit_campaign_ledger.put_item(Item=item)
-
-
 def _prefix_rows(prefix: str) -> List[Dict[str, Any]]:
     """Every ledger row under the partition whose sort key starts with ``prefix``."""
     response = tables.unit_campaign_ledger.query(
@@ -384,11 +323,6 @@ def _event_row(event_id: str = EVENT_ID) -> Optional[Dict[str, Any]]:
     return item
 
 
-def _owed_rows(sale_id: str = SALE_ID) -> List[Dict[str, Any]]:
-    """Every WE_OWE# obligation row tied to one sale."""
-    return [row for row in _prefix_rows("WE_OWE#") if row.get("saleId") == sale_id]
-
-
 def _movements() -> List[Dict[str, Any]]:
     """Every MOV# ledger movement row of the partition."""
     return _prefix_rows("MOV#")
@@ -406,7 +340,7 @@ def _create_args(**overrides: Any) -> Dict[str, Any]:
     """A valid create payload: one immediate-widget line, CASH, event version 1."""
     args: Dict[str, Any] = {
         "showAndSellId": EVENT_ID,
-        "lineItems": [_arg_line(PRODUCT, 2, 0)],
+        "lineItems": [_arg_line(PRODUCT, 2)],
         "paymentMethodCode": "CASH",
         "expectedEventVersion": 1,
         "idempotencyKey": "create-1",
@@ -420,7 +354,7 @@ def _correct_args(sale_id: str = SALE_ID, **overrides: Any) -> Dict[str, Any]:
     args: Dict[str, Any] = {
         "showAndSellId": EVENT_ID,
         "saleId": sale_id,
-        "lineItems": [_arg_line(PRODUCT, 3, 0)],
+        "lineItems": [_arg_line(PRODUCT, 3)],
         "paymentMethodCode": "CASH",
         "buyerName": "Sam Buyer",
         "reason": REASON,
@@ -451,7 +385,7 @@ class TestCreateShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event(product_ids=[OTHER_PRODUCT])
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         view = ops.create_show_and_sell_sale(_create_args(), ADMIN_SUB)
         assert view["status"] == "ACTIVE"
@@ -477,7 +411,7 @@ class TestCreateShowAndSellSale:
         assert view["lineItems"][0]["productNameSnapshot"] == "Widget"
         assert view["lineItems"][0]["unitPriceCentsSnapshot"] == PRICE_CENTS
         assert view["lineItems"][0]["immediateQty"] == 2
-        assert view["lineItems"][0]["weOweQty"] == 0
+        assert "weOweQty" not in view["lineItems"][0]  # the retired field never rides a line
         assert view["lineItems"][0]["subtotalCents"] == 3000
         sale_id = view["saleId"]
         row = _sale_row(sale_id)
@@ -486,11 +420,10 @@ class TestCreateShowAndSellSale:
         assert row["revision"] == 1
         assert row["version"] == 1
         assert row["totalCents"] == 3000
-        assert _owed_rows(sale_id) == []
+        assert _prefix_rows("WE_OWE#") == []  # a sale never mints obligation rows
         balance = _balance_row()
         assert balance is not None
         assert balance["kernelPhysicalQty"] == 8
-        assert balance["soldInPossessionQty"] == 0
         assert balance["version"] == 6
         _assert_canonical_ts(balance["updatedAt"])
         allocation = _allocation_row()
@@ -506,7 +439,6 @@ class TestCreateShowAndSellSale:
         assert movement["movementType"] == "EVENT_SALE"
         assert movement["productId"] == PRODUCT
         assert movement["physicalDelta"] == -2
-        assert movement["soldInPossessionDelta"] == 0
         assert movement["councilOnOrderDelta"] == 0
         assert movement["custodyDelta"] == 0
         assert "reason" not in movement  # a create carries no reason tag
@@ -525,86 +457,6 @@ class TestCreateShowAndSellSale:
         assert marker["resultId"] == sale_id
         assert isinstance(marker["resultPayload"], dict)
 
-    def test_mixed_sale_mints_obligation_and_pointer(self, dynamodb_table: Any) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
-        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
-        args = _create_args(
-            lineItems=[_arg_line(PRODUCT, 2, 3)],
-            buyerName="Sam Buyer",
-            buyerPhone="+15551234567",
-            buyerEmail="sam@example.com",
-            idempotencyKey="create-2",
-        )
-        view = ops.create_show_and_sell_sale(args, ADMIN_SUB)
-        assert view["totalCents"] == 7500
-        sale_id = view["saleId"]
-        owed = _owed_rows(sale_id)
-        assert len(owed) == 1
-        obligation = owed[0]
-        assert obligation["productId"] == PRODUCT
-        assert obligation["productNameSnapshot"] == "Widget"
-        assert obligation["unitPriceCentsSnapshot"] == PRICE_CENTS
-        assert obligation["lineItemId"] == view["lineItems"][0]["lineItemId"]
-        assert obligation["showAndSellId"] == EVENT_ID
-        assert obligation["saleId"] == sale_id
-        assert obligation["locationName"] == "Community Hall"
-        assert obligation["unitId"] == UNIT
-        assert obligation["unitCampaignId"] == UC_ID
-        assert obligation["buyerName"] == "Sam Buyer"
-        assert obligation["buyerPhone"] == "+15551234567"
-        assert obligation["buyerEmail"] == "sam@example.com"
-        assert obligation["originalQty"] == 3
-        assert obligation["fulfilledQty"] == 0
-        assert obligation["cancelledQty"] == 0
-        assert obligation["remainingQty"] == 3
-        assert obligation["reservedQty"] == 0
-        assert obligation["uncoveredQty"] == 3
-        assert obligation["status"] == "OPEN"
-        assert obligation["closeReason"] is None
-        assert obligation["fulfillments"] == []
-        assert obligation["version"] == 1
-        _assert_uuid(obligation["weOweId"])
-        _assert_canonical_ts(obligation["createdAt"])
-        pointer = tables.unit_campaign_ledger.get_item(
-            Key={"pk": f"WE_OWE_LOOKUP#{obligation['weOweId']}", "sk": "POINTER"}
-        ).get("Item")
-        assert pointer is not None
-        assert pointer["weOweId"] == obligation["weOweId"]
-        assert pointer["unitId"] == UNIT
-        assert pointer["unitCampaignId"] == UC_ID
-        assert pointer["showAndSellId"] == EVENT_ID
-        assert pointer["saleId"] == sale_id
-        assert pointer["lineItemId"] == view["lineItems"][0]["lineItemId"]
-        assert pointer["version"] == 1
-        balance = _balance_row()
-        assert balance is not None
-        assert balance["kernelPhysicalQty"] == 8
-        assert balance["version"] == 6
-        allocation = _allocation_row()
-        assert allocation is not None
-        assert allocation["soldQty"] == 2
-        assert allocation["remainingQty"] == 3
-        assert len(_movements()) == 1
-
-    def test_owed_sale_without_buyer_name_is_refused(self, dynamodb_table: Any) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_event()
-        _seed_balance()
-        _seed_allocation()
-        error = _expect_app_error(
-            ErrorCode.INVALID_INPUT,
-            lambda: ops.create_show_and_sell_sale(
-                _create_args(lineItems=[_arg_line(PRODUCT, 1, 2)], idempotencyKey="create-3"), ADMIN_SUB
-            ),
-        )
-        assert error.message == "Buyer name is required when the sale carries We Owe quantity"
-        assert _prefix_rows("SALE#") == []
-        assert _prefix_rows("WE_OWE#") == []
-
     def test_payment_method_snapshots(self, dynamodb_table: Any) -> None:
         _seed_unit_stack(
             payment_methods=[
@@ -614,10 +466,10 @@ class TestCreateShowAndSellSale:
         )
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         first = ops.create_show_and_sell_sale(
-            _create_args(lineItems=[_arg_line(PRODUCT, 1, 0)], paymentMethodCode="scan-pay", idempotencyKey="pay-1"),
+            _create_args(lineItems=[_arg_line(PRODUCT, 1)], paymentMethodCode="scan-pay", idempotencyKey="pay-1"),
             ADMIN_SUB,
         )
         assert first["paymentMethodSnapshot"] == {
@@ -627,7 +479,7 @@ class TestCreateShowAndSellSale:
         }
         second = ops.create_show_and_sell_sale(
             _create_args(
-                lineItems=[_arg_line(PRODUCT, 1, 0)],
+                lineItems=[_arg_line(PRODUCT, 1)],
                 paymentMethodCode="OTHER",
                 otherDetails="Gift card received",
                 expectedEventVersion=2,
@@ -690,7 +542,7 @@ class TestCreateShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event(status="REOPENED", latest_finalization_id="fin-1")
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         view = ops.create_show_and_sell_sale(_create_args(), ADMIN_SUB)
         assert view["status"] == "ACTIVE"
@@ -708,7 +560,7 @@ class TestCreateShowAndSellSale:
         error = _expect_app_error(
             ErrorCode.CONFLICT,
             lambda: ops.create_show_and_sell_sale(
-                _create_args(lineItems=[_arg_line(PRODUCT, 9, 0)], idempotencyKey="create-6b"), ADMIN_SUB
+                _create_args(lineItems=[_arg_line(PRODUCT, 9)], idempotencyKey="create-6b"), ADMIN_SUB
             ),
         )
         assert error.message == "Insufficient sellable kernel stock for immediate handoff"
@@ -722,11 +574,11 @@ class TestCreateShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=3, sold=0, version=5)
+        _seed_balance(kernel=3, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         error = _expect_app_error(
             ErrorCode.CONFLICT,
-            lambda: ops.create_show_and_sell_sale(_create_args(lineItems=[_arg_line(PRODUCT, 4, 0)]), ADMIN_SUB),
+            lambda: ops.create_show_and_sell_sale(_create_args(lineItems=[_arg_line(PRODUCT, 4)]), ADMIN_SUB),
         )
         assert error.message == "Insufficient sellable kernel stock for immediate handoff"
         assert _prefix_rows("SALE#") == []
@@ -756,21 +608,6 @@ class TestCreateShowAndSellSale:
             assert error.message == "Insufficient event allocation for immediate handoff"
         assert _prefix_rows("SALE#") == []
         assert _prefix_rows("MOV#") == []
-
-    def test_we_owe_disabled_event_refuses_owed_lines(self, dynamodb_table: Any) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_event(we_owe_enabled=False)
-        _seed_balance()
-        _seed_allocation()
-        error = _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: ops.create_show_and_sell_sale(
-                _create_args(lineItems=[_arg_line(PRODUCT, 1, 3)], buyerName="Sam Buyer"), ADMIN_SUB
-            ),
-        )
-        assert error.message == "We Owe is disabled for this Show & Sell"
-        assert _prefix_rows("SALE#") == []
 
     def test_finalized_event_refuses_sales(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -850,17 +687,17 @@ class TestCorrectShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         _seed_sale_row(
             sale_at=SALE_TS,
             buyer_name="Sam Buyer",
             payment_method_snapshot=_CASH_SNAPSHOT,
-            line_items=[_stored_line(PRODUCT, 2, 0)],
+            line_items=[_stored_line(PRODUCT, 2)],
             total_cents=3000,
             revision=1,
         )
-        view = ops.correct_show_and_sell_sale(_correct_args(lineItems=[_arg_line(PRODUCT, 3, 0)]), ADMIN_SUB)
+        view = ops.correct_show_and_sell_sale(_correct_args(lineItems=[_arg_line(PRODUCT, 3)]), ADMIN_SUB)
         assert view["revision"] == 2
         assert view["version"] == 2
         assert view["totalCents"] == 4500
@@ -883,7 +720,6 @@ class TestCorrectShowAndSellSale:
         balance = _balance_row()
         assert balance is not None
         assert balance["kernelPhysicalQty"] == 9
-        assert balance["soldInPossessionQty"] == 0
         assert balance["version"] == 6
         allocation = _allocation_row()
         assert allocation is not None
@@ -903,11 +739,11 @@ class TestCorrectShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=3, remaining=2, version=1)
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 3, 0)], total_cents=4500, revision=1)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 3)], total_cents=4500, revision=1)
         view = ops.correct_show_and_sell_sale(
-            _correct_args(lineItems=[_arg_line(PRODUCT, 1, 0)], saleAt="2000-01-10T11:00:00Z"), ADMIN_SUB
+            _correct_args(lineItems=[_arg_line(PRODUCT, 1)], saleAt="2000-01-10T11:00:00Z"), ADMIN_SUB
         )
         assert view["saleAt"] == "2000-01-10T11:00:00.000000Z"
         assert view["totalCents"] == 1500
@@ -928,21 +764,23 @@ class TestCorrectShowAndSellSale:
         assert movements[0]["physicalDelta"] == 2
         assert movements[0]["reason"] == REASON
 
-    def test_correction_adds_lines_and_mints_a_new_obligation(self, dynamodb_table: Any) -> None:
+    def test_correction_adds_immediate_lines_for_new_products(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
-        _seed_balance(product=ALPHA_PRODUCT, kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
+        _seed_balance(product=OTHER_PRODUCT, kernel=10, version=5)
+        _seed_balance(product=ALPHA_PRODUCT, kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        _seed_allocation(product=OTHER_PRODUCT, status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         _seed_allocation(product=ALPHA_PRODUCT, status="OPEN", allocated=5, sold=0, remaining=5, version=1)
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2, 0)], total_cents=3000, revision=1)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2)], total_cents=3000, revision=1)
         view = ops.correct_show_and_sell_sale(
             _correct_args(
                 lineItems=[
-                    _arg_line(PRODUCT, 2, 0),
-                    _arg_line(OTHER_PRODUCT, 0, 2),
-                    _arg_line(ALPHA_PRODUCT, 1, 0),
+                    _arg_line(PRODUCT, 2),
+                    _arg_line(OTHER_PRODUCT, 2),
+                    _arg_line(ALPHA_PRODUCT, 1),
                 ],
                 buyerName="Sam Buyer",
             ),
@@ -958,26 +796,8 @@ class TestCorrectShowAndSellSale:
         _assert_uuid(by_product[ALPHA_PRODUCT]["lineItemId"])
         assert view["priorRevisions"][0]["totalCents"] == 3000
         assert len(view["priorRevisions"][0]["lineItems"]) == 1
-        owed = _owed_rows(SALE_ID)
-        assert len(owed) == 1
-        obligation = owed[0]
-        assert obligation["productId"] == OTHER_PRODUCT
-        assert obligation["productNameSnapshot"] == "Gadget"
-        assert obligation["unitPriceCentsSnapshot"] == OTHER_PRICE_CENTS
-        assert obligation["originalQty"] == 2
-        assert obligation["remainingQty"] == 2
-        assert obligation["reservedQty"] == 0
-        assert obligation["uncoveredQty"] == 2
-        assert obligation["status"] == "OPEN"
-        assert obligation["version"] == 1
-        assert obligation["lineItemId"] == by_product[OTHER_PRODUCT]["lineItemId"]
-        pointer = tables.unit_campaign_ledger.get_item(
-            Key={"pk": f"WE_OWE_LOOKUP#{obligation['weOweId']}", "sk": "POINTER"}
-        ).get("Item")
-        assert pointer is not None
-        assert pointer["saleId"] == SALE_ID
-        assert pointer["lineItemId"] == obligation["lineItemId"]
-        # The unchanged product keeps its ledger rows; the new immediate line moves its own.
+        assert _prefix_rows("WE_OWE#") == []  # a correction never mints obligation rows
+        # The unchanged product keeps its ledger rows; each new immediate line moves its own.
         untouched_balance = _balance_row()
         assert untouched_balance is not None
         assert untouched_balance["kernelPhysicalQty"] == 10
@@ -985,170 +805,62 @@ class TestCorrectShowAndSellSale:
         untouched_alloc = _allocation_row()
         assert untouched_alloc is not None
         assert untouched_alloc["version"] == 1
-        alpha_balance = _balance_row(product=ALPHA_PRODUCT)
-        assert alpha_balance is not None
-        assert alpha_balance["kernelPhysicalQty"] == 9
-        assert alpha_balance["version"] == 6
-        alpha_alloc = _allocation_row(product=ALPHA_PRODUCT)
-        assert alpha_alloc is not None
-        assert alpha_alloc["soldQty"] == 1
-        assert alpha_alloc["remainingQty"] == 4
-        assert alpha_alloc["version"] == 2
+        for pid, phys, sold_qty in ((OTHER_PRODUCT, 8, 2), (ALPHA_PRODUCT, 9, 1)):
+            moved_balance = _balance_row(product=pid)
+            assert moved_balance is not None
+            assert moved_balance["kernelPhysicalQty"] == phys
+            assert moved_balance["version"] == 6
+            alloc = _allocation_row(product=pid)
+            assert alloc is not None
+            assert alloc["soldQty"] == sold_qty
+            assert alloc["remainingQty"] == 5 - sold_qty
+            assert alloc["version"] == 2
         movements = _movements()
-        assert len(movements) == 1
-        assert movements[0]["movementType"] == "EVENT_SALE_CORRECTION"
-        assert movements[0]["productId"] == ALPHA_PRODUCT
-        assert movements[0]["physicalDelta"] == -1
-        assert movements[0]["reason"] == REASON
+        assert len(movements) == 2
+        by_pid = {movement["productId"]: movement for movement in movements}
+        assert sorted(by_pid) == [ALPHA_PRODUCT, OTHER_PRODUCT]
+        assert by_pid[OTHER_PRODUCT]["movementType"] == "EVENT_SALE_CORRECTION"
+        assert by_pid[OTHER_PRODUCT]["physicalDelta"] == -2
+        assert by_pid[ALPHA_PRODUCT]["physicalDelta"] == -1
+        for movement in movements:
+            assert movement["reason"] == REASON
         event = _event_row()
         assert event is not None
         assert event["version"] == 2
         assert event["productIds"] == [ALPHA_PRODUCT, OTHER_PRODUCT, PRODUCT]
 
-    def test_correction_reducing_we_owe_releases_reserved_stock(self, dynamodb_table: Any) -> None:
+    def test_correction_without_a_buyer_name_keeps_the_prior_snapshot(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=10, sold=4, version=5)
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 1, 5)], total_cents=9000, revision=1)
-        _seed_obligation(status="OPEN", original=5, fulfilled=0, remaining=5, reserved=4, version=1)
-        # A second sale's obligation must not ride this correction's owe writes.
-        _seed_obligation(we_owe_id="we-owe-2", sale_id="sale-2", product=OTHER_PRODUCT)
+        _seed_balance(kernel=10, version=5)
+        _seed_sale_row(buyer_name="Sam Buyer", line_items=[_stored_line(PRODUCT, 1)], total_cents=1500, revision=1)
         view = ops.correct_show_and_sell_sale(
-            _correct_args(
-                lineItems=[_arg_line(PRODUCT, 1, 2)],
-                buyerName="Sam Buyer",
-                reason="Buyer only owes two now",
-                idempotencyKey="correct-4",
-            ),
-            ADMIN_SUB,
-        )
-        assert view["revision"] == 2
-        assert view["version"] == 2
-        assert view["totalCents"] == 4500
-        owed = _owed_rows(SALE_ID)
-        assert len(owed) == 1  # the other sale's obligation stays out
-        obligation = owed[0]
-        assert obligation["originalQty"] == 5
-        assert obligation["fulfilledQty"] == 0
-        assert obligation["remainingQty"] == 2
-        assert obligation["reservedQty"] == 2  # min(reserved, remaining)
-        assert obligation["uncoveredQty"] == 0
-        assert obligation["cancelledQty"] == 3
-        assert obligation["status"] == "OPEN"
-        assert obligation["closeReason"] is None
-        assert obligation["buyerName"] == "Sam Buyer"
-        assert obligation["version"] == 2
-        balance = _balance_row()
-        assert balance is not None
-        assert balance["kernelPhysicalQty"] == 10  # no immediate delta: the kernel stands
-        assert balance["soldInPossessionQty"] == 2
-        assert balance["version"] == 6
-        assert _allocation_row() is None  # delta zero never rewrites an allocation
-        movements = _movements()
-        assert len(movements) == 1
-        assert movements[0]["movementType"] == "WE_OWE_RELEASE"
-        assert movements[0]["physicalDelta"] == 0
-        assert movements[0]["soldInPossessionDelta"] == -2
-        assert movements[0]["reason"] == "Buyer only owes two now"
-
-    def test_correction_closing_an_obligation_keeps_the_stored_buyer_name(self, dynamodb_table: Any) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
-        _seed_sale_row(buyer_name="Sam Buyer", line_items=[_stored_line(PRODUCT, 1, 3)], total_cents=6000, revision=1)
-        _seed_obligation(status="OPEN", original=3, fulfilled=0, remaining=3, reserved=0, version=1)
-        view = ops.correct_show_and_sell_sale(
-            _correct_args(lineItems=[_arg_line(PRODUCT, 1, 0)], buyerName=None, idempotencyKey="correct-5"),
+            _correct_args(lineItems=[_arg_line(PRODUCT, 1)], buyerName=None, idempotencyKey="correct-5"),
             ADMIN_SUB,
         )
         assert view["revision"] == 2
         assert view["version"] == 2
         assert view["totalCents"] == 1500
         assert view["buyerName"] is None  # the correction carries no buyer name
-        assert view["priorRevisions"][0]["buyerName"] == "Sam Buyer"
-        obligation = _owed_rows(SALE_ID)[0]
-        assert obligation["status"] == "CLOSED"
-        assert obligation["closeReason"] == "CANCELLED"
-        assert obligation["cancelledQty"] == 3
-        assert obligation["remainingQty"] == 0
-        assert obligation["reservedQty"] == 0
-        assert obligation["uncoveredQty"] == 0
-        assert obligation["buyerName"] == "Sam Buyer"  # kept from the stored row
-        assert obligation["version"] == 2
-        assert _movements() == []  # nothing moved: the delta and the release are both zero
+        assert view["priorRevisions"][0]["buyerName"] == "Sam Buyer"  # kept in the frozen revision
+        assert _movements() == []  # nothing moved: the delta is zero
         balance = _balance_row()
         assert balance is not None
         assert balance["version"] == 5  # untouched
         assert _allocation_row() is None
 
-    def test_correction_closing_a_fulfilled_obligation(self, dynamodb_table: Any) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_event()
-        _seed_balance(kernel=10, sold=1, version=5)
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2, 2)], total_cents=6000, revision=1)
-        _seed_obligation(
-            status="OPEN",
-            original=5,
-            fulfilled=2,
-            remaining=3,
-            reserved=1,
-            version=1,
-            fulfillments=[{"fulfillmentId": "ful-1", "quantity": 2}],
-        )
-        view = ops.correct_show_and_sell_sale(
-            _correct_args(
-                lineItems=[_arg_line(PRODUCT, 2, 2)],
-                buyerName="Sam Buyer",
-                reason="Buyer picked the items up",
-                idempotencyKey="correct-6",
-            ),
-            ADMIN_SUB,
-        )
-        assert view["totalCents"] == 6000
-        obligation = _owed_rows(SALE_ID)[0]
-        assert obligation["status"] == "CLOSED"
-        assert obligation["closeReason"] == "FULFILLED"
-        assert obligation["cancelledQty"] == 3
-        assert obligation["remainingQty"] == 0
-        assert obligation["reservedQty"] == 0
-        assert obligation["uncoveredQty"] == 0
-        assert obligation["buyerName"] == "Sam Buyer"
-        assert obligation["fulfillments"] == [{"fulfillmentId": "ful-1", "quantity": 2}]
-        assert obligation["version"] == 2
-        balance = _balance_row()
-        assert balance is not None
-        assert balance["soldInPossessionQty"] == 0
-        assert balance["version"] == 6
-        movements = _movements()
-        assert len(movements) == 1
-        assert movements[0]["movementType"] == "WE_OWE_RELEASE"
-        assert movements[0]["physicalDelta"] == 0
-        assert movements[0]["soldInPossessionDelta"] == -1
-        assert movements[0]["reason"] == "Buyer picked the items up"
-
-    def test_correction_below_the_fulfilled_floor_is_refused(self, dynamodb_table: Any) -> None:
+    def test_correcting_a_missing_sale_is_not_found(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
         _seed_balance()
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 1, 5)], total_cents=9000, revision=1)
-        _seed_obligation(status="OPEN", original=5, fulfilled=3, remaining=2, reserved=0, version=1)
+        _seed_allocation()
         error = _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: ops.correct_show_and_sell_sale(
-                _correct_args(lineItems=[_arg_line(PRODUCT, 1, 1)], buyerName="Sam Buyer"), ADMIN_SUB
-            ),
+            ErrorCode.NOT_FOUND,
+            lambda: ops.correct_show_and_sell_sale(_correct_args(sale_id="sale-ghost"), ADMIN_SUB),
         )
-        assert error.message == "Cannot reduce We Owe quantity below already-fulfilled quantity"
-        obligation = _owed_rows(SALE_ID)[0]
-        assert obligation["version"] == 1  # untouched
-        row = _sale_row()
-        assert row is not None
-        assert row["version"] == 1  # untouched
-        assert _movements() == []
+        assert error.message == "Sale not found"
         assert _marker("correctShowAndSellSale", "correct-1") is None
 
     def test_correcting_a_voided_sale_is_refused(self, dynamodb_table: Any) -> None:
@@ -1179,7 +891,7 @@ class TestCorrectShowAndSellSale:
         _seed_event(version=2)
         _seed_balance()
         _seed_allocation()
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2, 0)], total_cents=3000, revision=1)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2)], total_cents=3000, revision=1)
         error = _expect_app_error(
             ErrorCode.CONFLICT,
             lambda: ops.correct_show_and_sell_sale(_correct_args(), ADMIN_SUB),
@@ -1196,7 +908,7 @@ class TestCorrectShowAndSellSale:
         _seed_event()
         _seed_balance()
         _seed_allocation()
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2, 0)], total_cents=3000, revision=1)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2)], total_cents=3000, revision=1)
         args = _correct_args()
         first = ops.correct_show_and_sell_sale(args, ADMIN_SUB)
         second = ops.correct_show_and_sell_sale(args, ADMIN_SUB)
@@ -1215,17 +927,17 @@ class TestCorrectShowAndSellSale:
         )
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         _seed_sale_row(
             payment_method_snapshot={"methodCode": "old-scan", "displayName": "Old Scan", "otherDetails": None},
-            line_items=[_stored_line(PRODUCT, 1, 0)],
+            line_items=[_stored_line(PRODUCT, 1)],
             total_cents=1500,
             revision=1,
         )
         view = ops.correct_show_and_sell_sale(
             _correct_args(
-                lineItems=[_arg_line(PRODUCT, 1, 0)],
+                lineItems=[_arg_line(PRODUCT, 1)],
                 paymentMethodCode="old-scan",
                 idempotencyKey="correct-12",
             ),
@@ -1251,7 +963,7 @@ class TestCorrectShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
         _seed_sale_row(
             sale_at=None,
@@ -1263,7 +975,7 @@ class TestCorrectShowAndSellSale:
             prior_revisions=None,
         )
         view = ops.correct_show_and_sell_sale(
-            _correct_args(lineItems=[_arg_line(PRODUCT, 1, 0)], buyerName=None, idempotencyKey="correct-13"),
+            _correct_args(lineItems=[_arg_line(PRODUCT, 1)], buyerName=None, idempotencyKey="correct-13"),
             ADMIN_SUB,
         )
         assert view["revision"] == 1  # the bare row carried revision 0
@@ -1303,21 +1015,20 @@ class TestCorrectShowAndSellSale:
 
 
 class TestVoidShowAndSellSale:
-    def test_void_restores_stock_and_cancels_obligations(self, dynamodb_table: Any) -> None:
+    def test_void_restores_the_immediate_stock(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=8, sold=2, version=5)
+        _seed_balance(kernel=8, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=2, remaining=3, version=1)
         _seed_sale_row(
             sale_at=SALE_TS,
             buyer_name="Sam Buyer",
             payment_method_snapshot=_CASH_SNAPSHOT,
-            line_items=[_stored_line(PRODUCT, 2, 3)],
-            total_cents=7500,
+            line_items=[_stored_line(PRODUCT, 2)],
+            total_cents=3000,
             revision=1,
         )
-        _seed_obligation(status="OPEN", original=3, fulfilled=0, remaining=3, reserved=2, version=1)
         view = ops.void_show_and_sell_sale(_void_args(), ADMIN_SUB)
         assert view["status"] == "VOIDED"
         assert view["voidedByAccountId"] == DB_CALLER
@@ -1325,21 +1036,11 @@ class TestVoidShowAndSellSale:
         assert view["voidReason"] == "Buyer cancelled the order"
         assert view["version"] == 2
         assert view["revision"] == 1
-        assert view["totalCents"] == 7500
-        obligation = _owed_rows(SALE_ID)[0]
-        assert obligation["status"] == "CLOSED"
-        assert obligation["closeReason"] == "CANCELLED"
-        assert obligation["cancelledQty"] == 3
-        assert obligation["remainingQty"] == 0
-        assert obligation["reservedQty"] == 0
-        assert obligation["uncoveredQty"] == 0
-        assert obligation["buyerName"] == "Sam Buyer"
-        assert obligation["version"] == 2
-        _assert_canonical_ts(obligation["updatedAt"])
+        assert view["totalCents"] == 3000
+        assert _prefix_rows("WE_OWE#") == []  # voiding never touches obligation rows
         balance = _balance_row()
         assert balance is not None
         assert balance["kernelPhysicalQty"] == 10
-        assert balance["soldInPossessionQty"] == 0
         assert balance["version"] == 6
         allocation = _allocation_row()
         assert allocation is not None
@@ -1348,45 +1049,24 @@ class TestVoidShowAndSellSale:
         assert allocation["remainingQty"] == 5
         assert allocation["version"] == 2
         movements = _movements()
-        assert len(movements) == 2  # the stock restore and the reservation release
-        by_type = {movement["movementType"]: movement for movement in movements}
-        assert by_type["EVENT_SALE_VOID"]["physicalDelta"] == 2
-        assert by_type["EVENT_SALE_VOID"]["soldInPossessionDelta"] == 0
-        assert by_type["EVENT_SALE_VOID"]["reason"] == "Buyer cancelled the order"
-        assert by_type["WE_OWE_RELEASE"]["physicalDelta"] == 0
-        assert by_type["WE_OWE_RELEASE"]["soldInPossessionDelta"] == -2
-        assert by_type["WE_OWE_RELEASE"]["reason"] == "Buyer cancelled the order"
-        for movement in movements:
-            _assert_uuid(movement["movementId"])
-            _assert_canonical_ts(movement["occurredAt"])
-            assert movement["showAndSellId"] == EVENT_ID
-            assert movement["actorAccountId"] == DB_CALLER
-            assert movement["idempotencyKey"] == "void-1"
+        assert len(movements) == 1  # the stock restore
+        movement = movements[0]
+        assert movement["movementType"] == "EVENT_SALE_VOID"
+        assert movement["physicalDelta"] == 2
+        assert movement["councilOnOrderDelta"] == 0
+        assert movement["custodyDelta"] == 0
+        assert movement["reason"] == "Buyer cancelled the order"
+        _assert_uuid(movement["movementId"])
+        _assert_canonical_ts(movement["occurredAt"])
+        assert movement["showAndSellId"] == EVENT_ID
+        assert movement["actorAccountId"] == DB_CALLER
+        assert movement["idempotencyKey"] == "void-1"
         event = _event_row()
         assert event is not None
         assert event["version"] == 2
         marker = _marker("voidShowAndSellSale", "void-1")
         assert marker is not None
         assert marker["resultId"] == SALE_ID
-
-    def test_voiding_a_sale_with_fulfilled_we_owe_items_is_refused(self, dynamodb_table: Any) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_event()
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2, 3)], total_cents=7500, revision=1)
-        _seed_obligation(status="OPEN", original=3, fulfilled=2, remaining=1, reserved=0, version=1)
-        error = _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: ops.void_show_and_sell_sale(_void_args(), ADMIN_SUB),
-        )
-        assert error.message == "Cannot void a sale with fulfilled We Owe items"
-        row = _sale_row()
-        assert row is not None
-        assert row["version"] == 1
-        obligation = _owed_rows(SALE_ID)[0]
-        assert obligation["version"] == 1
-        assert _movements() == []
-        assert _marker("voidShowAndSellSale", "void-1") is None
 
     def test_voiding_a_voided_sale_is_refused(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -1414,10 +1094,9 @@ class TestVoidShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=8, sold=2, version=5)
+        _seed_balance(kernel=8, version=5)
         _seed_allocation(status="OPEN", allocated=5, sold=2, remaining=3, version=1)
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2, 3)], total_cents=7500, revision=1)
-        _seed_obligation(status="OPEN", original=3, fulfilled=0, remaining=3, reserved=2, version=1)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2)], total_cents=3000, revision=1)
         args = _void_args()
         first = ops.void_show_and_sell_sale(args, ADMIN_SUB)
         second = ops.void_show_and_sell_sale(args, ADMIN_SUB)
@@ -1425,16 +1104,14 @@ class TestVoidShowAndSellSale:
         row = _sale_row()
         assert row is not None
         assert row["version"] == 2
-        obligation = _owed_rows(SALE_ID)[0]
-        assert obligation["version"] == 2
-        assert len(_movements()) == 2
+        assert len(_movements()) == 1  # the replay did not restore the stock twice
 
     def test_voiding_a_post_finalized_sale_without_an_allocation(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event(status="REOPENED", latest_finalization_id="fin-1")
-        _seed_balance(kernel=8, sold=0, version=5)
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2, 0)], total_cents=3000, revision=1)
+        _seed_balance(kernel=8, version=5)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 2)], total_cents=3000, revision=1)
         view = ops.void_show_and_sell_sale(_void_args(), ADMIN_SUB)
         assert view["status"] == "VOIDED"
         assert view["version"] == 2
@@ -1452,36 +1129,11 @@ class TestVoidShowAndSellSale:
         assert event is not None
         assert event["version"] == 2
 
-    def test_converting_we_owe_to_immediate_uses_released_reserved_stock(self, dynamodb_table: Any) -> None:
-        _seed_unit_stack()
-        _seed_catalog()
-        _seed_event()
-        _seed_balance(kernel=2, sold=2, version=5)
-        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 0, 2)], total_cents=3000, revision=1)
-        _seed_obligation(status="OPEN", original=2, fulfilled=0, remaining=2, reserved=2, version=1)
-        view = ops.correct_show_and_sell_sale(
-            _correct_args(
-                lineItems=[_arg_line(PRODUCT, 2, 0)],
-                buyerName=None,
-                reason="Handed stock over now",
-                idempotencyKey="correct-convert",
-            ),
-            ADMIN_SUB,
-        )
-        assert view["lineItems"][0]["immediateQty"] == 2
-        assert view["lineItems"][0]["weOweQty"] == 0
-        balance = _balance_row()
-        assert balance is not None
-        assert balance["kernelPhysicalQty"] == 0
-        assert balance["soldInPossessionQty"] == 0
-        assert balance["version"] == 6
-
     def test_reopened_event_skips_rewriting_released_allocation(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event(status="REOPENED", latest_finalization_id="fin-1")
-        _seed_balance(kernel=10, sold=0, version=5)
+        _seed_balance(kernel=10, version=5)
         tables.unit_campaign_ledger.put_item(
             Item={
                 "pk": LEDGER_PK,
@@ -1513,7 +1165,7 @@ class TestVoidShowAndSellSale:
         _seed_unit_stack()
         _seed_catalog()
         _seed_event()
-        _seed_balance(kernel=5, sold=0, version=5)
+        _seed_balance(kernel=5, version=5)
         tables.unit_campaign_ledger.put_item(
             Item={
                 "pk": LEDGER_PK,
@@ -1530,7 +1182,7 @@ class TestVoidShowAndSellSale:
                 "updatedAt": SEED_TS,
             }
         )
-        _seed_sale_row(line_items=[_stored_line(PRODUCT, 3, 0)], total_cents=4500, revision=1)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 3)], total_cents=4500, revision=1)
         ops.void_show_and_sell_sale(_void_args(idempotencyKey="void-released-alloc"), ADMIN_SUB)
         allocation = _allocation_row()
         assert allocation is not None
