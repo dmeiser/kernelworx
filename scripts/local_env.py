@@ -967,7 +967,7 @@ def _seed_inventory_and_custody(
         token=alex_token,
         body={
             "productId": butter,
-            "councilOnOrderQty": 10,
+            "quantityDelta": 10,
             "expectedVersion": versions[butter],
             "idempotencyKey": str(uuid.uuid4()),
         },

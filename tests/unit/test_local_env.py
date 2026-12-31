@@ -809,7 +809,7 @@ class _FakeRestClient:
                 return {"balance": {"productId": pid, "version": cur_ver + 1}}
             if path.endswith("/council-on-order") and method == "PATCH":
                 assert body["expectedVersion"] == cur_ver
-                assert body["councilOnOrderQty"] == 10
+                assert body["quantityDelta"] == 10
                 self.balance_versions[pid] = cur_ver + 1
                 return {"balance": {"productId": pid, "version": cur_ver + 1}}
 
@@ -941,7 +941,7 @@ def test_full_seed_sequence_payloads_and_flow() -> None:
     issues = _matching(calls, "POST", "/custody/issue")
     assert [i["body"]["quantity"] for i in issues] == [4, 2, 2]
     on_order = _matching(calls, "PATCH", "/council-on-order")[0]
-    assert on_order["body"]["councilOnOrderQty"] == 10 and on_order["body"]["expectedVersion"] == 3
+    assert on_order["body"]["quantityDelta"] == 10 and on_order["body"]["expectedVersion"] == 3
 
     # Show & Sell events: yesterday Ace Hardware (FINALIZED), today King Soopers
     # (ACTIVE now, We Owe), tomorrow Safeway (SCHEDULED, open shifts).
