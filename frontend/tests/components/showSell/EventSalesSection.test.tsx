@@ -55,6 +55,38 @@ vi.mock('../../../src/lib/idempotency', () => ({
   },
 }));
 
+/**
+ * Control seam for the mutation hook. While `active`, `useMutation` returns a
+ * fake whose `mutate` settles per `run`, letting a test feed the panel two
+ * result shapes Apollo's own stack never delivers to it: a resolved result
+ * carrying a GraphQL `error` (what `errorPolicy: 'all'` produces; the default
+ * `'none'` policy rejects instead) and a bare non-Error rejection (the link
+ * layer normalizes link rejections into `Error` via `toErrorLike` before the
+ * panel sees them). Inactive tests delegate to the real hook, so every other
+ * test in the file runs unmocked.
+ */
+const { deskMutation } = vi.hoisted(() => ({
+  deskMutation: {
+    active: false,
+    run: undefined as ((input: Record<string, unknown>) => Promise<unknown>) | undefined,
+  },
+}));
+
+vi.mock('@apollo/client/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@apollo/client/react')>();
+  const realUseMutation = actual.useMutation;
+  const useControlledMutation = (mutation: unknown, options?: unknown): unknown => {
+    if (!deskMutation.active || deskMutation.run === undefined) {
+      return (realUseMutation as (m: unknown, o?: unknown) => unknown)(mutation, options);
+    }
+    const run = deskMutation.run;
+    const mutate = (callOptions?: { variables?: { input: Record<string, unknown> } }): Promise<unknown> =>
+      run(callOptions?.variables?.input ?? {});
+    return [mutate, { loading: false, called: false, data: undefined, error: undefined, client: undefined, reset: () => {} }];
+  };
+  return { ...actual, useMutation: useControlledMutation as typeof realUseMutation };
+});
+
 type DatasetRow = GqlShowAndSellDatasetQuery['showAndSellDataset'];
 type EventRow = DatasetRow['event'];
 type ProductRow = DatasetRow['catalogProducts'][number];
@@ -221,8 +253,12 @@ let capturedVoidInput: Record<string, unknown> | undefined;
 /** Every input a quick-entry batch submitted, in order; reset between tests. */
 let capturedCreateInputs: Record<string, unknown>[] = [];
 
-/** A create-sale mock that appends each submitted input to the batch capture. */
-const capturingCreateSaleMock = (): MockedResponse => ({
+/**
+ * A create-sale mock that appends each submitted input to the batch capture.
+ * An optional `delay` (ms) holds the response back so a test can unmount the
+ * panel while the mutation is still in flight.
+ */
+const capturingCreateSaleMock = (delay?: number): MockedResponse => ({
   request: {
     query: CREATE_SHOW_AND_SELL_SALE,
     variables: (vars: { input: Record<string, unknown> }) => {
@@ -231,6 +267,7 @@ const capturingCreateSaleMock = (): MockedResponse => ({
     },
   },
   result: { data: { createShowAndSellSale: makeSale() } },
+  delay,
 });
 
 /** A create-sale mock that captures each submitted input AND fails with the given message. */
@@ -281,10 +318,15 @@ const voidSaleMock = (): MockedResponse => ({
   result: { data: { voidShowAndSellSale: makeSale() } },
 });
 
-/** A mutation mock that rejects with the given message. */
-const saleErrorMock = (query: MockedResponse['request']['query'], message: string): MockedResponse => ({
+/** A mutation mock that rejects with the given message, optionally after a `delay` (ms). */
+const saleErrorMock = (
+  query: MockedResponse['request']['query'],
+  message: string,
+  delay?: number,
+): MockedResponse => ({
   request: { query, variables: () => true },
   error: new Error(message),
+  delay,
 });
 
 /** Renders the section with the given overrides/mocks; returns the harness. */
@@ -977,7 +1019,10 @@ describe('EventSalesSection', () => {
  * alone, replaying the failed entry's key and attempted version), the
  * aggregate allocation pre-validation, the per-entry idempotency contract
  * (distinct keys per draft group, fresh keys per later batch), the no-latch
- * validation alerts, and the status gates that hide the panel.
+ * validation alerts, the status gates that hide the panel, row removal and
+ * per-row Other details, the dismissible batch-error alert, the non-Error
+ * rejection fallback, the busy-gated Save click and the null mode-toggle
+ * click, and the unmount-mid-batch refresh contract.
  */
 describe('EventSalesSection quick entry', () => {
   beforeEach(() => {
@@ -985,6 +1030,8 @@ describe('EventSalesSection quick entry', () => {
     idempotencyKeyState.count = 0;
     capturedCreateInput = undefined;
     capturedCreateInputs = [];
+    deskMutation.active = false;
+    deskMutation.run = undefined;
   });
 
   test('tallied totals shows live sums and saves one sequential sale per payment column', async () => {
@@ -1494,5 +1541,242 @@ describe('EventSalesSection quick entry', () => {
       expect(screen.getByRole('button', { name: /^Correct$/ })).toBeEnabled();
       expect(screen.getByRole('button', { name: /^Void$/ })).toBeEnabled();
     });
+  });
+
+  test('a spreadsheet row paid Other reveals its own details field and submits them', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Spreadsheet Entry$/ }));
+
+    // Row 1 pays with Other: its own details field appears under the selector.
+    await user.click(screen.getByRole('combobox', { name: 'Row 1 Payment Method' }));
+    await user.click(await screen.findByRole('option', { name: 'Other' }));
+    expect(screen.getByLabelText('Row 1 Other Details')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+
+    // The blank-details refusal shows live for the row, before any mutation.
+    expect(screen.getByText('Other Payment Details must be non-blank text.')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Row 1 Other Details'), { target: { value: 'split tender' } });
+    expect(screen.queryByText('Other Payment Details must be non-blank text.')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Spreadsheet Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      paymentMethodCode: 'OTHER',
+      otherDetails: 'split tender',
+      lineItems: [{ productId: 'prod-1', immediateQty: 1, weOweQty: 0 }],
+      expectedEventVersion: 3,
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('removing spreadsheet rows renumbers the ledger and emptying it refuses the empty batch', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    await user.click(screen.getByRole('button', { name: /^Spreadsheet Entry$/ }));
+    expect(screen.getByRole('button', { name: 'Remove row 3' })).toBeInTheDocument();
+
+    // Removing the first row shifts every later row up one index.
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    expect(screen.queryByRole('button', { name: 'Remove row 3' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove row 2' })).toBeInTheDocument();
+
+    // Removing the rest empties the ledger; Save then shows the empty-batch hint.
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    expect(screen.queryByLabelText('Row 1 Cookie')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Spreadsheet Sales$/ }));
+    expect(
+      await screen.findByText('Enter a quantity of at least 1 for at least one product.'),
+    ).toBeInTheDocument();
+  });
+
+  test('dismissing the batch error alert clears it and keeps the draft for a retry', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection(
+      { allocations: OPEN_ALLOCATIONS },
+      [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'the booth sheet went offline')],
+    );
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not save: the booth sheet went offline');
+
+    // Dismiss closes the alert; the unsaved entry stays in the draft.
+    await user.click(within(alert).getByRole('button'));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('1');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('a mutation result carrying a GraphQL error fails the batch', async () => {
+    const user = userEvent.setup();
+    // The resolved-with-error shape `errorPolicy: 'all'` produces: the panel
+    // must treat it as a failure instead of reading missing `data`. The seam
+    // must be active before the first render so every render takes the same
+    // hook path.
+    deskMutation.active = true;
+    deskMutation.run = async () => ({ data: undefined, error: { message: 'the allocation moved' } });
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    expect(await screen.findByText('Could not save: the allocation moved')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('a bare non-Error rejection still reports the plain failure message', async () => {
+    const user = userEvent.setup();
+    // A transport can reject with a bare value; the batch message must not
+    // depend on the rejection being an Error instance. Active before render,
+    // like the resolved-error test above.
+    deskMutation.active = true;
+    deskMutation.run = async () => {
+      throw 'the transport exploded';
+    };
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    expect(await screen.findByText('Could not save: the write failed')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('unmounting mid-batch still refreshes the parent once the committed sale lands', async () => {
+    const { unmount, onChanged } = renderSection(
+      { allocations: OPEN_ALLOCATIONS },
+      [capturingCreateSaleMock(75), capturingCreateSaleMock()],
+    );
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Cookie — Venmo'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    // The first mutation is in flight when the panel unmounts.
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    // The committed Cash sale still refreshes the parent exactly once, and
+    // the uncommitted Venmo entry never goes out.
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(capturedCreateInputs).toHaveLength(1);
+  });
+
+  test('unmounting after the last mutation lands refreshes the parent for the committed sale', async () => {
+    const { unmount, onChanged } = renderSection(
+      { allocations: OPEN_ALLOCATIONS },
+      [capturingCreateSaleMock(75)],
+    );
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('unmounting on a failed batch leaves the parent dataset alone', async () => {
+    const { unmount, onChanged } = renderSection(
+      { allocations: OPEN_ALLOCATIONS },
+      [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'offline', 75)],
+    );
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    // Nothing committed: the unmounted panel must not ask for a refresh.
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  test('unmounting while the post-batch refresh is pending leaves no panel state behind', async () => {
+    let releaseRefresh: (() => void) | undefined;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const onChanged = vi.fn(() => refreshGate);
+    const { unmount } = renderSection(
+      { allocations: OPEN_ALLOCATIONS },
+      [capturingCreateSaleMock()],
+      undefined,
+      onChanged,
+    );
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    // The batch committed and the refresh is in flight; unmount before it settles.
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    unmount();
+    await act(async () => {
+      releaseRefresh?.();
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('a Save click while the panel is busy is swallowed without a second batch', async () => {
+    const user = userEvent.setup();
+    let releaseRefresh: (() => void) | undefined;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const onChanged = vi.fn(() => refreshGate);
+    renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()], undefined, onChanged);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    // The batch is busy through its pending refresh; the Save button is shut.
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeDisabled();
+    });
+
+    // A click attempted while busy must not start a second batch. (The
+    // disabled attribute already blocks delivery - React never routes
+    // synthetic clicks to a disabled button - so handleSubmit's busy gate is
+    // defense-in-depth for states the DOM cannot express.)
+    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    await act(async () => {
+      releaseRefresh?.();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+    });
+    expect(capturedCreateInputs).toHaveLength(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('clicking the already-active mode toggle keeps the mode and the draft', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '2' } });
+
+    // An exclusive toggle group reports a click on its selected button as a
+    // null change; the panel must ignore it (no mode switch, no draft loss).
+    await user.click(screen.getByRole('button', { name: /^Tallied Totals$/ }));
+    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('2');
+    expect(screen.getByRole('button', { name: /^Tallied Totals$/ })).toHaveAttribute('aria-pressed', 'true');
   });
 });
