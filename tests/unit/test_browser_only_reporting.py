@@ -95,7 +95,6 @@ BROWSER_REPORT_BUILDERS = (
     "buildShowAndSellReport",
     "buildSellerReport",
     "buildInventoryAndCouncilReport",
-    "buildWeOweReport",
     "buildScoutCampaignReport",
 )
 

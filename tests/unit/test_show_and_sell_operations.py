@@ -215,7 +215,7 @@ def _seed_full_stack() -> None:
     _seed_profile()
 
 
-def _seed_balance(*, kernel: int = 0, sold: int = 0, version: int = 0, product_id: str = PRODUCT) -> None:
+def _seed_balance(*, kernel: int = 0, version: int = 0, product_id: str = PRODUCT) -> None:
     """Seed the product's balance row in the ledger."""
     tables.unit_campaign_ledger.put_item(
         Item={
@@ -223,7 +223,6 @@ def _seed_balance(*, kernel: int = 0, sold: int = 0, version: int = 0, product_i
             "sk": f"BAL#{product_id}",
             "productId": product_id,
             "kernelPhysicalQty": kernel,
-            "soldInPossessionQty": sold,
             "councilOnOrderQty": 0,
             "version": version,
             "updatedAt": SEED_TS,
@@ -260,7 +259,6 @@ def _seed_event(
     location_name: str = "Community Hall",
     address: Optional[str] = None,
     split_method: str = "EQUAL",
-    we_owe: bool = False,
     latest_finalization_id: Optional[str] = None,
 ) -> None:
     """Seed one EVENT# row plus its locating POINTER row; slots/productIds/address ride only when given."""
@@ -275,7 +273,7 @@ def _seed_event(
         "endAt": end_at,
         "status": status,
         "splitMethod": split_method,
-        "weOweEnabled": we_owe,
+        "weOweEnabled": False,  # legacy row attribute: every event view must strip it
         "version": version,
         "createdAt": SEED_TS,
         "updatedAt": SEED_TS,
@@ -403,8 +401,8 @@ def _seed_scout_stack() -> None:
     _seed_membership(profile_id=SCOUT_PROFILE)
 
 
-def _seed_sale(event_id: str, sale_id: str, *, status: str = "ACTIVE", we_owe_qty: int = 0) -> None:
-    """Seed one SALE#<eventId>#<saleId> row carrying a single We Owe line item."""
+def _seed_sale(event_id: str, sale_id: str, *, status: str = "ACTIVE") -> None:
+    """Seed one SALE#<eventId>#<saleId> row carrying a single immediate line item."""
     item: Dict[str, Any] = {
         "pk": LEDGER_PK,
         "sk": f"SALE#{event_id}#{sale_id}",
@@ -416,33 +414,8 @@ def _seed_sale(event_id: str, sale_id: str, *, status: str = "ACTIVE", we_owe_qt
         "totalCents": 1500,
         "version": 1,
         "buyerName": "Sam Buyer",
-        "lineItems": [{"productId": PRODUCT, "weOweQty": we_owe_qty, "immediateQty": 1, "subtotalCents": 1500}],
+        "lineItems": [{"productId": PRODUCT, "immediateQty": 1, "subtotalCents": 1500}],
     }
-    tables.unit_campaign_ledger.put_item(Item=item)
-
-
-def _seed_obligation(
-    event_id: str, we_owe_id: str, *, status: str = "OPEN", close_reason: Optional[str] = None, remaining: int = 5
-) -> None:
-    """Seed one WE_OWE# obligation row tied to the event.
-
-    The status rides the domain vocabulary (OPEN blocks a cancel; CLOSED with
-    a FULFILLED/CANCELLED close reason does not), and ``remaining`` mirrors the
-    quantity the status implies so the row reads like a real obligation.
-    """
-    item: Dict[str, Any] = {
-        "pk": LEDGER_PK,
-        "sk": f"WE_OWE#{we_owe_id}",
-        "weOweId": we_owe_id,
-        "showAndSellId": event_id,
-        "productId": PRODUCT,
-        "status": status,
-        "remainingQty": remaining,
-        "createdAt": SEED_TS,
-        "updatedAt": SEED_TS,
-    }
-    if close_reason is not None:
-        item["closeReason"] = close_reason
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
@@ -909,7 +882,7 @@ class TestUnitCampaignShowAndSells:
         assert bare["slots"] == []
         assert bare["productIds"] == []
         assert bare["address"] is None
-        assert bare["weOweEnabled"] is False
+        assert "weOweEnabled" not in bare  # the legacy flag never rides a view
         rich = views[3]
         assert rich["slots"] == [
             {
@@ -1080,7 +1053,6 @@ class TestScoutCampaignOpportunities:
             "campaignName",
             "effectiveStatus",
             "mySignups",
-            "weOweEnabled",
             "catalogProducts",
             "unitPaymentMethods",
         }
@@ -1088,7 +1060,7 @@ class TestScoutCampaignOpportunities:
         assert opp["unitTimezone"] == "America/Chicago"
         assert opp["campaignName"] == "Spring Festival"  # the hosting unit campaign's name, not the seller's
         assert opp["effectiveStatus"] == "ACTIVE"
-        assert opp["weOweEnabled"] is False  # the seeded event carries no we-owe flag
+        assert "weOweEnabled" not in opp  # the retired flag never rides a legacy event row
         # The booth-sheet extras: the catalog's two products (sorted by sortOrder,
         # then name) and the unit's built-in payment methods only (the seeded
         # METADATA row carries no custom methods).
@@ -1163,7 +1135,7 @@ class TestCreateShowAndSell:
         assert view["status"] == "SCHEDULED"
         assert view["splitMethod"] == "TIME_WORKED"  # the metadata's splitDefault
         assert view["address"] is None
-        assert view["weOweEnabled"] is False
+        assert "weOweEnabled" not in view  # the retired flag is neither written nor projected
         assert view["slots"] == []
         assert view["productIds"] == []
         assert view["version"] == 1
@@ -1185,16 +1157,13 @@ class TestCreateShowAndSell:
 
     def test_create_explicit_fields(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        view = ops.create_show_and_sell(
-            _create_input(key="create-2", splitMethod="EQUAL", address="12 Main St", weOweEnabled=True), SUB
-        )
+        view = ops.create_show_and_sell(_create_input(key="create-2", splitMethod="EQUAL", address="12 Main St"), SUB)
         assert view["splitMethod"] == "EQUAL"
         assert view["address"] == "12 Main St"
-        assert view["weOweEnabled"] is True
         row = _ledger_row(f"EVENT#{view['showAndSellId']}")
         assert row["splitMethod"] == "EQUAL"
         assert row["address"] == "12 Main St"
-        assert row["weOweEnabled"] is True
+        assert "weOweEnabled" not in row
 
     def test_create_replay_and_fingerprint_clash(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
@@ -1229,16 +1198,13 @@ class TestUpdateShowAndSell:
         assert row["address"] is None
         assert row["version"] == 3
 
-    def test_update_split_and_we_owe(self, dynamodb_table: Any) -> None:
+    def test_update_split(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_event("evt-split", split_method="EQUAL", we_owe=True)
+        _seed_event("evt-split", split_method="EQUAL")
         view = ops.update_show_and_sell(
             _update_input("evt-split", key="upd-3", expected=1, splitMethod="TIME_WORKED"), SUB
         )
         assert view["splitMethod"] == "TIME_WORKED"
-        view2 = ops.update_show_and_sell(_update_input("evt-split", key="upd-4", expected=2, weOweEnabled=False), SUB)
-        assert view2["weOweEnabled"] is False
-        assert view2["splitMethod"] == "TIME_WORKED"  # untouched
 
     def test_update_empty_bumps_version_only(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
@@ -1287,37 +1253,6 @@ class TestUpdateShowAndSell:
         assert second == first
         row = _ledger_row("EVENT#evt-replay")
         assert row["version"] == 2  # the replay did not bump it again
-
-    def test_update_cannot_disable_we_owe_with_active_sale(self, dynamodb_table: Any) -> None:
-        _seed_full_stack()
-        _seed_event("evt-owe-sale", we_owe=True)
-        _seed_sale("evt-owe-sale", "sale-1", we_owe_qty=2)
-        payload = _update_input("evt-owe-sale", key="upd-10", expected=1, weOweEnabled=False)
-        error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.update_show_and_sell(payload, SUB))
-        assert error.message == "Cannot disable We Owe while the event has We Owe sales or obligations"
-        row = _ledger_row("EVENT#evt-owe-sale")
-        assert row["weOweEnabled"] is True  # the guard fired before any write
-        assert row["version"] == 1
-
-    def test_update_cannot_disable_we_owe_with_obligation(self, dynamodb_table: Any) -> None:
-        _seed_full_stack()
-        _seed_event("evt-owe-debt", we_owe=True)
-        _seed_sale("evt-owe-debt", "sale-2", we_owe_qty=0)  # an ACTIVE sale with nothing owed
-        _seed_obligation("evt-owe-debt", "owe-1")
-        payload = _update_input("evt-owe-debt", key="upd-11", expected=1, weOweEnabled=False)
-        error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.update_show_and_sell(payload, SUB))
-        assert error.message == "Cannot disable We Owe while the event has We Owe sales or obligations"
-        row = _ledger_row("EVENT#evt-owe-debt")
-        assert row["weOweEnabled"] is True
-
-    def test_update_disables_we_owe_when_only_voided_activity(self, dynamodb_table: Any) -> None:
-        _seed_full_stack()
-        _seed_event("evt-owe-void", we_owe=True)
-        _seed_sale("evt-owe-void", "sale-3", status="VOIDED", we_owe_qty=2)  # voided: never counted
-        _seed_sale("evt-owe-void", "sale-4", we_owe_qty=0)  # active, but nothing owed
-        payload = _update_input("evt-owe-void", key="upd-12", expected=1, weOweEnabled=False)
-        view = ops.update_show_and_sell(payload, SUB)
-        assert view["weOweEnabled"] is False
 
 
 class TestUpdateShowAndSellReschedule:
@@ -1375,7 +1310,7 @@ class TestUpdateShowAndSellReschedule:
         """
         _seed_full_stack()
         _seed_event("evt-reschedule-alloc", slots=[_slot("s1", F_1200, F_1330, capacity=2)])
-        _seed_balance(kernel=10, sold=0, version=1)  # sellable 10 covers the 3-unit allocation
+        _seed_balance(kernel=10, version=1)  # sellable 10 covers the 3-unit allocation
         _seed_alloc("evt-reschedule-alloc", allocated=3, remaining=3, version=1)  # OPEN, defaults F_1200/F_1500
         _seed_alloc(
             "evt-reschedule-alloc", product_id=OTHER_PRODUCT, status="RELEASED", allocated=1, remaining=0, version=1
@@ -1421,7 +1356,7 @@ class TestUpdateShowAndSellReschedule:
         tables.unit_campaign_ledger.put_item(
             Item={"pk": f"SCOUT_COMMIT#{PROFILE_ID}", "sk": "GUARD", "version": 1, "updatedAt": SEED_TS}
         )
-        _seed_balance(kernel=5, sold=0, version=1)  # sellable 5 covers the 2-unit allocation
+        _seed_balance(kernel=5, version=1)  # sellable 5 covers the 2-unit allocation
         _seed_alloc(
             "evt-shift",
             allocated=2,
@@ -1537,7 +1472,7 @@ class TestUpdateShowAndSellReschedule:
         """
         _seed_full_stack()
         _seed_event("evt-reschedule-cap", slots=[_slot("s1", F_1200, F_1330, capacity=2)])
-        _seed_balance(kernel=1, sold=0, version=1)
+        _seed_balance(kernel=1, version=1)
         _seed_alloc("evt-reschedule-cap", allocated=3, remaining=3, version=1)
         error = _expect_app_error(
             ErrorCode.CONFLICT,
@@ -1566,7 +1501,7 @@ class TestUpdateShowAndSellReschedule:
             "evt-reschedule-seq", start_at=F_0900, end_at=F_1500, slots=[_slot("s1", F_1000, F_1200, capacity=2)]
         )
         _seed_event("evt-reschedule-seq-other", start_at=F_1330, end_at=F_1500)
-        _seed_balance(kernel=3, sold=0, version=1)
+        _seed_balance(kernel=3, version=1)
         _seed_alloc("evt-reschedule-seq", allocated=2, remaining=2, version=1, start_at=F_0900, end_at=F_1500)
         _seed_alloc("evt-reschedule-seq-other", allocated=2, remaining=2, version=1, start_at=F_1330, end_at=F_1500)
         view = ops.update_show_and_sell(
@@ -1654,23 +1589,6 @@ class TestUpdateShowAndSellReschedule:
         )
         assert _ledger_row("EVENT#evt-reschedule-sale")["version"] == 1
         assert _idem_marker("updateShowAndSell", "sale-1") is None
-
-    def test_reschedule_refuses_open_we_owe_obligations(self, dynamodb_table: Any) -> None:
-        """An open We Owe obligation strands fulfillment state: the reschedule is a CONFLICT."""
-        _seed_full_stack()
-        _seed_event("evt-reschedule-owe")
-        _seed_obligation("evt-reschedule-owe", "owe-open", status="OPEN", remaining=5)
-        error = _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: ops.update_show_and_sell(
-                _update_input("evt-reschedule-owe", key="owe-1", startAt=F_1000, endAt=F_1600), SUB
-            ),
-        )
-        assert error.message == (
-            "An event with open We Owe obligations cannot be rescheduled: fulfill the obligations "
-            "or void the sales that created them first"
-        )
-        assert _ledger_row("EVENT#evt-reschedule-owe")["version"] == 1
 
     def test_reschedule_refuses_confirmed_work_into_the_future(self, dynamodb_table: Any) -> None:
         """Confirmed scout work anchors the event's current window: moving into the future is a CONFLICT.
@@ -1930,7 +1848,7 @@ class TestUpdateShowAndSellReschedule:
         """
         _seed_full_stack()
         _seed_event("evt-reschedule-zero", slots=[_slot("s1", F_1200, F_1330, capacity=2)])
-        _seed_balance(kernel=0, sold=0, version=1)  # zero sellable stock
+        _seed_balance(kernel=0, version=1)  # zero sellable stock
         _seed_alloc("evt-reschedule-zero", allocated=2, sold=2, released=0, remaining=0, version=1)
         view = ops.update_show_and_sell(
             _update_input("evt-reschedule-zero", key="zero-1", startAt=F_1000, endAt=F_1600), SUB
@@ -2172,21 +2090,6 @@ class TestCancelShowAndSell:
         assert _movements() == []
         assert _idem_marker("cancelShowAndSell", "live-1") is None
 
-    def test_cancel_refuses_open_we_owe_obligations(self, dynamodb_table: Any) -> None:
-        """An event with an open We Owe obligation is not cancellable: fulfill or void it first."""
-        _seed_full_stack()
-        _seed_event("evt-open-owe")
-        _seed_obligation("evt-open-owe", "owe-open", status="OPEN", remaining=5)
-        error = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-open-owe", key="owe-1"), SUB)
-        )
-        assert error.message == (
-            "An event with open We Owe obligations cannot be cancelled: fulfill the obligations "
-            "or void the sales that created them first"
-        )
-        assert _ledger_row("EVENT#evt-open-owe")["status"] == "SCHEDULED"
-        assert _idem_marker("cancelShowAndSell", "owe-1") is None
-
     def test_cancel_refuses_reopened_with_return_variance(self, dynamodb_table: Any) -> None:
         """A reopened event whose finalizations left net BAL# variance must re-finalize, not cancel.
 
@@ -2223,13 +2126,11 @@ class TestCancelShowAndSell:
         )
         assert error.message == message
 
-    def test_cancel_succeeds_when_sales_voided_and_obligations_closed(self, dynamodb_table: Any) -> None:
-        """Voided sales and CLOSED (fulfilled/cancelled) obligations are the non-blocking shapes."""
+    def test_cancel_succeeds_when_sales_voided(self, dynamodb_table: Any) -> None:
+        """Voided sales are the non-blocking shape: a cancel succeeds once no ACTIVE sale remains."""
         _seed_full_stack()
         _seed_event("evt-settled")
         _seed_sale("evt-settled", "sale-void", status="VOIDED")
-        _seed_obligation("evt-settled", "owe-fulfilled", status="CLOSED", close_reason="FULFILLED", remaining=0)
-        _seed_obligation("evt-settled", "owe-cancelled", status="CLOSED", close_reason="CANCELLED", remaining=0)
         view = ops.cancel_show_and_sell(_cancel_input("evt-settled", key="settled-1"), SUB)
         assert view["status"] == "CANCELLED"
         assert _ledger_row("EVENT#evt-settled")["status"] == "CANCELLED"
@@ -2351,7 +2252,7 @@ class TestAssignShowAndSellInventory:
     def test_initial_assign_writes_row_movement_and_balance(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_event("evt-assign", product_ids=[])
-        _seed_balance(kernel=10, sold=0, version=2)
+        _seed_balance(kernel=10, version=2)
         view = ops.assign_show_and_sell_inventory(
             _assign_input("evt-assign", key="assign-1", expected=1, quantity=4), SUB
         )
@@ -2386,7 +2287,7 @@ class TestAssignShowAndSellInventory:
         _seed_full_stack()
         _seed_event("evt-release", product_ids=[PRODUCT])
         _seed_alloc("evt-release", allocated=5, released=0, remaining=5, version=1)
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         view = ops.assign_show_and_sell_inventory(
             _assign_input("evt-release", key="assign-2", expected=1, quantity=3), SUB
         )
@@ -2402,7 +2303,7 @@ class TestAssignShowAndSellInventory:
         _seed_full_stack()
         _seed_event("evt-zero", product_ids=[PRODUCT])
         _seed_alloc("evt-zero", allocated=4, released=0, remaining=4, version=1)
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         view = ops.assign_show_and_sell_inventory(
             _assign_input("evt-zero", key="assign-3", expected=1, quantity=0), SUB
         )
@@ -2418,7 +2319,7 @@ class TestAssignShowAndSellInventory:
         _seed_full_stack()
         _seed_event("evt-noop", product_ids=[PRODUCT])
         _seed_alloc("evt-noop", allocated=3, released=0, remaining=3, version=1)
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         view = ops.assign_show_and_sell_inventory(
             _assign_input("evt-noop", key="assign-4", expected=1, quantity=3), SUB
         )
@@ -2435,7 +2336,7 @@ class TestAssignShowAndSellInventory:
     def test_zero_target_without_prior_row(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_event("evt-no-row", product_ids=[PRODUCT])
-        _seed_balance(kernel=0, sold=0, version=0)
+        _seed_balance(kernel=0, version=0)
         view = ops.assign_show_and_sell_inventory(
             _assign_input("evt-no-row", key="assign-5", expected=1, quantity=0), SUB
         )
@@ -2455,7 +2356,7 @@ class TestAssignShowAndSellInventory:
         # total of 6 over 4 sellable is a warning, not a conflict.
         _seed_event("evt-seq", start_at=F_1200, end_at=F_1500, product_ids=[PRODUCT])
         _seed_alloc("evt-seq-other", allocated=3, remaining=3, version=1, start_at=F_0900, end_at=F_1200)
-        _seed_balance(kernel=4, sold=0, version=1)
+        _seed_balance(kernel=4, version=1)
         view = ops.assign_show_and_sell_inventory(_assign_input("evt-seq", key="assign-6", expected=1, quantity=3), SUB)
         warning = view["warnings"][0]
         assert warning["code"] == "SEQUENTIAL_OVER_ASSIGNMENT"
@@ -2479,7 +2380,7 @@ class TestAssignShowAndSellInventory:
         # The overlapping windows [09:00, 15:00) and [10:00, 16:00) peak at 6 > 4.
         _seed_event("evt-conc", start_at=F_1000, end_at=F_1600, product_ids=[PRODUCT])
         _seed_alloc("evt-conc-other", allocated=3, remaining=3, version=1, start_at=F_0900, end_at=F_1500)
-        _seed_balance(kernel=4, sold=0, version=1)
+        _seed_balance(kernel=4, version=1)
         error = _expect_app_error(
             ErrorCode.CONFLICT,
             lambda: ops.assign_show_and_sell_inventory(
@@ -2501,7 +2402,7 @@ class TestAssignShowAndSellInventory:
         _seed_event("evt-not-open", product_ids=[PRODUCT])
         _seed_alloc("evt-not-open-a", status="RELEASED", allocated=2, released=2, remaining=0, version=1)
         _seed_alloc("evt-not-open-b", status="CANCELLED", allocated=1, remaining=1, version=1)
-        _seed_balance(kernel=4, sold=0, version=1)
+        _seed_balance(kernel=4, version=1)
         view = ops.assign_show_and_sell_inventory(
             _assign_input("evt-not-open", key="assign-8", expected=1, quantity=3), SUB
         )
@@ -2528,7 +2429,7 @@ class TestAssignShowAndSellInventory:
     def test_assign_stale_version_conflicts(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_event("evt-assign-stale", version=2, product_ids=[PRODUCT])
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         error = _expect_app_error(
             ErrorCode.CONFLICT,
             lambda: ops.assign_show_and_sell_inventory(
@@ -2545,7 +2446,7 @@ class TestAssignShowAndSellInventory:
     def test_assign_replay(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_event("evt-assign-replay", product_ids=[])
-        _seed_balance(kernel=10, sold=0, version=2)
+        _seed_balance(kernel=10, version=2)
         payload = _assign_input("evt-assign-replay", key="assign-12", expected=1, quantity=4)
         first = ops.assign_show_and_sell_inventory(payload, SUB)
         second = ops.assign_show_and_sell_inventory(payload, SUB)

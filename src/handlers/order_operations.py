@@ -198,7 +198,7 @@ def _queue_order_ledger(
         row: Dict[str, Any] = {"pk": pk, "movementType": _MOVEMENT_TYPE, "custodyDelta": -int(record["quantity"])}
         row.update({"movementId": movement_id, "unitCampaignId": uc_id, "productId": str(record["productId"])})
         row.update({"orderId": order_id, "profileId": db_profile_id, "fulfillmentId": str(record["fulfillmentId"])})
-        row.update({"physicalDelta": 0, "soldInPossessionDelta": 0, "councilOnOrderDelta": 0})
+        row.update({"physicalDelta": 0, "councilOnOrderDelta": 0})
         row.update({"occurredAt": str(record["occurredAt"]), "actorAccountId": db_caller})
         row["idempotencyKey"] = idem_key or movement_id
         row["sk"] = f"{_MOV_PREFIX}{inventory.canonical_utc_iso(str(record['occurredAt']))}#{movement_id}"

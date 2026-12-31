@@ -118,15 +118,15 @@ describe('lib/salesDeskMath', () => {
           paymentCode: 'CASH',
           otherDetails: null,
           lineItems: [
-            { productId: 'prod-corn', immediateQty: 2, weOweQty: 0 },
-            { productId: 'prod-kettle', immediateQty: 1, weOweQty: 0 },
+            { productId: 'prod-corn', immediateQty: 2 },
+            { productId: 'prod-kettle', immediateQty: 1 },
           ],
         },
         {
           groupKey: 'pm-venmo',
           paymentCode: 'pm-venmo',
           otherDetails: null,
-          lineItems: [{ productId: 'prod-corn', immediateQty: 1, weOweQty: 0 }],
+          lineItems: [{ productId: 'prod-corn', immediateQty: 1 }],
         },
       ]);
       // Cash: 2*500 + 1*300 = 1300; Venmo: 1*500 = 500; grand 1800; 4 units.
@@ -242,7 +242,7 @@ describe('lib/salesDeskMath', () => {
       const grid: DeskQuantityGrid = { CASH: { 'prod-corn': '9' } };
       const plan = buildTalliedSalesPlan(grid, PRODUCTS, OPTIONS, '', { 'prod-corn': 0 }, false);
       expect(plan.error).toBeNull();
-      expect(plan.sales[0].lineItems).toEqual([{ productId: 'prod-corn', immediateQty: 9, weOweQty: 0 }]);
+      expect(plan.sales[0].lineItems).toEqual([{ productId: 'prod-corn', immediateQty: 9 }]);
     });
   });
 
@@ -260,7 +260,7 @@ describe('lib/salesDeskMath', () => {
       expect(plan.sales[0]).toMatchObject({ paymentCode: 'CASH', otherDetails: null });
       expect(plan.sales[1]).toMatchObject({
         paymentCode: 'pm-venmo',
-        lineItems: [{ productId: 'prod-kettle', immediateQty: 1, weOweQty: 0 }],
+        lineItems: [{ productId: 'prod-kettle', immediateQty: 1 }],
       });
       expect(plan.totalsByProduct).toEqual({ 'prod-corn': 2, 'prod-kettle': 1 });
       expect(plan.totalsByMethod).toEqual({ CASH: 1000, 'pm-venmo': 300 });

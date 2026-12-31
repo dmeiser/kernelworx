@@ -5,16 +5,15 @@
  * Queries UNIT_CAMPAIGN_SHOW_AND_SELLS (cache-and-network) and renders one card per
  * event: the location name, the optional street address, the event window
  * formatted in the unit's timezone, the effective-status chip, the slot count,
- * a "We Owe Enabled" chip when the event reserves stock for we-owe
- * obligations, and a "Reason: ..." line when a cancelled event recorded one
- * (cancelling without a reason records none, and the card shows no line).
+ * and a "Reason: ..." line when a cancelled event recorded one (cancelling
+ * without a reason records none, and the card shows no line).
  * Per-event actions:
  *
  * - Open Event -> the event's schedule page under the campaign route
  * - Edit -> UPDATE_SHOW_AND_SELL from the "Edit Show & Sell" dialog (location
  *   name, optional address, the Date/Start/End window prefilled from the event
- *   in the unit's timezone, split method, we-owe flag; expectedVersion guards
- *   against stale writes). The window submits ONLY when the user changed
+ *   in the unit's timezone, split method; expectedVersion guards against
+ *   stale writes). The window submits ONLY when the user changed
  *   Date, Start, or End — an untouched window is omitted from the update so a
  *   legacy multi-day or DST-ambiguous event never shifts under an unrelated
  *   edit; a changed window validates exactly like the create dialog's.
@@ -30,9 +29,8 @@
  * time-of-day inputs (the single-day product model — the date is never
  * entered twice), converted to ISO UTC instants in the UNIT's IANA timezone
  * by the shared `zoneTime` helper (validated to open before they close; a
- * wall time that does not exist in the unit's timezone is refused), a
- * split-method select defaulting to the unit's splitDefault, and a we-owe
- * switch.
+ * wall time that does not exist in the unit's timezone is refused), and a
+ * split-method select defaulting to the unit's splitDefault.
  *
  * Every mutation carries a fresh createIdempotencyKey() so a retried request
  * replays the original write. Mutation errors surface in a dismissible alert
@@ -51,10 +49,8 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControlLabel,
   MenuItem,
   Stack,
-  Switch,
   TextField,
   Typography,
 } from '@mui/material';
@@ -89,10 +85,6 @@ const SPLIT_METHOD_OPTIONS: Array<{ value: GqlSplitMethod; label: string }> = [
 
 /** The longest cancellation reason the backend stores (its MAX_ADDRESS_LEN). */
 const MAX_CANCEL_REASON_LENGTH = 300;
-
-/** The we-owe switch helper: the flag is optional and new events start with it off. */
-const WE_OWE_HELPER =
-  'Optional — off by default. Enable only if this event reserves stock for we-owe obligations.';
 
 /** True when an event's effective status still allows edits. */
 const isEditable = (status: GqlShowAndSellStatus): boolean =>
@@ -147,14 +139,12 @@ interface CreateSubmission {
   startAt: string;
   endAt: string;
   splitMethod: GqlSplitMethod;
-  weOweEnabled: boolean;
 }
 
 interface EditSubmission {
   locationName: string;
   address: string | null;
   splitMethod: GqlSplitMethod;
-  weOweEnabled: boolean;
   /** The rescheduled window — present only when the user changed Date/Start/End. */
   startAt?: string;
   endAt?: string;
@@ -201,7 +191,6 @@ const validateCreateForm = (
   startRaw: string,
   endRaw: string,
   splitMethod: GqlSplitMethod,
-  weOweEnabled: boolean,
   unitTimezone: string,
 ): CreateValidation => {
   const trimmedLocation = locationName.trim();
@@ -220,7 +209,6 @@ const validateCreateForm = (
       startAt: window.startAt,
       endAt: window.endAt,
       splitMethod,
-      weOweEnabled,
     },
   };
 };
@@ -395,7 +383,6 @@ const validateEditForm = (
   locationName: string,
   address: string,
   splitMethod: GqlSplitMethod,
-  weOweEnabled: boolean,
   event: EventRow,
   legacyMode: boolean,
   windowLocked: boolean,
@@ -411,7 +398,6 @@ const validateEditForm = (
     locationName: trimmedLocation,
     address: toNullableText(address),
     splitMethod,
-    weOweEnabled,
   };
   if (windowLocked) {
     return { ok: true, submission };
@@ -504,7 +490,6 @@ const ShowAndSellEventCard: React.FC<EventCardProps> = ({ event, unitTimezone, o
       <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
         <Chip label={STATUS_LABELS[event.effectiveStatus]} size="small" />
         <Chip label={slotCountLabel(event.slots.length)} size="small" variant="outlined" />
-        {event.weOweEnabled && <Chip label="We Owe Enabled" size="small" color="secondary" />}
         <EventActions event={event} onOpen={onOpen} onEdit={onEdit} onCancel={onCancel} />
       </Stack>
     </Stack>
@@ -574,7 +559,7 @@ interface CreateShowAndSellDialogProps {
 
 /**
  * The create dialog: location, address, ONE event date plus start/end
- * times, split method, and we-owe flag. The date is entered once and every
+ * times, and split method. The date is entered once and every
  * time resolves against it in the unit's timezone — the single-day product
  * model — so the dialog never asks for a second date.
  */
@@ -591,7 +576,6 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
   const [startRaw, setStartRaw] = useState('');
   const [endRaw, setEndRaw] = useState('');
   const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(defaultSplitMethod);
-  const [weOweEnabled, setWeOweEnabled] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
@@ -609,7 +593,6 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
       startRaw,
       endRaw,
       splitMethod,
-      weOweEnabled,
       unitTimezone,
     );
     if (!validated.ok) {
@@ -692,21 +675,6 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
               </MenuItem>
             ))}
           </TextField>
-          <Stack spacing={0.5}>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={weOweEnabled}
-                  onChange={(event) => setWeOweEnabled(event.target.checked)}
-                  disabled={isLoading}
-                />
-              }
-              label="We Owe Enabled"
-            />
-            <Typography variant="body2" color="text.secondary">
-              {WE_OWE_HELPER}
-            </Typography>
-          </Stack>
         </Stack>
       </DialogContent>
       <DialogActions>
@@ -752,13 +720,13 @@ interface EditShowAndSellDialogProps {
 
 /**
  * The edit dialog: location, address, the window prefilled from the event in
- * the unit's timezone, split method, and we-owe flag. A legacy multi-day or
+ * the unit's timezone, and split method. A legacy multi-day or
  * DST-ambiguous event keeps full ``datetime-local`` inputs so its stored
  * window is never silently shifted; a normal single-day event uses Date +
  * Start + End. The window inputs submit ONLY when the user changed them — an
  * untouched window is omitted from the update. A REOPENED event's window is
  * locked (inputs disabled, ``startAt``/``endAt`` omitted) because it carries
- * prior finalization history; location, address, split method, and we-owe
+ * prior finalization history; location, address, and split method
  * remain editable.
  */
 const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
@@ -771,7 +739,6 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
   const [locationName, setLocationName] = useState(event.locationName);
   const [address, setAddress] = useState(event.address ?? '');
   const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(event.splitMethod);
-  const [weOweEnabled, setWeOweEnabled] = useState(event.weOweEnabled);
   const [formError, setFormError] = useState<string | null>(null);
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
@@ -795,7 +762,6 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
       locationName,
       address,
       splitMethod,
-      weOweEnabled,
       event,
       legacyMode,
       windowLocked,
@@ -915,21 +881,6 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
               </MenuItem>
             ))}
           </TextField>
-          <Stack spacing={0.5}>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={weOweEnabled}
-                  onChange={(event) => setWeOweEnabled(event.target.checked)}
-                  disabled={isLoading}
-                />
-              }
-              label="We Owe Enabled"
-            />
-            <Typography variant="body2" color="text.secondary">
-              {WE_OWE_HELPER}
-            </Typography>
-          </Stack>
         </Stack>
       </DialogContent>
       <DialogActions>
@@ -960,11 +911,11 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
   /**
    * What cancelling does AND what blocks it — stated in the dialog because the
    * action is offered on events that already ran (ACTIVE/ENDED/REOPENED), and
-   * the backend refuses a cancel while the event still carries live sales,
-   * open We Owe obligations, or stranded finalization variance.
+   * the backend refuses a cancel while the event still carries live sales or
+   * stranded finalization variance.
    */
   const impactNote =
-    'Cancelling releases the event’s open stock allocations, cancels its active scout signups and commitments, and zeroes its slot counts. This cannot be undone. An event cannot be cancelled while it still has active (non-voided) sales, open We Owe obligations, or stock variance from a prior finalization — void any mistaken sales, or finalize the event to settle its real sales, first.';
+    'Cancelling releases the event’s open stock allocations, cancels its active scout signups and commitments, and zeroes its slot counts. This cannot be undone. An event cannot be cancelled while it still has active (non-voided) sales or stock variance from a prior finalization — void any mistaken sales, or finalize the event to settle its real sales, first.';
 
   const handleClose = (): void => {
     if (!isLoading) {

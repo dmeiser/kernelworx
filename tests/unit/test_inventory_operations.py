@@ -162,9 +162,7 @@ def _seed_full_stack() -> None:
     _seed_profile()
 
 
-def _seed_balance(
-    *, kernel: int = 0, sold: int = 0, council: int = 0, version: int = 0, product_id: str = PRODUCT
-) -> None:
+def _seed_balance(*, kernel: int = 0, council: int = 0, version: int = 0, product_id: str = PRODUCT) -> None:
     """Seed the product's balance row in the ledger."""
     tables.unit_campaign_ledger.put_item(
         Item={
@@ -172,7 +170,6 @@ def _seed_balance(
             "sk": f"BAL#{product_id}",
             "productId": product_id,
             "kernelPhysicalQty": kernel,
-            "soldInPossessionQty": sold,
             "councilOnOrderQty": council,
             "version": version,
             "updatedAt": _SEED_TS,
@@ -224,7 +221,6 @@ def _seed_movement(
         "actorAccountId": DB_CALLER,
         "idempotencyKey": f"idem-{movement_id}",
         "physicalDelta": 1,
-        "soldInPossessionDelta": 0,
         "councilOnOrderDelta": 0,
         "custodyDelta": 0,
     }
@@ -420,20 +416,10 @@ class TestLedgerPureHelpers:
         totals = ledger._fold_qty(rows, "remainingQty", "ALLOC#")
         assert totals == {PRODUCT: 5, OTHER_PRODUCT: 0}
 
-    def test_fold_qty_owed_subtracts_reserved(self) -> None:
-        # (a) A WE_OWE row with reserved stock contributes only the uncovered remainder.
-        rows = [{"sk": f"WE_OWE#{PRODUCT}", "remainingQty": 2, "reservedQty": 1}]
-        assert ledger._fold_qty(rows, "remainingQty", "WE_OWE#", subtract="reservedQty") == {PRODUCT: 1}
-
-    def test_fold_qty_owed_without_reserved_is_full_remaining(self) -> None:
-        # (b) With no reservedQty attribute the full remainingQty counts as uncovered we-owe.
-        rows = [{"productId": PRODUCT, "remainingQty": 2}]
-        assert ledger._fold_qty(rows, "remainingQty", "WE_OWE#", subtract="reservedQty") == {PRODUCT: 2}
-
-    def test_fold_qty_owed_reserved_over_remaining_clamps_to_zero(self) -> None:
-        # (c) reservedQty beyond remainingQty must never drive the contribution negative.
-        rows = [{"productId": PRODUCT, "remainingQty": 1, "reservedQty": 4}]
-        assert ledger._fold_qty(rows, "remainingQty", "WE_OWE#", subtract="reservedQty") == {PRODUCT: 0}
+    def test_fold_qty_clamps_negative_quantities_at_zero(self) -> None:
+        # A corrupt or reversed row must never drive a folded total negative.
+        rows = [{"productId": PRODUCT, "remainingQty": -4}]
+        assert ledger._fold_qty(rows, "remainingQty", "ALLOC#") == {PRODUCT: 0}
 
     def test_fold_line_gaps_skips_empty_and_clamps(self) -> None:
         rows = [
@@ -449,9 +435,7 @@ class TestLedgerPureHelpers:
 
     def test_movement_row_filters_none_tags_and_maps_deltas(self) -> None:
         ctx: Dict[str, Any] = {"pk": LEDGER_PK, "ucId": UC_ID}
-        row = ledger._movement_row(
-            ctx, "mid-1", "RECEIPT", PRODUCT, (5, 0, 0, 0), JAN10, DB_CALLER, "idem-1", reason=None
-        )
+        row = ledger._movement_row(ctx, "mid-1", "RECEIPT", PRODUCT, (5, 0, 0), JAN10, DB_CALLER, "idem-1", reason=None)
         assert row["sk"] == f"MOV#{JAN10}#mid-1"
         assert row["movementType"] == "RECEIPT"
         assert row["physicalDelta"] == 5
@@ -462,7 +446,7 @@ class TestLedgerPureHelpers:
             "mid-2",
             "SCOUT_ISSUE",
             PRODUCT,
-            (-3, 0, 0, 3),
+            (-3, 0, 3),
             JAN20,
             DB_CALLER,
             "idem-2",
@@ -471,8 +455,9 @@ class TestLedgerPureHelpers:
         )
         assert tagged["profileId"] == PROFILE_ID
         assert tagged["reason"] == "why"
-        assert tagged["soldInPossessionDelta"] == 0
         assert tagged["councilOnOrderDelta"] == 0
+        # The We Owe sold-in-possession delta is gone from the movement shape.
+        assert "soldInPossessionDelta" not in tagged
 
     def test_ledger_condition_arc_variants(self) -> None:
         names: Dict[str, Any] = {}
@@ -738,13 +723,10 @@ class TestUnitCampaignInventory:
 
     def test_full_snapshot(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_balance(kernel=10, sold=2, council=3, version=5)
+        _seed_balance(kernel=10, council=3, version=5)
         _seed_custody(qty=4, version=2)
         _seed_custody(qty=1, version=1, product_id=GHOST_PRODUCT, profile_id="PROFILE#p2")
         _seed_alloc(remaining=3)
-        tables.unit_campaign_ledger.put_item(
-            Item={"pk": LEDGER_PK, "sk": f"WE_OWE#{PRODUCT}", "productId": PRODUCT, "remainingQty": 1}
-        )
         tables.orders.put_item(
             Item={
                 "campaignId": CAMPAIGN_ID,
@@ -761,21 +743,22 @@ class TestUnitCampaignInventory:
         widget = next(position for position in view["positions"] if position["productId"] == PRODUCT)
         assert widget["productName"] == "Widget"
         assert widget["kernelPhysicalQty"] == 10
-        assert widget["soldInPossessionQty"] == 2
-        assert widget["sellableKernelQty"] == 8
+        assert widget["sellableKernelQty"] == 10  # the physical stock in full
         assert widget["assignedOpenQty"] == 3
-        assert widget["unassignedKernelQty"] == 5
+        assert widget["unassignedKernelQty"] == 7
         assert widget["assignmentOverageQty"] == 0
         assert widget["withScoutQty"] == 4
         assert widget["totalUnitOwnedUndeliveredQty"] == 14
         assert widget["councilOnOrderQty"] == 3
         assert widget["unfulfilledIndividualQty"] == 3
-        assert widget["uncoveredWeOweQty"] == 1
-        assert widget["actualCouncilDemandQty"] == 4
+        assert widget["actualCouncilDemandQty"] == 3  # unfulfilled individual demand only
         assert widget["physicalStockCouncilNeed"] == 0
         assert widget["afterAssignmentsCouncilNeed"] == 0
         assert widget["version"] == 5
         assert widget["updatedAt"] == _SEED_TS
+        # The We Owe reserved-stock quantities are gone from the snapshot view.
+        assert "soldInPossessionQty" not in widget
+        assert "uncoveredWeOweQty" not in widget
         gadget = next(position for position in view["positions"] if position["productId"] == OTHER_PRODUCT)
         assert gadget["kernelPhysicalQty"] == 0
         assert gadget["version"] == 0
@@ -792,17 +775,6 @@ class TestUnitCampaignInventory:
         ghost = next(row for row in view["scoutCustody"] if row["productId"] == GHOST_PRODUCT)
         assert ghost["sellerName"] is None  # no profiles row behind PROFILE#p2
         assert ghost["productName"] == GHOST_PRODUCT  # not in the catalog: the id is the fallback name
-
-    def test_snapshot_we_owe_contribution_is_uncovered_after_reserved(self, dynamodb_table: Any) -> None:
-        # The owed fold subtracts reservedQty, so a WE_OWE row of 2 with 1 reserved
-        # surfaces as uncoveredWeOweQty 1 in the campaign snapshot.
-        _seed_full_stack()
-        tables.unit_campaign_ledger.put_item(
-            Item={"pk": LEDGER_PK, "sk": f"WE_OWE#{PRODUCT}", "productId": PRODUCT, "remainingQty": 2, "reservedQty": 1}
-        )
-        view = _call("unitCampaignInventory", {"unitCampaignId": UC_ID})
-        widget = next(position for position in view["positions"] if position["productId"] == PRODUCT)
-        assert widget["uncoveredWeOweQty"] == 1
 
     def test_snapshot_without_ledger_rows_or_basis(self, dynamodb_table: Any) -> None:
         _seed_metadata(basis=None)
@@ -872,6 +844,30 @@ class TestInventoryMovements:
         assert "pk" not in items[0]
         assert "sk" not in items[0]
         assert items[0]["occurredAt"] == JAN10
+
+    def test_retired_movement_types_skipped_and_legacy_delta_stripped(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_movement(JAN10, movement_id="legacy-retired", movement_type="WE_OWE_RESERVE")
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": f"MOV#{JAN20}#legacy-delta",
+                "movementId": "legacy-delta",
+                "unitCampaignId": UC_ID,
+                "productId": PRODUCT,
+                "movementType": "RECEIPT",
+                "physicalDelta": 2,
+                "soldInPossessionDelta": 0,
+                "councilOnOrderDelta": 0,
+                "custodyDelta": 0,
+                "occurredAt": JAN20,
+                "actorAccountId": f"ACCOUNT#{SUB}",
+                "idempotencyKey": "k-legacy",
+            }
+        )
+        items = _call("inventoryMovements", {"unitCampaignId": UC_ID})["items"]
+        assert [item["movementId"] for item in items] == ["legacy-delta"]
+        assert "soldInPossessionDelta" not in items[0]
 
     def test_multi_page_collection_with_filters(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
@@ -1000,7 +996,6 @@ class TestRecordInventoryReceipt:
         view = ops.record_inventory_receipt(_receipt_input(quantity=5, key="receipt-1"), SUB)
         assert view["kernelPhysicalQty"] == 5
         assert view["version"] == 1
-        assert view["soldInPossessionQty"] == 0
         assert view["productName"] == "Widget"
         _assert_canonical_ts(view["updatedAt"])
         row = _ledger_row(f"BAL#{PRODUCT}")
@@ -1024,11 +1019,11 @@ class TestRecordInventoryReceipt:
 
     def test_existing_row_increments(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_balance(kernel=10, sold=2, version=3)
+        _seed_balance(kernel=10, council=3, version=3)
         view = ops.record_inventory_receipt(_receipt_input(quantity=5, key="receipt-2"), SUB)
         assert view["kernelPhysicalQty"] == 15
         assert view["version"] == 4
-        assert view["soldInPossessionQty"] == 2  # the other balances ride along untouched
+        assert view["councilOnOrderQty"] == 3  # the other balances ride along untouched
         row = _ledger_row(f"BAL#{PRODUCT}")
         assert row is not None
         assert row["kernelPhysicalQty"] == 15
@@ -1060,11 +1055,11 @@ class TestRecordInventoryReceipt:
 
 
 class TestAdjustInventory:
-    """adjustInventory: signed deltas, the reason gate, and both sold-in-possession floors."""
+    """adjustInventory: signed deltas, the reason gate, and the zero floor."""
 
     def test_positive_delta(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_balance(kernel=10, sold=0, version=2)
+        _seed_balance(kernel=10, version=2)
         view = ops.adjust_inventory(_adjust_input(delta=5, key="adjust-1"), SUB)
         assert view["kernelPhysicalQty"] == 15
         assert view["version"] == 3
@@ -1075,26 +1070,17 @@ class TestAdjustInventory:
 
     def test_negative_delta_within_floor(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         view = ops.adjust_inventory(_adjust_input(delta=-4, key="adjust-2"), SUB)
         assert view["kernelPhysicalQty"] == 6
         assert view["version"] == 2
         movement = _movement_rows()[0]
         assert movement["physicalDelta"] == -4
 
-    def test_domain_floor_at_sold_in_possession(self, dynamodb_table: Any) -> None:
-        _seed_full_stack()
-        _seed_balance(kernel=10, sold=8, version=1)
-        error = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: ops.adjust_inventory(_adjust_input(delta=-5, key="adjust-3"), SUB)
-        )
-        assert "sold-in-possession" in error.message
-
     def test_domain_floor_at_zero(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        # A negative sold-in-possession balance lets the physical floor be the
-        # binding one: -2 clears the sold bound (-3) but is still negative.
-        _seed_balance(kernel=3, sold=-3, version=1)
+        # Physical stock is the only floor left: 3 - 5 = -2 drops below zero.
+        _seed_balance(kernel=3, version=1)
         error = _expect_app_error(
             ErrorCode.CONFLICT, lambda: ops.adjust_inventory(_adjust_input(delta=-5, key="adjust-4"), SUB)
         )
@@ -1131,14 +1117,14 @@ class TestAdjustInventory:
 
     def test_atomic_floor_refuses_a_concurrent_drop(self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         _seed_full_stack()
-        _seed_balance(kernel=3, sold=0, version=1)
+        _seed_balance(kernel=3, version=1)
         real_read = ledger._read_balance
         reads = {"count": 0}
 
         def stale_first_read(pk: str, product_id: str) -> Dict[str, Any]:
             reads["count"] += 1
             if reads["count"] == 1:  # the domain check reads a stale, larger balance
-                return {"kernelPhysicalQty": 10, "soldInPossessionQty": 0}
+                return {"kernelPhysicalQty": 10}
             return real_read(pk, product_id)
 
         monkeypatch.setattr(ledger, "_read_balance", stale_first_read)
@@ -1151,7 +1137,7 @@ class TestAdjustInventory:
 
     def test_replay_returns_the_stored_view(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_balance(kernel=5, sold=0, version=1)
+        _seed_balance(kernel=5, version=1)
         args = _adjust_input(delta=-5, key="adjust-replay")
         first = ops.adjust_inventory(args, SUB)
         second = ops.adjust_inventory(args, SUB)
@@ -1216,7 +1202,7 @@ class TestIssueStockToScout:
     def test_first_issue_creates_the_custody_row(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         view = ops.issue_stock_to_scout(_issue_input(quantity=3, key="issue-1"), SUB)
         assert view["unitCampaignId"] == UC_ID
         assert view["profileId"] == PROFILE_ID
@@ -1247,7 +1233,7 @@ class TestIssueStockToScout:
     def test_second_issue_increments_the_existing_row(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         _seed_custody(qty=2, version=1)
         view = ops.issue_stock_to_scout(_issue_input(quantity=3, key="issue-2"), SUB)
         assert view["withScoutQty"] == 5
@@ -1321,31 +1307,31 @@ class TestIssueStockToScout:
     def test_over_unassigned_kernel_conflicts(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         _seed_alloc(remaining=8)  # 10 sellable, 8 already assigned -> 2 unassigned
         error = _expect_app_error(
             ErrorCode.CONFLICT, lambda: ops.issue_stock_to_scout(_issue_input(quantity=3, key="issue-9"), SUB)
         )
         assert "Cannot issue more stock" in error.message
 
-    def test_negative_sellable_balance_clamps_to_zero(self, dynamodb_table: Any) -> None:
+    def test_zero_stock_conflicts(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=2, sold=5, version=1)  # sellable is -3; the unassigned floor clamps at 0
+        _seed_balance(kernel=0, version=1)  # nothing on hand; the unassigned floor clamps at 0
         error = _expect_app_error(
             ErrorCode.CONFLICT, lambda: ops.issue_stock_to_scout(_issue_input(quantity=1, key="issue-10"), SUB)
         )
         assert "Cannot issue more stock" in error.message
 
-    def test_atomic_sold_floor_refuses_a_concurrent_draw(
+    def test_atomic_zero_floor_refuses_a_concurrent_draw(
         self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=10, sold=8, version=1)
+        _seed_balance(kernel=3, version=1)
         # The domain check sees room (an inflated unassigned count), but the balance
-        # snapshot's sold floor still binds at commit time.
-        stale = {"kernelPhysicalQty": 10, "soldInPossessionQty": 8, "version": 1}
+        # snapshot's zero floor still binds at commit time.
+        stale = {"kernelPhysicalQty": 3, "version": 1}
         monkeypatch.setattr(ledger, "_unassigned_kernel", lambda ctx, product_id: (100, stale))
         error = _expect_app_error(
             ErrorCode.CONFLICT, lambda: ops.issue_stock_to_scout(_issue_input(quantity=5, key="issue-11"), SUB)
@@ -1361,7 +1347,7 @@ class TestIssueStockToScout:
         issue with CONFLICT, leaving the balance and custody rows untouched."""
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         real_read = ledger._read_balance
 
         def read_then_bump(pk: str, product_id: str) -> Dict[str, Any]:
@@ -1710,14 +1696,14 @@ class TestIssueStockBatchToScout:
         )
         assert "exceeds the unassigned kernel balance" in error.message
 
-    def test_atomic_sold_floor_refuses_a_concurrent_draw(
+    def test_atomic_zero_floor_refuses_a_concurrent_draw(
         self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The domain check sees room (an inflated unassigned count), but the
-        # balance snapshot's sold floor still binds at commit time.
+        # balance snapshot's zero floor still binds at commit time.
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=10, sold=8, version=1)
+        _seed_balance(kernel=3, version=1)
         monkeypatch.setattr(batch_ops, "_unassigned_by_product", lambda balances, alloc: {PRODUCT: 100})
         error = _expect_app_error(
             ErrorCode.CONFLICT,
@@ -1728,7 +1714,7 @@ class TestIssueStockBatchToScout:
         assert error.message == "Concurrent modification conflict"
         row = _ledger_row(f"BAL#{PRODUCT}")
         assert row is not None
-        assert row["kernelPhysicalQty"] == 10
+        assert row["kernelPhysicalQty"] == 3  # the rejected issue never landed
         assert _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}") is None
         assert _movement_rows() == []
         assert _idem_marker("issueStockBatchToScout", "batch-issue-13") is None
@@ -1740,7 +1726,7 @@ class TestIssueStockBatchToScout:
         reject the issue with CONFLICT, leaving the balance and custody rows untouched."""
         _seed_full_stack()
         _seed_member()
-        _seed_balance(kernel=10, sold=0, version=1)
+        _seed_balance(kernel=10, version=1)
         real_prefix_rows = ledger._prefix_rows
 
         def prefix_then_bump(pk: str, prefix: str) -> List[Dict[str, Any]]:

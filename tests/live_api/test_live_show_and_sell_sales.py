@@ -1,21 +1,17 @@
 """Live-API security & numerical-oracle contracts for Show & Sell sales.
 
-Slice 5 of the Show & Sell rebuild: sales, We Owe obligations, and
-finalization. Three contract groups, each pinned against the deployed stack:
+Slice 5 of the Show & Sell rebuild: sales and finalization. Three contract
+groups, each pinned against the deployed stack:
 
 * **Tenant isolation** — every Slice 5 query/mutation re-reads the unit admin
-  grant before touching an event, a sale, an obligation, or a finalization, so
-  a contributor or readonly caller with no grant is denied (the unit-admin
+  grant before touching an event, a sale, or a finalization, so a contributor or readonly caller with no grant is denied (the unit-admin
   gate answers NOT_FOUND for callers without a grant; a hardened stack may surface
   FORBIDDEN/UNAUTHORIZED — all three count as denials) and no denied write may
   move the event's optimistic-lock version.
-* **We Owe & sale revisions** — We Owe quantity on a We-Owe-disabled event is
-  a CONFLICT; a custom payment method's snapshot is immutable once a sale
-  carries it; a correction appends one revision and freezes the pre-correction
-  buyer snapshot; reserve/fulfill moves move kernel stock exactly as the
-  planner says (RESERVED_KERNEL spends the reserve, COUNCIL_DIRECT touches
-  nothing); voiding a sale whose obligation is partially fulfilled is a
-  CONFLICT; voiding a plain sale restores its stock.
+* **Sale revisions & payment snapshots** — a custom payment method's snapshot
+  is immutable once a sale carries it; a correction appends one revision and
+  freezes the pre-correction buyer snapshot; an OTHER payment sale snapshots
+  its free-text details; voiding a plain sale restores its stock.
 * **Cash, rounding, reductions, reopen** — cash reconciliation refuses an
   unexplained adjustment or unexplained discrepancy (INVALID_INPUT) and
   records ``discrepancyCents == -100``; a $100 pool over three scouts splits
@@ -38,9 +34,9 @@ directly in DynamoDB and confirm work through the real mutation (ENDED allows
 it).
 
 Teardown is zero-Scan: every tracked partition (unit, unit campaign, join
-code, membership guard, scout commitment, event lookup, We Owe lookup) is
-swept with base-table Query + DeleteItem, then the scout profiles and the
-catalog go through GraphQL. Failures warn, or hard-fail under
+code, membership guard, scout commitment, event lookup) is swept with
+base-table Query + DeleteItem, then the scout profiles and the catalog go
+through GraphQL. Failures warn, or hard-fail under
 ``LIVE_API_FAIL_ON_CLEANUP_ERROR=1`` — the same contract as ``resource_tracker``.
 """
 
@@ -68,16 +64,14 @@ from tests.live_api.client import (
 from tests.live_api.conftest import resolve_table_name
 
 # The partition-key prefixes the Show & Sell handlers actually write. A unit
-# campaign's ledger rows (events, slots, signups, allocations, sales, We Owe
-# obligations, movements) ride UC#<unitId>#<ucUuid>; event lookup pointers ride
-# EVENT_LOOKUP#<eventId>; We Owe lookup pointers ride WE_OWE_LOOKUP#<weOweId>;
-# scout commitment rows ride SCOUT_COMMIT#<profileId>.
+# campaign's ledger rows (events, slots, signups, allocations, sales,
+# movements) ride UC#<unitId>#<ucUuid>; event lookup pointers ride
+# EVENT_LOOKUP#<eventId>; scout commitment rows ride SCOUT_COMMIT#<profileId>.
 _UNIT_PK = "UNIT#"
 _LEDGER_PK = "UC#"
 _JOIN_CODE_PK = "JOIN#"
 _CAMPAIGN_JOIN_PK = "CAMPAIGN_JOIN#"
 _EVENT_LOOKUP_PK = "EVENT_LOOKUP#"
-_WE_OWE_LOOKUP_PK = "WE_OWE_LOOKUP#"
 _SCOUT_COMMIT_PK = "SCOUT_COMMIT#"
 
 # The contracts this module covers, on every class and test below.
@@ -137,12 +131,11 @@ def _expect_error(result: GraphQLResult, code: str) -> None:
     )
 
 
-def _line(product_id: str, immediate_qty: int, we_owe_qty: int) -> dict[str, Any]:
-    """One sale line input naming a catalog product and its quantities."""
+def _line(product_id: str, immediate_qty: int) -> dict[str, Any]:
+    """One sale line input naming a catalog product and its immediate quantity."""
     return {
         "productId": product_id,
         "immediateQty": immediate_qty,
-        "weOweQty": we_owe_qty,
     }
 
 
@@ -162,7 +155,6 @@ class _ShowSellResourceCleaner:
         self._scout_campaigns: set[str] = set()  # CAMPAIGN_JOIN# tracked
         self._scout_profiles: set[str] = set()  # SCOUT_COMMIT# tracked
         self._event_ids: set[str] = set()  # EVENT_LOOKUP# tracked
-        self._we_owe_ids: set[str] = set()  # WE_OWE_LOOKUP# tracked
         self._ddb: Any = None
 
     def track_unit(self, unit_id: str) -> None:
@@ -185,9 +177,6 @@ class _ShowSellResourceCleaner:
 
     def track_event(self, event_id: str) -> None:
         self._event_ids.add(event_id)
-
-    def track_we_owe(self, we_owe_id: str) -> None:
-        self._we_owe_ids.add(we_owe_id)
 
     def _table(self, table_name: str) -> Any:
         if self._ddb is None:
@@ -261,12 +250,9 @@ class _ShowSellResourceCleaner:
         for profile_id in self._scout_profiles:
             for pk in self._pk_candidates(_SCOUT_COMMIT_PK, profile_id):
                 failures.extend(self._purge_partition(pk))
-        # EVENT_LOOKUP# and WE_OWE_LOOKUP# locator pointers.
+        # EVENT_LOOKUP# locator pointers.
         for event_id in self._event_ids:
             for pk in self._pk_candidates(_EVENT_LOOKUP_PK, event_id):
-                failures.extend(self._purge_partition(pk))
-        for we_owe_id in self._we_owe_ids:
-            for pk in self._pk_candidates(_WE_OWE_LOOKUP_PK, we_owe_id):
                 failures.extend(self._purge_partition(pk))
         return failures
 
@@ -351,7 +337,6 @@ _RECEIPT = """mutation RecordInventoryReceipt($input: RecordInventoryReceiptInpu
   recordInventoryReceipt(input: $input) {
     productId
     kernelPhysicalQty
-    soldInPossessionQty
     sellableKernelQty
     assignedOpenQty
     unassignedKernelQty
@@ -364,7 +349,6 @@ _UNIT_CAMPAIGN_INVENTORY = """query UnitCampaignInventory($unitCampaignId: ID!) 
       productId
       productName
       kernelPhysicalQty
-      soldInPossessionQty
       sellableKernelQty
       assignedOpenQty
       unassignedKernelQty
@@ -382,7 +366,7 @@ _DELETE_CATALOG = """mutation DeleteCatalog($catalogId: ID!) {
 }"""
 
 # ---------------------------------------------------------------------------
-# Slice 5 documents: sales, We Owe, rounding draft, finalization, reopen
+# Slice 5 documents: sales, rounding draft, finalization, reopen
 # ---------------------------------------------------------------------------
 
 # The sale view every sale mutation returns; composed into the three sale
@@ -406,7 +390,6 @@ _SALE_FIELDS = """\
       productNameSnapshot
       unitPriceCentsSnapshot
       immediateQty
-      weOweQty
       subtotalCents
     }
     totalCents
@@ -422,7 +405,6 @@ _SALE_FIELDS = """\
       lineItems {
         productId
         immediateQty
-        weOweQty
         subtotalCents
       }
       totalCents
@@ -432,31 +414,6 @@ _SALE_FIELDS = """\
     voidedByAccountId
     voidedAt
     voidReason
-    version
-"""
-
-_OBLIGATION_FIELDS = """\
-    weOweId
-    saleId
-    productId
-    productNameSnapshot
-    unitPriceCentsSnapshot
-    buyerName
-    buyerPhone
-    buyerEmail
-    originalQty
-    fulfilledQty
-    cancelledQty
-    remainingQty
-    reservedQty
-    uncoveredQty
-    totalValueCents
-    status
-    closeReason
-    fulfillments {
-      quantity
-      source
-    }
     version
 """
 
@@ -521,56 +478,6 @@ _VOID_SALE = f"""mutation VoidShowAndSellSale($input: VoidShowAndSellSaleInput!)
 {_SALE_FIELDS}  }}
 }}"""
 
-_SET_WE_OWE_RESERVATION = """mutation SetWeOweReservation($input: SetWeOweReservationInput!) {
-  setWeOweReservation(input: $input) {
-    obligation {
-      weOweId
-      remainingQty
-      reservedQty
-      uncoveredQty
-      fulfilledQty
-      status
-      closeReason
-      version
-    }
-    position {
-      productId
-      productName
-      kernelPhysicalQty
-      soldInPossessionQty
-      sellableKernelQty
-      unassignedKernelQty
-    }
-  }
-}"""
-
-_FULFILL_WE_OWE = """mutation FulfillWeOwe($input: FulfillWeOweInput!) {
-  fulfillWeOwe(input: $input) {
-    obligation {
-      weOweId
-      remainingQty
-      reservedQty
-      uncoveredQty
-      fulfilledQty
-      status
-      closeReason
-      fulfillments {
-        quantity
-        source
-      }
-      version
-    }
-    position {
-      productId
-      productName
-      kernelPhysicalQty
-      soldInPossessionQty
-      sellableKernelQty
-      unassignedKernelQty
-    }
-  }
-}"""
-
 _ASSIGN_SHOW_AND_SELL_INVENTORY = """mutation AssignShowAndSellInventory($input: AssignShowAndSellInventoryInput!) {
   assignShowAndSellInventory(input: $input) {
     event {
@@ -590,7 +497,6 @@ _ASSIGN_SHOW_AND_SELL_INVENTORY = """mutation AssignShowAndSellInventory($input:
       productId
       productName
       kernelPhysicalQty
-      soldInPossessionQty
       sellableKernelQty
       assignedOpenQty
       unassignedKernelQty
@@ -613,7 +519,6 @@ _CREATE_SHOW_AND_SELL = """mutation CreateShowAndSell($input: CreateShowAndSellI
     status
     effectiveStatus
     version
-    weOweEnabled
     splitMethod
     startAt
     endAt
@@ -654,7 +559,6 @@ _FINALIZE_SHOW_AND_SELL = f"""mutation FinalizeShowAndSell($input: FinalizeShowA
       productId
       productName
       kernelPhysicalQty
-      soldInPossessionQty
       sellableKernelQty
       assignedOpenQty
       unassignedKernelQty
@@ -697,7 +601,6 @@ _SHOW_AND_SELL_DATASET = f"""query ShowAndSellDataset($showAndSellId: ID!, $fina
       status
       effectiveStatus
       version
-      weOweEnabled
       splitMethod
       startAt
       endAt
@@ -725,8 +628,6 @@ _SHOW_AND_SELL_DATASET = f"""query ShowAndSellDataset($showAndSellId: ID!, $fina
     }}
     sales {{
 {_SALE_FIELDS}    }}
-    weOweObligations {{
-{_OBLIGATION_FIELDS}    }}
     finalizationPreview {{
       wholePoolCents
       calculatedExpectedCashCents
@@ -746,7 +647,6 @@ _SHOW_AND_SELL_DATASET = f"""query ShowAndSellDataset($showAndSellId: ID!, $fina
         roundingCents
         totalCreditCents
       }}
-      openWeOweCount
       canFinalize
       blockingReasons
     }}
@@ -756,22 +656,6 @@ _SHOW_AND_SELL_DATASET = f"""query ShowAndSellDataset($showAndSellId: ID!, $fina
 {_FINALIZATION_FIELDS}    }}
   }}
 }}"""
-
-_UNIT_CAMPAIGN_WE_OWE_OBLIGATIONS = """query UnitCampaignWeOweObligations($unitCampaignId: ID!) {
-  unitCampaignWeOweObligations(unitCampaignId: $unitCampaignId) {
-    weOweId
-    status
-    closeReason
-    originalQty
-    fulfilledQty
-    remainingQty
-    reservedQty
-    buyerName
-    productId
-    totalValueCents
-    version
-  }
-}"""
 
 _UNIT_CAMPAIGN_CREDIT_SUMMARIES = """query UnitCampaignCreditSummaries($unitCampaignId: ID!) {
   unitCampaignCreditSummaries(unitCampaignId: $unitCampaignId) {
@@ -842,10 +726,6 @@ class _ShowSellStack:
         """One sale row from the event's dataset."""
         return next(row for row in self.dataset(event_id)["sales"] if row["saleId"] == sale_id)
 
-    def obligation(self, event_id: str, we_owe_id: str) -> dict[str, Any]:
-        """One We Owe obligation row from the event's dataset."""
-        return next(row for row in self.dataset(event_id)["weOweObligations"] if row["weOweId"] == we_owe_id)
-
     def positions(self) -> dict[str, dict[str, Any]]:
         """The unit campaign's inventory positions keyed by productId."""
         snapshot = expect_data(
@@ -866,18 +746,9 @@ class _ShowSellStack:
         )
         return {row["profileId"]: row["approvedAmountCents"] for row in rows}
 
-    def we_owe_obligations(self) -> list[dict[str, Any]]:
-        """Every We Owe obligation on the unit campaign (owner read)."""
-        return expect_data(
-            self.owner.execute(_UNIT_CAMPAIGN_WE_OWE_OBLIGATIONS, {"unitCampaignId": self.unit_campaign_id}),
-            "unitCampaignWeOweObligations",
-        )
-
     # -- seeding writes ------------------------------------------------------
 
-    def create_event(
-        self, *, we_owe_enabled: bool, start_hours_ago: int, end_hours_ago: int, location: str
-    ) -> dict[str, Any]:
+    def create_event(self, *, start_hours_ago: int, end_hours_ago: int, location: str) -> dict[str, Any]:
         """Create a past-window event; the effective status derives to ENDED."""
         event = expect_data(
             self.owner.execute(
@@ -889,7 +760,6 @@ class _ShowSellStack:
                         "startAt": _hours_ago(start_hours_ago),
                         "endAt": _hours_ago(end_hours_ago),
                         "splitMethod": "EQUAL",
-                        "weOweEnabled": we_owe_enabled,
                         "idempotencyKey": _idem(),
                     }
                 },
@@ -956,7 +826,7 @@ class _ShowSellStack:
         """The unit record's version, read fresh for the optimistic-lock guard."""
         return int(expect_data(self.owner.execute(_UNIT_QUERY, {"unitId": self.unit_id}), "unit")["version"])
 
-    # -- sales and We Owe writes (each re-reads its version guards) -----------
+    # -- sales writes (each re-reads its version guards) ----------------------
 
     def create_sale(
         self,
@@ -1039,43 +909,6 @@ class _ShowSellStack:
                     "idempotencyKey": _idem(),
                 }
             },
-        )
-
-    def set_reservation(self, event_id: str, we_owe_id: str, reserved_qty: int) -> dict[str, Any]:
-        """Reserve kernel stock for a We Owe obligation under its version guard."""
-        obligation_version = int(self.obligation(event_id, we_owe_id)["version"])
-        return expect_data(
-            self.owner.execute(
-                _SET_WE_OWE_RESERVATION,
-                {
-                    "input": {
-                        "weOweId": we_owe_id,
-                        "reservedQty": reserved_qty,
-                        "expectedVersion": obligation_version,
-                        "idempotencyKey": _idem(),
-                    }
-                },
-            ),
-            "setWeOweReservation",
-        )
-
-    def fulfill_we_owe(self, event_id: str, we_owe_id: str, quantity: int, source: str) -> dict[str, Any]:
-        """Deliver stock against a We Owe obligation under its version guard."""
-        obligation_version = int(self.obligation(event_id, we_owe_id)["version"])
-        return expect_data(
-            self.owner.execute(
-                _FULFILL_WE_OWE,
-                {
-                    "input": {
-                        "weOweId": we_owe_id,
-                        "quantity": quantity,
-                        "source": source,
-                        "expectedVersion": obligation_version,
-                        "idempotencyKey": _idem(),
-                    }
-                },
-            ),
-            "fulfillWeOwe",
         )
 
     def confirm_work(self, event_id: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1421,7 +1254,7 @@ class TestSalesSurfaceTenantIsolation:
     """Every Slice 5 sales-surface operation is grant-bound.
 
     Each Slice 5 query and mutation re-reads the unit-admin grant before it
-    touches an event, a sale, an obligation, or a finalization, so a
+    touches an event, a sale, or a finalization, so a
     contributor or readonly caller without a grant is denied — the gate
     answers NOT_FOUND for callers without a grant, and a hardened stack's
     FORBIDDEN/UNAUTHORIZED refusals count equally — and no denied call moves
@@ -1430,42 +1263,24 @@ class TestSalesSurfaceTenantIsolation:
 
     @pytest.mark.live_api
     @security_contract(*_CONTRACTS)
-    def test_non_admin_denied_on_sales_we_owe_and_finalization(self, show_sell_sales_stack: _ShowSellStack) -> None:
+    def test_non_admin_denied_on_sales_and_finalization(self, show_sell_sales_stack: _ShowSellStack) -> None:
         stack = show_sell_sales_stack
-        event = stack.create_event(
-            we_owe_enabled=True, start_hours_ago=4, end_hours_ago=1, location="Isolation Probe Field"
-        )
+        event = stack.create_event(start_hours_ago=4, end_hours_ago=1, location="Isolation Probe Field")
         event_id = str(event["showAndSellId"])
         stack.receipt(stack.chocolate_id, 4)
         stack.assign(event_id, stack.chocolate_id, 3)
-        sale1 = stack.create_sale(event_id, payment_method_code="CHECK", line_items=[_line(stack.chocolate_id, 1, 0)])
+        sale1 = stack.create_sale(event_id, payment_method_code="CHECK", line_items=[_line(stack.chocolate_id, 1)])
         sale1_id = str(sale1["saleId"])
-        # sale2's we-owe line opens the event's single obligation.
-        stack.create_sale(
-            event_id,
-            payment_method_code="CHECK",
-            line_items=[_line(stack.chocolate_id, 0, 1)],
-            buyer_name="Probe Buyer",
-        )
-        obligations = stack.dataset(event_id)["weOweObligations"]
-        assert len(obligations) == 1, f"sale2's we-owe line must create exactly one obligation: {obligations!r}"
-        obligation_id = str(obligations[0]["weOweId"])
 
         # The versions are read once: every probe below is denied, so no version
-        # moves across the 22 calls, and owner-fresh versions keep each probe's
+        # moves across the 16 calls, and owner-fresh versions keep each probe's
         # input well-formed even where a validation check could precede the
         # authz gate.
         event_version = stack.event_version(event_id)
         sale_version = int(stack.sale(event_id, sale1_id)["version"])
-        obligation_version = int(stack.obligation(event_id, obligation_id)["version"])
 
         probes: list[tuple[str, str, dict[str, Any]]] = [
             ("showAndSellDataset", _SHOW_AND_SELL_DATASET, {"showAndSellId": event_id}),
-            (
-                "unitCampaignWeOweObligations",
-                _UNIT_CAMPAIGN_WE_OWE_OBLIGATIONS,
-                {"unitCampaignId": stack.unit_campaign_id},
-            ),
             (
                 "unitCampaignCreditSummaries",
                 _UNIT_CAMPAIGN_CREDIT_SUMMARIES,
@@ -1478,7 +1293,7 @@ class TestSalesSurfaceTenantIsolation:
                     "input": {
                         "showAndSellId": event_id,
                         "paymentMethodCode": "CHECK",
-                        "lineItems": [_line(stack.chocolate_id, 1, 0)],
+                        "lineItems": [_line(stack.chocolate_id, 1)],
                         "expectedEventVersion": event_version,
                         "idempotencyKey": _idem(),
                     }
@@ -1492,7 +1307,7 @@ class TestSalesSurfaceTenantIsolation:
                         "showAndSellId": event_id,
                         "saleId": sale1_id,
                         "paymentMethodCode": "CHECK",
-                        "lineItems": [_line(stack.chocolate_id, 1, 0)],
+                        "lineItems": [_line(stack.chocolate_id, 1)],
                         "reason": "Probe correction",
                         "expectedSaleVersion": sale_version,
                         "expectedEventVersion": event_version,
@@ -1510,31 +1325,6 @@ class TestSalesSurfaceTenantIsolation:
                         "reason": "Probe void",
                         "expectedSaleVersion": sale_version,
                         "expectedEventVersion": event_version,
-                        "idempotencyKey": _idem(),
-                    }
-                },
-            ),
-            (
-                "setWeOweReservation",
-                _SET_WE_OWE_RESERVATION,
-                {
-                    "input": {
-                        "weOweId": obligation_id,
-                        "reservedQty": 1,
-                        "expectedVersion": obligation_version,
-                        "idempotencyKey": _idem(),
-                    }
-                },
-            ),
-            (
-                "fulfillWeOwe",
-                _FULFILL_WE_OWE,
-                {
-                    "input": {
-                        "weOweId": obligation_id,
-                        "quantity": 1,
-                        "source": "COUNCIL_DIRECT",
-                        "expectedVersion": obligation_version,
                         "idempotencyKey": _idem(),
                     }
                 },
@@ -1558,10 +1348,10 @@ class TestSalesSurfaceTenantIsolation:
                     "input": {
                         "showAndSellId": event_id,
                         # The event's only expected return (allocation 3 minus
-                        # the 2 sold), so the reconciliation is exact under any
-                        # check order; both sales are CHECK, so the cash pool is
+                        # the 1 sold), so the reconciliation is exact under any
+                        # check order; the sale is CHECK, so the cash pool is
                         # 0 and cash 0/0/0 reconciles with zero discrepancy.
-                        "returns": [{"productId": stack.chocolate_id, "actualReturnQty": 1}],
+                        "returns": [{"productId": stack.chocolate_id, "actualReturnQty": 2}],
                         "manualCashAdjustmentCents": 0,
                         "actualCashCents": 0,
                         "roundingAssignments": [],
@@ -1588,7 +1378,7 @@ class TestSalesSurfaceTenantIsolation:
                 },
             ),
         ]
-        assert len(probes) == 11, "the Slice 5 surface has exactly 11 grant-bound operations"
+        assert len(probes) == 8, "the Slice 5 surface has exactly 8 grant-bound operations"
 
         for caller in (stack.contributor, stack.readonly):
             for label, document, variables in probes:
@@ -1597,61 +1387,34 @@ class TestSalesSurfaceTenantIsolation:
         # No denied call moved any optimistic-lock version.
         assert stack.event_version(event_id) == event_version
         assert int(stack.sale(event_id, sale1_id)["version"]) == sale_version
-        assert int(stack.obligation(event_id, obligation_id)["version"]) == obligation_version
 
 
 @pytest.mark.live_api
 @security_contract(*_CONTRACTS)
-class TestWeOweSalesAndPaymentSnapshots:
-    """We Owe sales, payment snapshots, corrections, and void boundaries.
+class TestSaleRevisionsAndPaymentSnapshots:
+    """Sale revisions, payment snapshots, and void boundaries.
 
-    Scenario contracts SS-SM-07/08: a We Owe quantity on a We-Owe-disabled
-    event is a CONFLICT; a custom payment method's snapshot is frozen once a
-    sale carries it, so renaming the method later must not rewrite history;
-    a correction appends exactly one prior revision carrying the
-    pre-correction buyer snapshot; reserve/fulfill moves move kernel stock
-    exactly as the planner says (RESERVED_KERNEL spends the reserve,
-    COUNCIL_DIRECT touches nothing); voiding a sale whose obligation is only
-    partially fulfilled is a CONFLICT, while voiding a plain sale restores
-    its stock.
+    Scenario contract SS-SM-08: a custom payment method's snapshot is frozen
+    once a sale carries it, so renaming the method later must not rewrite
+    history; a correction appends exactly one prior revision carrying the
+    pre-correction buyer snapshot; an OTHER payment sale snapshots its
+    free-text details; voiding a plain sale restores its stock.
     """
 
     @pytest.mark.live_api
     @security_contract(*_CONTRACTS)
-    def test_sales_we_owe_other_payment_and_rename_immutability(self, show_sell_sales_stack: _ShowSellStack) -> None:
+    def test_sales_other_payment_and_rename_immutability(self, show_sell_sales_stack: _ShowSellStack) -> None:
         stack = show_sell_sales_stack
-        disabled = stack.create_event(
-            we_owe_enabled=False, start_hours_ago=4, end_hours_ago=1, location="Disabled Event Field"
-        )
-        disabled_id = str(disabled["showAndSellId"])
-        owe = stack.create_event(we_owe_enabled=True, start_hours_ago=4, end_hours_ago=1, location="We Owe Field")
-        owe_id = str(owe["showAndSellId"])
-        # Receipt 5, assign 4: one unit stays in unassigned kernel stock so
-        # the reservation below has something to reserve.
+        event = stack.create_event(start_hours_ago=4, end_hours_ago=1, location="Payment Snapshot Field")
+        event_id = str(event["showAndSellId"])
+        # Receipt 5, assign 4: the immediate sales below draw from the
+        # assigned stock while physical stock counts every received unit.
         stack.receipt(stack.chocolate_id, 5)
         stack.receipt(stack.butter_id, 2)
-        stack.assign(owe_id, stack.chocolate_id, 4)
-        stack.assign(owe_id, stack.butter_id, 2)
+        stack.assign(event_id, stack.chocolate_id, 4)
+        stack.assign(event_id, stack.butter_id, 2)
 
-        # SS-SM-07: a We Owe quantity on a We-Owe-disabled event is a CONFLICT
-        # ("We Owe is disabled for this Show & Sell"). The disabled event holds
-        # no allocation, so an allocation-coverage check would CONFLICT too —
-        # whichever check runs first, the probe lands on CONFLICT.
-        oversell = stack.owner.execute(
-            _CREATE_SALE,
-            {
-                "input": {
-                    "showAndSellId": disabled_id,
-                    "paymentMethodCode": "CHECK",
-                    "lineItems": [_line(stack.chocolate_id, 1, 2)],
-                    "expectedEventVersion": stack.event_version(disabled_id),
-                    "idempotencyKey": _idem(),
-                }
-            },
-        )
-        _expect_error(oversell, "CONFLICT")
-
-        sale1 = stack.create_sale(owe_id, payment_method_code="CHECK", line_items=[_line(stack.chocolate_id, 1, 0)])
+        sale1 = stack.create_sale(event_id, payment_method_code="CHECK", line_items=[_line(stack.chocolate_id, 1)])
         sale1_id = str(sale1["saleId"])
         assert sale1["totalCents"] == _CHOCOLATE_PRICE_CENTS
         assert sale1["paymentMethodSnapshot"]["methodCode"] == "CHECK"
@@ -1661,42 +1424,31 @@ class TestWeOweSalesAndPaymentSnapshots:
         venmo = stack.upsert_payment_method("Venmo")
         venmo_id = str(venmo["paymentMethodId"])
 
-        # An immediate + owed sale under the custom method: the owed quantity
-        # opens one obligation carrying the buyer's snapshot.
+        # An immediate sale under the custom method.
         sale2 = stack.create_sale(
-            owe_id,
+            event_id,
             payment_method_code=venmo_id,
-            line_items=[_line(stack.chocolate_id, 1, 2)],
+            line_items=[_line(stack.chocolate_id, 1)],
             buyer_name="Quinn",
         )
         sale2_id = str(sale2["saleId"])
-        assert sale2["totalCents"] == 3 * _CHOCOLATE_PRICE_CENTS  # 1 immediate + 2 owed, $25 each
+        assert sale2["totalCents"] == _CHOCOLATE_PRICE_CENTS
         assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 3
-        obligation = next(row for row in stack.dataset(owe_id)["weOweObligations"] if row["saleId"] == sale2_id)
-        obligation_id = str(obligation["weOweId"])
-        assert obligation["buyerName"] == "Quinn"
-        assert obligation["buyerPhone"] is None
-        assert obligation["buyerEmail"] is None
-        assert obligation["originalQty"] == 2
-        assert obligation["fulfilledQty"] == 0
-        assert obligation["remainingQty"] == 2
-        assert obligation["status"] == "OPEN"
-        assert obligation["totalValueCents"] == 2 * _CHOCOLATE_PRICE_CENTS
 
         # SS-SM-08: the payment-method snapshot is immutable — renaming the
         # method after the sale must not rewrite the sale's history.
         stack.upsert_payment_method("Venmo Renamed", payment_method_id=venmo_id)
-        reloaded_sale2 = stack.sale(owe_id, sale2_id)
+        reloaded_sale2 = stack.sale(event_id, sale2_id)
         assert reloaded_sale2["paymentMethodSnapshot"]["methodCode"] == venmo_id
         assert reloaded_sale2["paymentMethodSnapshot"]["displayName"] == "Venmo"
 
         # A correction appends one revision and freezes the pre-correction
         # buyer snapshot (sale1 was recorded without a buyer name).
         corrected = stack.correct_sale(
-            owe_id,
+            event_id,
             sale1_id,
             payment_method_code="CHECK",
-            line_items=[_line(stack.chocolate_id, 1, 0)],
+            line_items=[_line(stack.chocolate_id, 1)],
             buyer_name="Renamed Buyer",
             reason="Buyer name corrected at the register",
         )
@@ -1708,43 +1460,11 @@ class TestWeOweSalesAndPaymentSnapshots:
         assert prior["paymentMethodSnapshot"]["methodCode"] == "CHECK"
         assert corrected["buyerName"] == "Renamed Buyer"
 
-        # Reserving kernel stock spends the reserve: the reserved unit leaves
-        # sellable stock and lands in sold-in-possession; physical stays put.
-        stack.set_reservation(owe_id, obligation_id, 1)
-        assert stack.obligation(owe_id, obligation_id)["reservedQty"] == 1
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 3
-        assert stack.position(stack.chocolate_id)["soldInPossessionQty"] == 1
-
-        # Fulfilling from the reserve delivers the reserved unit.
-        stack.fulfill_we_owe(owe_id, obligation_id, 1, "RESERVED_KERNEL")
-        mid = stack.obligation(owe_id, obligation_id)
-        assert mid["fulfilledQty"] == 1
-        assert mid["remainingQty"] == 1
-        assert mid["status"] == "OPEN"
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 2
-        assert stack.position(stack.chocolate_id)["soldInPossessionQty"] == 0
-
-        # Voiding a sale whose obligation is only partially fulfilled is a
-        # CONFLICT — the probe sits between the two fulfillments.
-        partial_void = stack.void_sale(owe_id, sale2_id, "Buyer returned the goods early")
-        _expect_error(partial_void, "CONFLICT")
-
-        # The council-direct fulfillment closes the obligation without touching
-        # kernel stock.
-        stack.fulfill_we_owe(owe_id, obligation_id, 1, "COUNCIL_DIRECT")
-        closed = stack.obligation(owe_id, obligation_id)
-        assert closed["fulfilledQty"] == 2
-        assert closed["remainingQty"] == 0
-        assert closed["status"] == "CLOSED"
-        assert closed["closeReason"] == "FULFILLED"
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 2
-        assert stack.position(stack.chocolate_id)["soldInPossessionQty"] == 0
-
         # An OTHER payment sale snapshots its free-text details.
         sale3 = stack.create_sale(
-            owe_id,
+            event_id,
             payment_method_code="OTHER",
-            line_items=[_line(stack.butter_id, 1, 0)],
+            line_items=[_line(stack.butter_id, 1)],
             other_details="Check number 4242",
         )
         sale3_id = str(sale3["saleId"])
@@ -1754,7 +1474,7 @@ class TestWeOweSalesAndPaymentSnapshots:
         assert stack.position(stack.butter_id)["kernelPhysicalQty"] == 1
 
         # Voiding a plain sale restores its stock.
-        voided = expect_data(stack.void_sale(owe_id, sale3_id, "Buyer paid in a later visit"), "voidShowAndSellSale")
+        voided = expect_data(stack.void_sale(event_id, sale3_id, "Buyer paid in a later visit"), "voidShowAndSellSale")
         assert voided["status"] == "VOIDED"
         assert voided["voidReason"] == "Buyer paid in a later visit"
         assert stack.position(stack.butter_id)["kernelPhysicalQty"] == 2
@@ -1785,21 +1505,13 @@ class TestCashRoundingReductionAndReopen:
     ) -> None:
         stack = show_sell_sales_stack
         first, middle, last = stack.scouts
-        cash_event = stack.create_event(
-            we_owe_enabled=False, start_hours_ago=8, end_hours_ago=7, location="Council Room"
-        )
+        cash_event = stack.create_event(start_hours_ago=8, end_hours_ago=7, location="Council Room")
         cash_id = str(cash_event["showAndSellId"])
-        credit_event = stack.create_event(
-            we_owe_enabled=False, start_hours_ago=7, end_hours_ago=6, location="Community Center"
-        )
+        credit_event = stack.create_event(start_hours_ago=7, end_hours_ago=6, location="Community Center")
         credit_id = str(credit_event["showAndSellId"])
-        morning_event = stack.create_event(
-            we_owe_enabled=True, start_hours_ago=5, end_hours_ago=3, location="Morning Market"
-        )
+        morning_event = stack.create_event(start_hours_ago=5, end_hours_ago=3, location="Morning Market")
         morning_id = str(morning_event["showAndSellId"])
-        afternoon_event = stack.create_event(
-            we_owe_enabled=False, start_hours_ago=2, end_hours_ago=1, location="Afternoon Fair"
-        )
+        afternoon_event = stack.create_event(start_hours_ago=2, end_hours_ago=1, location="Afternoon Fair")
         afternoon_id = str(afternoon_event["showAndSellId"])
 
         # SS-SM-07 cash reconciliation: an adjustment demands a reason, and a
@@ -1852,7 +1564,7 @@ class TestCashRoundingReductionAndReopen:
             [{"slotId": slot_id, "profileId": scout.profile_id, "actualMinutes": 30} for scout in stack.scouts],
         )
         assert len(work) == 3
-        sale = stack.create_sale(credit_id, payment_method_code="CASH", line_items=[_line(stack.chocolate_id, 4, 0)])
+        sale = stack.create_sale(credit_id, payment_method_code="CASH", line_items=[_line(stack.chocolate_id, 4)])
         assert sale["totalCents"] == 4 * _CHOCOLATE_PRICE_CENTS  # $100
         assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 0
 
@@ -1931,7 +1643,7 @@ class TestCashRoundingReductionAndReopen:
         assert reopened["finalization"]["finalizationId"] == finalized_v1["finalizationId"]
         assert reopened["finalization"]["versionNumber"] == 1
         after = stack.position(stack.chocolate_id)
-        for field in ("kernelPhysicalQty", "soldInPossessionQty", "assignedOpenQty", "unassignedKernelQty"):
+        for field in ("kernelPhysicalQty", "assignedOpenQty", "unassignedKernelQty"):
             assert after[field] == before[field], f"reopen moved {field}: {before[field]} -> {after[field]}"
         # Credits suspend to zero; the assertion is robust to rows being
         # removed outright or zeroed in place.
@@ -1994,7 +1706,7 @@ class TestCashRoundingReductionAndReopen:
         morning_sale = stack.create_sale(
             morning_id,
             payment_method_code="CHECK",
-            line_items=[_line(stack.chocolate_id, 2, 0)],
+            line_items=[_line(stack.chocolate_id, 2)],
             buyer_name="Nora Cash",
         )
         assert morning_sale["totalCents"] == 2 * _CHOCOLATE_PRICE_CENTS

@@ -139,7 +139,6 @@ const buildBoothPdfInput = (
   startAt: dataset.event.startAt,
   endAt: dataset.event.endAt,
   unitTimezone: dataset.unitTimezone,
-  weOweEnabled: dataset.event.weOweEnabled,
   catalogProducts: dataset.catalogProducts,
   paymentMethods: dataset.unitPaymentMethods,
   qrDataUrls,
@@ -170,7 +169,7 @@ const SaleSheetRow: React.FC<SaleSheetRowProps> = ({ sale }) => {
       )}
       {sale.lineItems.map((line) => (
         <Typography key={line.lineItemId} variant="caption" color="text.secondary">
-          {`${line.productNameSnapshot} × ${line.immediateQty + line.weOweQty} · ${formatCents(line.subtotalCents)}`}
+          {`${line.productNameSnapshot} × ${line.immediateQty} · ${formatCents(line.subtotalCents)}`}
         </Typography>
       ))}
     </Stack>

@@ -488,7 +488,6 @@ class TestCreateOrder:
         assert mov["actorAccountId"] == DB_CALLER
         assert mov["idempotencyKey"] == "order-4"
         assert mov["physicalDelta"] == 0
-        assert mov["soldInPossessionDelta"] == 0
         assert mov["councilOnOrderDelta"] == 0
         assert mov["sk"].startswith("MOV#")
         assert mov["movementId"] in mov["sk"]

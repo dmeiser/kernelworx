@@ -12,11 +12,11 @@
  * allocations and warnings stand alone; signups and participant signups
  * stand alone; opportunities embed slots and participant signups; sales
  * embed payment-method snapshots and sale lines (their revisions embed
- * both too); obligations embed their fulfillments; finalizations embed
+ * both too); finalizations embed
  * warnings; previews and credit summaries inline their entry lists. Every
  * document that spreads a fragment interpolates it inside its own `gql`
  * template literal, so Apollo Client never resolves an undefined fragment
- * (error #124). The inventory assignment, the we-owe mutations, and
+ * (error #124). The inventory assignment and
  * finalization borrow `INVENTORY_POSITION_FRAGMENT` from `./inventoryGraphql`
  * for the positions their results return.
  */
@@ -39,7 +39,7 @@ export const SHOW_AND_SELL_SLOT_FRAGMENT = gql`
 `;
 
 /**
- * A Show & Sell event with its slots, window, split method, and we-owe flag.
+ * A Show & Sell event with its slots, window, and split method.
  *
  * Deliberately frozen at the slice 3B field list: it does NOT select
  * `roundingDraft`, because slice 4 tests mock this exact fragment shape.
@@ -60,7 +60,6 @@ export const SHOW_AND_SELL_FRAGMENT = gql`
     status
     effectiveStatus
     splitMethod
-    weOweEnabled
     slots {
       ...ShowAndSellSlotFields
     }
@@ -155,7 +154,6 @@ export const SHOW_AND_SELL_OPPORTUNITY_FRAGMENT = gql`
     startAt
     endAt
     effectiveStatus
-    weOweEnabled
     catalogProducts {
       productId
       productName
@@ -179,7 +177,7 @@ export const SHOW_AND_SELL_OPPORTUNITY_FRAGMENT = gql`
 `;
 
 // ---------------------------------------------------------------------------
-// Slice 5 fragments: sales, we-owe obligations, and finalization
+// Slice 5 fragments: sales and finalization
 // ---------------------------------------------------------------------------
 
 /**
@@ -205,7 +203,6 @@ export const SHOW_AND_SELL_SALE_LINE_FRAGMENT = gql`
     productNameSnapshot
     unitPriceCentsSnapshot
     immediateQty
-    weOweQty
     subtotalCents
   }
 `;
@@ -255,49 +252,6 @@ export const SHOW_AND_SELL_SALE_FRAGMENT = gql`
     voidedByAccountId
     voidedAt
     voidReason
-    version
-    createdAt
-    updatedAt
-  }
-`;
-
-/**
- * A we-owe obligation: stock a buyer was promised at a sale but has not yet
- * received, with every fulfillment recorded against it.
- */
-export const WE_OWE_OBLIGATION_FRAGMENT = gql`
-  fragment WeOweObligationFields on WeOweObligation {
-    weOweId
-    unitId
-    unitCampaignId
-    showAndSellId
-    locationName
-    saleId
-    lineItemId
-    productId
-    productNameSnapshot
-    unitPriceCentsSnapshot
-    buyerName
-    buyerPhone
-    buyerEmail
-    originalQty
-    fulfilledQty
-    cancelledQty
-    remainingQty
-    reservedQty
-    uncoveredQty
-    totalValueCents
-    status
-    closeReason
-    fulfillments {
-      fulfillmentId
-      quantity
-      source
-      movementId
-      occurredAt
-      actorAccountId
-      note
-    }
     version
     createdAt
     updatedAt
@@ -385,7 +339,6 @@ export const SHOW_AND_SELL_FINALIZATION_PREVIEW_FRAGMENT = gql`
       roundingCents
       totalCreditCents
     }
-    openWeOweCount
     canFinalize
     blockingReasons
   }
@@ -458,13 +411,12 @@ export const SCOUT_CAMPAIGN_OPPORTUNITIES = gql`
   }
 `;
 
-/** The unit admin's full dataset for one event: the event, catalog, payment methods, allocations, signups, sales, obligations, preview, and finalization history. */
+/** The unit admin's full dataset for one event: the event, catalog, payment methods, allocations, signups, sales, preview, and finalization history. */
 export const SHOW_AND_SELL_DATASET = gql`
   ${SHOW_AND_SELL_FRAGMENT}
   ${EVENT_INVENTORY_ALLOCATION_FRAGMENT}
   ${SHOW_AND_SELL_SIGNUP_FRAGMENT}
   ${SHOW_AND_SELL_SALE_FRAGMENT}
-  ${WE_OWE_OBLIGATION_FRAGMENT}
   ${SHOW_AND_SELL_FINALIZATION_PREVIEW_FRAGMENT}
   ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
   query ShowAndSellDataset($showAndSellId: ID!, $finalizationVersion: Int) {
@@ -506,9 +458,6 @@ export const SHOW_AND_SELL_DATASET = gql`
       sales {
         ...ShowAndSellSaleFields
       }
-      weOweObligations {
-        ...WeOweObligationFields
-      }
       finalizationPreview {
         ...ShowAndSellFinalizationPreviewFields
       }
@@ -518,16 +467,6 @@ export const SHOW_AND_SELL_DATASET = gql`
       selectedFinalization {
         ...ShowAndSellFinalizationFields
       }
-    }
-  }
-`;
-
-/** Every we-owe obligation on a unit campaign, optionally restricted to one status. */
-export const UNIT_CAMPAIGN_WE_OWE_OBLIGATIONS = gql`
-  ${WE_OWE_OBLIGATION_FRAGMENT}
-  query UnitCampaignWeOweObligations($unitCampaignId: ID!, $status: WeOweStatus) {
-    unitCampaignWeOweObligations(unitCampaignId: $unitCampaignId, status: $status) {
-      ...WeOweObligationFields
     }
   }
 `;
@@ -556,7 +495,7 @@ export const CREATE_SHOW_AND_SELL = gql`
   }
 `;
 
-/** Edits a scheduled or active event's location, split method, or we-owe flag; returns the updated event. */
+/** Edits a scheduled or active event's location, window, or split method; returns the updated event. */
 export const UPDATE_SHOW_AND_SELL = gql`
   ${SHOW_AND_SELL_FRAGMENT}
   mutation UpdateShowAndSell($input: UpdateShowAndSellInput!) {
@@ -691,38 +630,6 @@ export const VOID_SHOW_AND_SELL_SALE = gql`
   mutation VoidShowAndSellSale($input: VoidShowAndSellSaleInput!) {
     voidShowAndSellSale(input: $input) {
       ...ShowAndSellSaleFields
-    }
-  }
-`;
-
-/** Sets the kernel stock reserved for a we-owe obligation; returns the updated obligation and the touched position. */
-export const SET_WE_OWE_RESERVATION = gql`
-  ${WE_OWE_OBLIGATION_FRAGMENT}
-  ${INVENTORY_POSITION_FRAGMENT}
-  mutation SetWeOweReservation($input: SetWeOweReservationInput!) {
-    setWeOweReservation(input: $input) {
-      obligation {
-        ...WeOweObligationFields
-      }
-      position {
-        ...InventoryPositionFields
-      }
-    }
-  }
-`;
-
-/** Delivers stock against a we-owe obligation, from the event's reserve or the council; returns the updated obligation and the touched position. */
-export const FULFILL_WE_OWE = gql`
-  ${WE_OWE_OBLIGATION_FRAGMENT}
-  ${INVENTORY_POSITION_FRAGMENT}
-  mutation FulfillWeOwe($input: FulfillWeOweInput!) {
-    fulfillWeOwe(input: $input) {
-      obligation {
-        ...WeOweObligationFields
-      }
-      position {
-        ...InventoryPositionFields
-      }
     }
   }
 `;

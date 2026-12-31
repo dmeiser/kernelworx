@@ -14,7 +14,6 @@ try:  # pragma: no cover
     from handlers import inventory_ledger_ops as ledger
     from handlers import show_and_sell_dataset_ops as dataset
     from handlers import show_and_sell_store as store
-    from handlers import show_and_sell_we_owe_ops as we_owe
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
     from utils import dynamodb, errors, ids, pagination
@@ -24,7 +23,6 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import show_and_sell_dataset_ops as dataset
     from ..handlers import show_and_sell_store as store
-    from ..handlers import show_and_sell_we_owe_ops as we_owe
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
     from ..utils import dynamodb, errors, ids, pagination
@@ -90,10 +88,10 @@ def _roster_views(pk: str, prefix: str, cache: Dict[str, Optional[str]]) -> Rows
 def _inventory_positions(bundle: Row, names: Dict[str, str]) -> Rows:
     """Every catalog product's InventoryPosition from the BAL# rows and demand sums."""
     balances = ledger._fold_rows(ledger._prefix_rows(bundle["pk"], ledger._BAL_PREFIX), ledger._BAL_PREFIX)
-    a, o, s, u = ledger._demand_sums(bundle)
+    a, s, u = ledger._demand_sums(bundle)
     positions: Rows = []
     for pid, name in names.items():
-        sums = {"assigned": a.get(pid, 0), "owed": o.get(pid, 0), "scout": s.get(pid, 0), "unfulfilled": u.get(pid, 0)}
+        sums = {"assigned": a.get(pid, 0), "scout": s.get(pid, 0), "unfulfilled": u.get(pid, 0)}
         positions.append(ledger._position_from(pid, name, balances.get(pid, {}), sums))
     return positions
 
@@ -112,20 +110,18 @@ def _event_core_views(pk: str, names: Dict[str, str], now: str, cache: Dict[str,
         events.sort(key=lambda view: view["startAt"])
         allocations = [store._allocation_view(row, names) for row in store._prefix_rows(pk, store._ALLOC_PREFIX)]
         signups = [store._signup_view(row) for row in store._prefix_rows(pk, store._SIGNUP_PREFIX)]
-        sales = [we_owe._sale_view(row) for row in store._prefix_rows(pk, we_owe._SALE_PREFIX)]
+        sales = [store._sale_view(row) for row in store._prefix_rows(pk, store._SALE_PREFIX)]
         sales.sort(key=lambda view: (view["saleAt"], view["saleId"]))
         return {"events": events, "allocations": allocations, "signups": signups, "sales": sales}
 
 
 def _event_late_views(pk: str) -> Dict[str, Rows]:
-    """Finalizations, we-owe obligations, and credit summaries of one unit campaign."""
+    """Finalizations and credit summaries of one unit campaign."""
     finalizations = [dataset._finalization_view(row) for row in store._prefix_rows(pk, dataset._FINAL_PREFIX)]
     finalizations.sort(key=lambda view: (str(view["showAndSellId"]), view["versionNumber"]))
-    owed = [we_owe._we_owe_view(row) for row in store._prefix_rows(pk, we_owe._WE_OWE_PREFIX)]
-    owed.sort(key=lambda view: (view["createdAt"], view["weOweId"]))
     credits = [dataset._credit_summary_view(row) for row in store._prefix_rows(pk, dataset._CREDIT_PREFIX)]
     credits.sort(key=lambda view: (str(view.get("sellerName") or ""), str(view["profileId"])))
-    return {"finalizations": finalizations, "weOweObligations": owed, "creditSummaries": credits}
+    return {"finalizations": finalizations, "creditSummaries": credits}
 
 
 def unit_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:

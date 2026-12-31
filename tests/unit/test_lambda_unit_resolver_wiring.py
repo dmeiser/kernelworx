@@ -102,15 +102,12 @@ EXPECTED_UNIT_FIELDS = {
         "signupScoutForShowAndSellSlot",
         "cancelShowAndSellSignup",
         "confirmShowAndSellWork",
-        # Slice 4: sales, we-owe, and finalization (3 queries + 8 mutations).
+        # Slice 4: sales and finalization (2 queries + 6 mutations).
         "showAndSellDataset",
-        "unitCampaignWeOweObligations",
         "unitCampaignCreditSummaries",
         "createShowAndSellSale",
         "correctShowAndSellSale",
         "voidShowAndSellSale",
-        "setWeOweReservation",
-        "fulfillWeOwe",
         "updateShowAndSellRoundingDraft",
         "finalizeShowAndSell",
         "reopenShowAndSell",

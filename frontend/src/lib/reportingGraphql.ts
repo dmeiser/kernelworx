@@ -8,7 +8,7 @@
  * reporting views, each a single snapshot instant: `unitCampaignDataset` is
  * the unit admin's full campaign report (unit, campaign, roster, inventory
  * and custody snapshots, every Show & Sell event with its allocations,
- * signups, sales, finalizations, we-owe obligations, and credit summaries),
+ * signups, sales, finalizations, and credit summaries),
  * `unitCampaignOrderLines` is its PII-redacted, paginated order history,
  * and `scoutCampaignDataset` is the participant-safe view of one seller
  * campaign (linkage, custody scopes, opportunities, commitments, approved
@@ -16,8 +16,8 @@
  *
  * Every document spreads the composable fragments from `./inventoryGraphql`
  * (inventory positions, scout custody balances) and `./showAndSellGraphql`
- * (events, allocations, signups, sales, finalizations, we-owe obligations,
- * credit summaries, and opportunities) and interpolates every fragment
+ * (events, allocations, signups, sales, finalizations, credit summaries,
+ * and opportunities) and interpolates every fragment
  * definition inside its own `gql` template literal, so Apollo Client never
  * resolves an undefined fragment (error #124). `SHOW_AND_SELL_FRAGMENT` is
  * deliberately frozen without `roundingDraft` (slice 4 tests mock that exact
@@ -43,7 +43,6 @@ import {
   SHOW_AND_SELL_OPPORTUNITY_FRAGMENT,
   SHOW_AND_SELL_SALE_FRAGMENT,
   SHOW_AND_SELL_SIGNUP_FRAGMENT,
-  WE_OWE_OBLIGATION_FRAGMENT,
 } from './showAndSellGraphql';
 
 /** The unit admin's full reporting dataset for one unit campaign, as of one snapshot instant. */
@@ -55,7 +54,6 @@ export const UNIT_CAMPAIGN_DATASET = gql`
   ${SHOW_AND_SELL_SIGNUP_FRAGMENT}
   ${SHOW_AND_SELL_SALE_FRAGMENT}
   ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
-  ${WE_OWE_OBLIGATION_FRAGMENT}
   ${SCOUT_CAMPAIGN_CREDIT_SUMMARY_FRAGMENT}
   query UnitCampaignDataset($unitCampaignId: ID!) {
     unitCampaignDataset(unitCampaignId: $unitCampaignId) {
@@ -116,9 +114,6 @@ export const UNIT_CAMPAIGN_DATASET = gql`
       }
       finalizations {
         ...ShowAndSellFinalizationFields
-      }
-      weOweObligations {
-        ...WeOweObligationFields
       }
       creditSummaries {
         ...ScoutCampaignCreditSummaryFields

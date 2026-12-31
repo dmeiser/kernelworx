@@ -253,7 +253,7 @@ export type GqlCampaignState =
   /** Public orders are enabled and the campaign is active. */
   | 'OK';
 
-/** Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Cancellation unwinds only the event's own stock and commitment state, so an event with active (non-voided) sales, open We Owe obligations, or stock return variance from a prior suspended finalization is refused with a CONFLICT: void the mistaken sales or finalize to settle real sales, fulfill or void the open obligations, and re-finalize a reopened event before cancelling it. */
+/** Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Cancellation unwinds only the event's own stock and commitment state, so an event with active (non-voided) sales or stock return variance from a prior suspended finalization is refused with a CONFLICT: void the mistaken sales or finalize to settle real sales, and re-finalize a reopened event before cancelling it. */
 export type GqlCancelShowAndSellInput = {
   /** The event version the caller read; the write is refused when it is stale. */
   expectedVersion: Scalars['Int']['input'];
@@ -493,8 +493,6 @@ export type GqlCreateShowAndSellInput = {
   startAt: Scalars['AWSDateTime']['input'];
   /** The unit campaign hosting the event. */
   unitCampaignId: Scalars['ID']['input'];
-  /** Whether the event reserves stock for we-owe obligations; omitted means false. */
-  weOweEnabled?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 /** Input for createShowAndSellSale. Records a sale at a Show & Sell event. */
@@ -793,22 +791,6 @@ export type GqlFulfillIndividualOrderLineInput = {
   unitCampaignId: Scalars['ID']['input'];
 };
 
-/** Input for fulfillWeOwe. Delivers stock against a we-owe obligation, from the event's reserve or directly from the council. */
-export type GqlFulfillWeOweInput = {
-  /** The obligation version the caller read; the write is refused when it is stale. */
-  expectedVersion: Scalars['Int']['input'];
-  /** A client-chosen key that makes the fulfillment idempotent across retries. */
-  idempotencyKey: Scalars['String']['input'];
-  /** A free-text note about the fulfillment, or null. */
-  note?: InputMaybe<Scalars['String']['input']>;
-  /** The quantity to fulfill. */
-  quantity: Scalars['Int']['input'];
-  /** Where the fulfilled stock comes from. */
-  source: GqlWeOweFulfillmentSource;
-  /** The obligation being fulfilled. */
-  weOweId: Scalars['ID']['input'];
-};
-
 /** One inventory movement recorded on a unit campaign's ledger. Movements are append-only: the ledger's positions are the sum of their deltas. */
 export type GqlInventoryMovement = {
   __typename?: 'InventoryMovement';
@@ -840,8 +822,6 @@ export type GqlInventoryMovement = {
   reason?: Maybe<Scalars['String']['output']>;
   /** The show-and-sell event the movement concerns, when event-keyed. */
   showAndSellId?: Maybe<Scalars['ID']['output']>;
-  /** Change to sold-in-possession stock (signed). */
-  soldInPossessionDelta: Scalars['Int']['output'];
   /** The unit campaign the movement belongs to. */
   unitCampaignId: Scalars['ID']['output'];
 };
@@ -888,13 +868,7 @@ export type GqlInventoryMovementType =
   /** Stock issued from the kernel stock into a scout's custody. */
   | 'SCOUT_ISSUE'
   /** Stock returned from a scout's custody back to the ledger. */
-  | 'SCOUT_RETURN'
-  /** A we-owe obligation fulfilled from its reserve. */
-  | 'WE_OWE_FULFILL'
-  /** A we-owe reserve released back to stock. */
-  | 'WE_OWE_RELEASE'
-  /** Stock reserved for the unit's outstanding we-owe obligations. */
-  | 'WE_OWE_RESERVE';
+  | 'SCOUT_RETURN';
 
 /** One product's inventory position on a unit campaign's ledger. Every quantity is an integer; the position is a derived snapshot, versioned so concurrent writers cannot lose an update. */
 export type GqlInventoryPosition = {
@@ -917,16 +891,12 @@ export type GqlInventoryPosition = {
   productId: Scalars['ID']['output'];
   /** The product's display name. */
   productName: Scalars['String']['output'];
-  /** Kernel physical stock sellable for assignments: kernelPhysicalQty - soldInPossessionQty. */
+  /** Kernel physical stock sellable for assignments; equals kernelPhysicalQty. */
   sellableKernelQty: Scalars['Int']['output'];
-  /** Kernel stock reserved for the unit's outstanding we-owe obligations (sold in possession). */
-  soldInPossessionQty: Scalars['Int']['output'];
   /** Total unit-owned stock not yet delivered to buyers. */
   totalUnitOwnedUndeliveredQty: Scalars['Int']['output'];
   /** Sellable kernel stock not covered by assignments, clamped at zero: max(0, sellableKernelQty - assignedOpenQty). */
   unassignedKernelQty: Scalars['Int']['output'];
-  /** We-owe obligations not yet covered by reserved stock. */
-  uncoveredWeOweQty: Scalars['Int']['output'];
   /** Individual (non-council) demand not yet fulfilled. */
   unfulfilledIndividualQty: Scalars['Int']['output'];
   /** When the position was last modified. */
@@ -1114,8 +1084,6 @@ export type GqlMutation = {
   finalizeShowAndSell: GqlFinalizeShowAndSellResult;
   /** Consume stock for one line of one order and record the fulfillment. Returns the updated order. */
   fulfillIndividualOrderLine: GqlUnitOrder;
-  /** Deliver stock against a we-owe obligation. Returns the updated obligation and the touched position. */
-  fulfillWeOwe: GqlWeOweMutationResult;
   /** Move multiple products from kernel stock into one scout's custody atomically. Returns the updated positions and custody balances. */
   issueStockBatchToScout: GqlIssueStockBatchToScoutResult;
   /** Move stock from the kernel stock into a scout's custody. Returns the updated custody balance. */
@@ -1150,8 +1118,6 @@ export type GqlMutation = {
   revokeUnitAccessGrant: Scalars['Boolean']['output'];
   /** Revoke a pending invite on a unit the caller administers. Returns true on success. */
   revokeUnitInvite: Scalars['Boolean']['output'];
-  /** Set the kernel stock reserved for a we-owe obligation. Returns the updated obligation and the touched position. */
-  setWeOweReservation: GqlWeOweMutationResult;
   /** Share a profile the caller owns directly with another account by email. Returns the created share. */
   shareProfileDirect: GqlShare;
   /** Sign one of the caller's profiles up for an event slot. Returns the participant-safe signup. */
@@ -1174,7 +1140,7 @@ export type GqlMutation = {
   updatePaymentMethod: GqlPaymentMethod;
   /** Update a seller profile the caller owns. Returns the updated profile. */
   updateSellerProfile: GqlSellerProfile;
-  /** Edit a Show & Sell event that is not FINALIZED or CANCELLED: its location, window (reschedule), split method, or we-owe flag. Rescheduling is refused with a CONFLICT for an event with finalization history, active sales, open We Owe obligations, or confirmed scout work when the move lands in the future; non-window edits stay open on every unlocked status. Returns the updated event. */
+  /** Edit a Show & Sell event that is not FINALIZED or CANCELLED: its location, window (reschedule), or split method. Rescheduling is refused with a CONFLICT for an event with finalization history, active sales, or confirmed scout work when the move lands in the future; non-window edits stay open on every unlocked status. Returns the updated event. */
   updateShowAndSell: GqlShowAndSell;
   /** Persist the event's draft rounding assignments before finalization. Returns the updated event. */
   updateShowAndSellRoundingDraft: GqlShowAndSell;
@@ -1395,11 +1361,6 @@ export type GqlMutation_FulfillIndividualOrderLineArgs = {
 };
 
 /** The root mutation object for the KernelWorx API. */
-export type GqlMutation_FulfillWeOweArgs = {
-  input: GqlFulfillWeOweInput;
-};
-
-/** The root mutation object for the KernelWorx API. */
 export type GqlMutation_IssueStockBatchToScoutArgs = {
   input: GqlIssueStockBatchToScoutInput;
 };
@@ -1482,11 +1443,6 @@ export type GqlMutation_RevokeUnitAccessGrantArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_RevokeUnitInviteArgs = {
   input: GqlRevokeUnitInviteInput;
-};
-
-/** The root mutation object for the KernelWorx API. */
-export type GqlMutation_SetWeOweReservationArgs = {
-  input: GqlSetWeOweReservationInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -2052,7 +2008,7 @@ export type GqlQuery = {
   scoutCampaignDataset: GqlScoutCampaignDataset;
   /** The Show & Sell events the caller's own seller campaign can participate in, as participant-safe opportunities, ordered by start time. Self-service: the caller must hold READ access to the campaign's profile, and events come from the unit campaign linked to it (empty list when there is no link). By default only events whose effective status is SCHEDULED (window not yet open) or ACTIVE (window open) are returned — the set of future slots; within them a scout can still self-service sign up for a slot whose start is ahead of now. includePast additionally returns events whose window has closed. CANCELLED events are never returned. */
   scoutCampaignOpportunities: Array<GqlShowAndSellOpportunity>;
-  /** The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, we-owe obligations, finalization preview, and finalization history. Pass finalizationVersion to select one finalization. */
+  /** The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, finalization preview, and finalization history. Pass finalizationVersion to select one finalization. */
   showAndSellDataset: GqlShowAndSellDataset;
   /** The unit admin's schedule view for one Show & Sell event: the event, its inventory allocations, and every signup. */
   showAndSellSchedule: GqlShowAndSellScheduleDetail;
@@ -2060,7 +2016,7 @@ export type GqlQuery = {
   unit?: Maybe<GqlUnit>;
   /** Every scout's credit summary on a seller campaign credited through the unit campaign's Show & Sell events. */
   unitCampaignCreditSummaries: Array<GqlScoutCampaignCreditSummary>;
-  /** The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries. */
+  /** The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, and credit summaries. */
   unitCampaignDataset: GqlUnitCampaignDataset;
   /** A unit campaign's full inventory snapshot: every product position plus every scout custody balance. */
   unitCampaignInventory: GqlUnitCampaignInventorySnapshot;
@@ -2070,8 +2026,6 @@ export type GqlQuery = {
   unitCampaignOrderLines: GqlUnitCampaignOrderLineConnection;
   /** The Show & Sell events scheduled on a unit campaign, ordered by start time. */
   unitCampaignShowAndSells: Array<GqlShowAndSell>;
-  /** Every we-owe obligation on a unit campaign, optionally filtered by status. */
-  unitCampaignWeOweObligations: Array<GqlWeOweObligation>;
   /** A pre-signed S3 GET URL for one of the unit's payment method QR codes. The caller must hold an access grant to the unit. */
   unitPaymentMethodQrDownloadUrl?: Maybe<Scalars['AWSURL']['output']>;
   /** The PII-redacted orders of one seller campaign within a unit campaign, for the unit admin's order list. */
@@ -2256,12 +2210,6 @@ export type GqlQuery_UnitCampaignOrderLinesArgs = {
 
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_UnitCampaignShowAndSellsArgs = {
-  unitCampaignId: Scalars['ID']['input'];
-};
-
-/** The root query object for the KernelWorx API. */
-export type GqlQuery_UnitCampaignWeOweObligationsArgs = {
-  status?: InputMaybe<GqlWeOweStatus>;
   unitCampaignId: Scalars['ID']['input'];
 };
 
@@ -2615,18 +2563,6 @@ export type GqlSellerProfileConnection = {
   profiles: Array<GqlSellerProfile>;
 };
 
-/** Input for setWeOweReservation. Sets the kernel stock reserved for a we-owe obligation. */
-export type GqlSetWeOweReservationInput = {
-  /** The obligation version the caller read; the write is refused when it is stale. */
-  expectedVersion: Scalars['Int']['input'];
-  /** A client-chosen key that makes the reservation idempotent across retries. */
-  idempotencyKey: Scalars['String']['input'];
-  /** The quantity of kernel stock to reserve for the obligation. */
-  reservedQty: Scalars['Int']['input'];
-  /** The obligation whose reservation is set. */
-  weOweId: Scalars['ID']['input'];
-};
-
 /** A grant of access to a seller profile, letting another account (the target) view and/or modify it. */
 export type GqlShare = {
   __typename?: 'Share';
@@ -2690,7 +2626,7 @@ export type GqlSharedProfile = {
   updatedAt: Scalars['AWSDateTime']['output'];
 };
 
-/** A Show & Sell event hosted by a unit campaign: a scheduled selling window with inventory allocations, slots, and scout signups. `effectiveStatus` derives the stored `status` from the event's time window; `splitMethod` and `weOweEnabled` mirror the unit campaign's settings. */
+/** A Show & Sell event hosted by a unit campaign: a scheduled selling window with inventory allocations, slots, and scout signups. `effectiveStatus` derives the stored `status` from the event's time window. */
 export type GqlShowAndSell = {
   __typename?: 'ShowAndSell';
   /** A street address for the location, or null. */
@@ -2731,11 +2667,9 @@ export type GqlShowAndSell = {
   updatedAt: Scalars['AWSDateTime']['output'];
   /** The event's version; concurrent writers cannot lose an update. */
   version: Scalars['Int']['output'];
-  /** Whether the event reserves stock for outstanding we-owe obligations. */
-  weOweEnabled: Scalars['Boolean']['output'];
 };
 
-/** The unit admin's full dataset for one Show & Sell event: the event, its allocations and signups, every sale, the we-owe obligations, the finalization preview, and the finalization history. */
+/** The unit admin's full dataset for one Show & Sell event: the event, its allocations and signups, every sale, the finalization preview, and the finalization history. */
 export type GqlShowAndSellDataset = {
   __typename?: 'ShowAndSellDataset';
   /** The event's inventory allocations. */
@@ -2770,8 +2704,6 @@ export type GqlShowAndSellDataset = {
   unitPaymentMethods: Array<GqlUnitPaymentMethodSummary>;
   /** The hosting unit's timezone, used to render times locally. */
   unitTimezone: Scalars['String']['output'];
-  /** Every we-owe obligation the event's sales created. */
-  weOweObligations: Array<GqlWeOweObligation>;
 };
 
 /** A Show & Sell finalization: the settled record of an event's sales, cash, returns, and scout credits. Suspending or superseding a finalization keeps the record for history. */
@@ -2830,8 +2762,6 @@ export type GqlShowAndSellFinalizationPreview = {
   canFinalize: Scalars['Boolean']['output'];
   /** Every product's expected return quantity. */
   expectedReturns: Array<GqlFinalizationExpectedReturn>;
-  /** The number of the event's we-owe obligations still open. */
-  openWeOweCount: Scalars['Int']['output'];
   /** Every scout's credit preview: base share, rounding, and total. */
   scoutPreviews: Array<GqlFinalizationScoutCredit>;
   /** How the pool would be divided among the scouts who signed up. */
@@ -2877,8 +2807,6 @@ export type GqlShowAndSellOpportunity = {
   unitPaymentMethods: Array<GqlUnitPaymentMethodSummary>;
   /** The hosting unit's timezone, used to render slot times locally. */
   unitTimezone: Scalars['String']['output'];
-  /** Whether this event allows We Owe sales (used to format the booth sales sheet). */
-  weOweEnabled: Scalars['Boolean']['output'];
 };
 
 /** A sale recorded at a Show & Sell event. Corrections append to `priorRevisions`; voiding sets `status` to VOIDED and records who voided it and why. */
@@ -2926,7 +2854,7 @@ export type GqlShowAndSellSale = {
   voidedByAccountId?: Maybe<Scalars['ID']['output']>;
 };
 
-/** One product line of a Show & Sell sale: the product, its price at sale time, and the quantities sold immediately versus owed. */
+/** One product line of a Show & Sell sale: the product, its price at sale time, and the quantity sold. */
 export type GqlShowAndSellSaleLine = {
   __typename?: 'ShowAndSellSaleLine';
   /** The quantity sold and paid immediately. */
@@ -2941,18 +2869,14 @@ export type GqlShowAndSellSaleLine = {
   subtotalCents: Scalars['Int']['output'];
   /** The product's unit price in cents at sale time. */
   unitPriceCentsSnapshot: Scalars['Int']['output'];
-  /** The quantity sold on we-owe (to be fulfilled later). */
-  weOweQty: Scalars['Int']['output'];
 };
 
-/** One product line in a sale input: which product, and how much is sold immediately versus owed. */
+/** One product line in a sale input: which product, and how much is sold. */
 export type GqlShowAndSellSaleLineInput = {
   /** The quantity sold and paid immediately. */
   immediateQty: Scalars['Int']['input'];
   /** The product to sell. */
   productId: Scalars['ID']['input'];
-  /** The quantity sold on we-owe (to be fulfilled later). */
-  weOweQty: Scalars['Int']['input'];
 };
 
 /** One recorded correction to a sale: the full sale state as it stood at the correction, kept as history on the sale. */
@@ -3194,7 +3118,7 @@ export type GqlUnitCampaign = {
   version: Scalars['Int']['output'];
 };
 
-/** The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries, all as of one snapshot instant. */
+/** The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, and credit summaries, all as of one snapshot instant. */
 export type GqlUnitCampaignDataset = {
   __typename?: 'UnitCampaignDataset';
   /** Every event's inventory allocations. */
@@ -3249,8 +3173,6 @@ export type GqlUnitCampaignDataset = {
   unitTimezone: Scalars['String']['output'];
   /** The scout unit type (for example Pack, Troop, Crew, Ship, Post). */
   unitType: Scalars['String']['output'];
-  /** Every we-owe obligation the campaign's sales created. */
-  weOweObligations: Array<GqlWeOweObligation>;
 };
 
 /** A unit campaign's full inventory snapshot: every position plus every scout custody balance. */
@@ -3600,7 +3522,7 @@ export type GqlUpdateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
-/** Input for updateShowAndSell. Edits a Show & Sell event that is not FINALIZED or CANCELLED. Non-window edits (location name, address, split method, we-owe flag) are allowed on any unlocked status. Rescheduling requires startAt and endAt together and is refused with a CONFLICT when: the event is REOPENED or still carries a finalization id (re-finalize it before moving its window); it has active (non-voided) sales or open We Owe obligations; or it moves into the future while a scout carries confirmed work (logged minutes or a confirmedAt stamp), because the confirmed work anchors the event's current window. When a reschedule proceeds: every slot shifts onto the new window preserving its local wall-clock times by shifting from the slot's OWN local date (a shift landing the slot's end at or before its start -- a DST fall-back collapse -- is CONFLICT; a wall time the zone does not carry on the new date is INVALID_INPUT; shifted slots bump their version while unchanged slots keep it); a slot falling outside the updated window, a scout double-booked across moved slots, and a moved slot whose new window is narrower than a confirmed signup's logged minutes each refuse the reschedule with CONFLICT; and the event's open stock allocations are rewritten onto the new window in the same transaction with each product's balance version linearized by a delta-0 CAS -- an allocation window pushing concurrent assignments past the sellable kernel stock is CONFLICT (sequential over-assignment only warns). */
+/** Input for updateShowAndSell. Edits a Show & Sell event that is not FINALIZED or CANCELLED. Non-window edits (location name, address, split method) are allowed on any unlocked status. Rescheduling requires startAt and endAt together and is refused with a CONFLICT when: the event is REOPENED or still carries a finalization id (re-finalize it before moving its window); it has active (non-voided) sales; or it moves into the future while a scout carries confirmed work (logged minutes or a confirmedAt stamp), because the confirmed work anchors the event's current window. When a reschedule proceeds: every slot shifts onto the new window preserving its local wall-clock times by shifting from the slot's OWN local date (a shift landing the slot's end at or before its start -- a DST fall-back collapse -- is CONFLICT; a wall time the zone does not carry on the new date is INVALID_INPUT; shifted slots bump their version while unchanged slots keep it); a slot falling outside the updated window, a scout double-booked across moved slots, and a moved slot whose new window is narrower than a confirmed signup's logged minutes each refuse the reschedule with CONFLICT; and the event's open stock allocations are rewritten onto the new window in the same transaction with each product's balance version linearized by a delta-0 CAS -- an allocation window pushing concurrent assignments past the sellable kernel stock is CONFLICT (sequential over-assignment only warns). */
 export type GqlUpdateShowAndSellInput = {
   /** The event's new street address, when changing it. */
   address?: InputMaybe<Scalars['String']['input']>;
@@ -3618,8 +3540,6 @@ export type GqlUpdateShowAndSellInput = {
   splitMethod?: InputMaybe<GqlSplitMethod>;
   /** The event's new window opening instant; required together with endAt when rescheduling. */
   startAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
-  /** Whether the event now reserves stock for we-owe obligations, when changing it. */
-  weOweEnabled?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 /** Input for updateShowAndSellRoundingDraft. Persists the event's draft rounding assignments before finalization. */
@@ -3729,112 +3649,6 @@ export type GqlVoidShowAndSellSaleInput = {
   /** The event owning the sale. */
   showAndSellId: Scalars['ID']['input'];
 };
-
-/** Why a we-owe obligation was closed. */
-export type GqlWeOweCloseReason =
-  /** The obligation's remaining quantity was cancelled. */
-  | 'CANCELLED'
-  /** The obligation's remaining quantity was fulfilled. */
-  | 'FULFILLED';
-
-/** One fulfillment of a we-owe obligation: stock delivered against the obligation, from the event's reserve or directly from the council. */
-export type GqlWeOweFulfillment = {
-  __typename?: 'WeOweFulfillment';
-  /** The account that recorded the fulfillment. */
-  actorAccountId: Scalars['ID']['output'];
-  /** The fulfillment's ID. */
-  fulfillmentId: Scalars['ID']['output'];
-  /** The inventory movement the fulfillment wrote, or null. */
-  movementId?: Maybe<Scalars['ID']['output']>;
-  /** A free-text note about the fulfillment, or null. */
-  note?: Maybe<Scalars['String']['output']>;
-  /** The instant the stock was delivered. */
-  occurredAt: Scalars['AWSDateTime']['output'];
-  /** The quantity fulfilled by this entry. */
-  quantity: Scalars['Int']['output'];
-  /** Where the fulfilled stock came from. */
-  source: GqlWeOweFulfillmentSource;
-};
-
-/** Where a we-owe fulfillment's stock came from. */
-export type GqlWeOweFulfillmentSource =
-  /** Stock sourced directly from the council on order. */
-  | 'COUNCIL_DIRECT'
-  /** Stock reserved from the unit campaign's kernel stock for the obligation. */
-  | 'RESERVED_KERNEL';
-
-/** The result of a we-owe mutation: the updated obligation and the inventory position its stock movement touched. */
-export type GqlWeOweMutationResult = {
-  __typename?: 'WeOweMutationResult';
-  /** The obligation after the mutation. */
-  obligation: GqlWeOweObligation;
-  /** The inventory position the mutation's stock movement touched. */
-  position: GqlInventoryPosition;
-};
-
-/** A we-owe obligation: stock a buyer was promised at a Show & Sell sale but has not yet received. Quantities track the original sale line against the fulfilled and cancelled entries. */
-export type GqlWeOweObligation = {
-  __typename?: 'WeOweObligation';
-  /** The buyer's email address, or null. */
-  buyerEmail?: Maybe<Scalars['String']['output']>;
-  /** The buyer's name. */
-  buyerName: Scalars['String']['output'];
-  /** The buyer's phone number, or null. */
-  buyerPhone?: Maybe<Scalars['String']['output']>;
-  /** The quantity cancelled so far. */
-  cancelledQty: Scalars['Int']['output'];
-  /** Why the obligation was closed, or null while it is open. */
-  closeReason?: Maybe<GqlWeOweCloseReason>;
-  /** The instant the obligation was created. */
-  createdAt: Scalars['AWSDateTime']['output'];
-  /** The quantity fulfilled so far. */
-  fulfilledQty: Scalars['Int']['output'];
-  /** Every fulfillment recorded against the obligation. */
-  fulfillments: Array<GqlWeOweFulfillment>;
-  /** The sale line item that created the obligation. */
-  lineItemId: Scalars['ID']['output'];
-  /** Where the sale took place (for example "Community center"). */
-  locationName: Scalars['String']['output'];
-  /** The quantity the sale line owes in total. */
-  originalQty: Scalars['Int']['output'];
-  /** The owed product's ID. */
-  productId: Scalars['ID']['output'];
-  /** The product's display name at sale time. */
-  productNameSnapshot: Scalars['String']['output'];
-  /** The quantity still to be fulfilled or cancelled. */
-  remainingQty: Scalars['Int']['output'];
-  /** The quantity reserved from kernel stock for the obligation. */
-  reservedQty: Scalars['Int']['output'];
-  /** The sale that created the obligation. */
-  saleId: Scalars['ID']['output'];
-  /** The Show & Sell event the obligation came from. */
-  showAndSellId: Scalars['ID']['output'];
-  /** Whether the obligation is still open or closed. */
-  status: GqlWeOweStatus;
-  /** The obligation's total value in cents. */
-  totalValueCents: Scalars['Int']['output'];
-  /** The quantity not covered by a reservation (remaining minus reserved). */
-  uncoveredQty: Scalars['Int']['output'];
-  /** The unit campaign hosting the sale. */
-  unitCampaignId: Scalars['ID']['output'];
-  /** The unit that owes the stock. */
-  unitId: Scalars['ID']['output'];
-  /** The product's unit price in cents at sale time. */
-  unitPriceCentsSnapshot: Scalars['Int']['output'];
-  /** The instant the obligation was last modified. */
-  updatedAt: Scalars['AWSDateTime']['output'];
-  /** The obligation's version; concurrent writers cannot lose an update. */
-  version: Scalars['Int']['output'];
-  /** The obligation's ID. */
-  weOweId: Scalars['ID']['output'];
-};
-
-/** Whether a we-owe obligation still expects stock to be delivered. */
-export type GqlWeOweStatus =
-  /** The obligation is closed: every quantity was fulfilled or cancelled. */
-  | 'CLOSED'
-  /** The obligation is open: some quantity remains to be fulfilled or cancelled. */
-  | 'OPEN';
 
 export type GqlSellerProfileFieldsFragment = {
   __typename?: 'SellerProfile';
@@ -5120,7 +4934,6 @@ export type GqlInventoryPositionFieldsFragment = {
   productId: string;
   productName: string;
   kernelPhysicalQty: number;
-  soldInPossessionQty: number;
   sellableKernelQty: number;
   assignedOpenQty: number;
   unassignedKernelQty: number;
@@ -5129,7 +4942,6 @@ export type GqlInventoryPositionFieldsFragment = {
   totalUnitOwnedUndeliveredQty: number;
   councilOnOrderQty: number;
   unfulfilledIndividualQty: number;
-  uncoveredWeOweQty: number;
   actualCouncilDemandQty: number;
   physicalStockCouncilNeed: number;
   afterAssignmentsCouncilNeed: number;
@@ -5157,7 +4969,6 @@ export type GqlInventoryMovementFieldsFragment = {
   productId: string;
   movementType: GqlInventoryMovementType;
   physicalDelta: number;
-  soldInPossessionDelta: number;
   councilOnOrderDelta: number;
   custodyDelta: number;
   profileId?: string | null | undefined;
@@ -5233,7 +5044,6 @@ export type GqlUnitCampaignInventoryQuery = {
       productId: string;
       productName: string;
       kernelPhysicalQty: number;
-      soldInPossessionQty: number;
       sellableKernelQty: number;
       assignedOpenQty: number;
       unassignedKernelQty: number;
@@ -5242,7 +5052,6 @@ export type GqlUnitCampaignInventoryQuery = {
       totalUnitOwnedUndeliveredQty: number;
       councilOnOrderQty: number;
       unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
       actualCouncilDemandQty: number;
       physicalStockCouncilNeed: number;
       afterAssignmentsCouncilNeed: number;
@@ -5287,7 +5096,6 @@ export type GqlInventoryMovementsQuery = {
       productId: string;
       movementType: GqlInventoryMovementType;
       physicalDelta: number;
-      soldInPossessionDelta: number;
       councilOnOrderDelta: number;
       custodyDelta: number;
       profileId?: string | null | undefined;
@@ -5360,7 +5168,6 @@ export type GqlRecordInventoryReceiptMutation = {
     productId: string;
     productName: string;
     kernelPhysicalQty: number;
-    soldInPossessionQty: number;
     sellableKernelQty: number;
     assignedOpenQty: number;
     unassignedKernelQty: number;
@@ -5369,7 +5176,6 @@ export type GqlRecordInventoryReceiptMutation = {
     totalUnitOwnedUndeliveredQty: number;
     councilOnOrderQty: number;
     unfulfilledIndividualQty: number;
-    uncoveredWeOweQty: number;
     actualCouncilDemandQty: number;
     physicalStockCouncilNeed: number;
     afterAssignmentsCouncilNeed: number;
@@ -5389,7 +5195,6 @@ export type GqlRecordInventoryReceiptsMutation = {
     productId: string;
     productName: string;
     kernelPhysicalQty: number;
-    soldInPossessionQty: number;
     sellableKernelQty: number;
     assignedOpenQty: number;
     unassignedKernelQty: number;
@@ -5398,7 +5203,6 @@ export type GqlRecordInventoryReceiptsMutation = {
     totalUnitOwnedUndeliveredQty: number;
     councilOnOrderQty: number;
     unfulfilledIndividualQty: number;
-    uncoveredWeOweQty: number;
     actualCouncilDemandQty: number;
     physicalStockCouncilNeed: number;
     afterAssignmentsCouncilNeed: number;
@@ -5418,7 +5222,6 @@ export type GqlAdjustInventoryMutation = {
     productId: string;
     productName: string;
     kernelPhysicalQty: number;
-    soldInPossessionQty: number;
     sellableKernelQty: number;
     assignedOpenQty: number;
     unassignedKernelQty: number;
@@ -5427,7 +5230,6 @@ export type GqlAdjustInventoryMutation = {
     totalUnitOwnedUndeliveredQty: number;
     councilOnOrderQty: number;
     unfulfilledIndividualQty: number;
-    uncoveredWeOweQty: number;
     actualCouncilDemandQty: number;
     physicalStockCouncilNeed: number;
     afterAssignmentsCouncilNeed: number;
@@ -5447,7 +5249,6 @@ export type GqlAdjustCouncilOnOrderMutation = {
     productId: string;
     productName: string;
     kernelPhysicalQty: number;
-    soldInPossessionQty: number;
     sellableKernelQty: number;
     assignedOpenQty: number;
     unassignedKernelQty: number;
@@ -5456,7 +5257,6 @@ export type GqlAdjustCouncilOnOrderMutation = {
     totalUnitOwnedUndeliveredQty: number;
     councilOnOrderQty: number;
     unfulfilledIndividualQty: number;
-    uncoveredWeOweQty: number;
     actualCouncilDemandQty: number;
     physicalStockCouncilNeed: number;
     afterAssignmentsCouncilNeed: number;
@@ -5498,7 +5298,6 @@ export type GqlIssueStockBatchToScoutMutation = {
       productId: string;
       productName: string;
       kernelPhysicalQty: number;
-      soldInPossessionQty: number;
       sellableKernelQty: number;
       assignedOpenQty: number;
       unassignedKernelQty: number;
@@ -5507,7 +5306,6 @@ export type GqlIssueStockBatchToScoutMutation = {
       totalUnitOwnedUndeliveredQty: number;
       councilOnOrderQty: number;
       unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
       actualCouncilDemandQty: number;
       physicalStockCouncilNeed: number;
       afterAssignmentsCouncilNeed: number;
@@ -5542,7 +5340,6 @@ export type GqlReturnStockFromScoutMutation = {
       productId: string;
       productName: string;
       kernelPhysicalQty: number;
-      soldInPossessionQty: number;
       sellableKernelQty: number;
       assignedOpenQty: number;
       unassignedKernelQty: number;
@@ -5551,7 +5348,6 @@ export type GqlReturnStockFromScoutMutation = {
       totalUnitOwnedUndeliveredQty: number;
       councilOnOrderQty: number;
       unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
       actualCouncilDemandQty: number;
       physicalStockCouncilNeed: number;
       afterAssignmentsCouncilNeed: number;
@@ -5771,7 +5567,6 @@ export type GqlUnitCampaignDatasetQuery = {
       productId: string;
       productName: string;
       kernelPhysicalQty: number;
-      soldInPossessionQty: number;
       sellableKernelQty: number;
       assignedOpenQty: number;
       unassignedKernelQty: number;
@@ -5780,7 +5575,6 @@ export type GqlUnitCampaignDatasetQuery = {
       totalUnitOwnedUndeliveredQty: number;
       councilOnOrderQty: number;
       unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
       actualCouncilDemandQty: number;
       physicalStockCouncilNeed: number;
       afterAssignmentsCouncilNeed: number;
@@ -5811,7 +5605,6 @@ export type GqlUnitCampaignDatasetQuery = {
       status: GqlShowAndSellStatus;
       effectiveStatus: GqlShowAndSellStatus;
       splitMethod: GqlSplitMethod;
-      weOweEnabled: boolean;
       productIds: Array<string>;
       approvedFinalizationId?: string | null | undefined;
       latestFinalizationId?: string | null | undefined;
@@ -5895,7 +5688,6 @@ export type GqlUnitCampaignDatasetQuery = {
         productNameSnapshot: string;
         unitPriceCentsSnapshot: number;
         immediateQty: number;
-        weOweQty: number;
         subtotalCents: number;
       }>;
       priorRevisions: Array<{
@@ -5922,7 +5714,6 @@ export type GqlUnitCampaignDatasetQuery = {
           productNameSnapshot: string;
           unitPriceCentsSnapshot: number;
           immediateQty: number;
-          weOweQty: number;
           subtotalCents: number;
         }>;
       }>;
@@ -5983,44 +5774,6 @@ export type GqlUnitCampaignDatasetQuery = {
         totalAssignedQty: number;
         overageQty: number;
         message: string;
-      }>;
-    }>;
-    weOweObligations: Array<{
-      __typename?: 'WeOweObligation';
-      weOweId: string;
-      unitId: string;
-      unitCampaignId: string;
-      showAndSellId: string;
-      locationName: string;
-      saleId: string;
-      lineItemId: string;
-      productId: string;
-      productNameSnapshot: string;
-      unitPriceCentsSnapshot: number;
-      buyerName: string;
-      buyerPhone?: string | null | undefined;
-      buyerEmail?: string | null | undefined;
-      originalQty: number;
-      fulfilledQty: number;
-      cancelledQty: number;
-      remainingQty: number;
-      reservedQty: number;
-      uncoveredQty: number;
-      totalValueCents: number;
-      status: GqlWeOweStatus;
-      closeReason?: GqlWeOweCloseReason | null | undefined;
-      version: number;
-      createdAt: string;
-      updatedAt: string;
-      fulfillments: Array<{
-        __typename?: 'WeOweFulfillment';
-        fulfillmentId: string;
-        quantity: number;
-        source: GqlWeOweFulfillmentSource;
-        movementId?: string | null | undefined;
-        occurredAt: string;
-        actorAccountId: string;
-        note?: string | null | undefined;
       }>;
     }>;
     creditSummaries: Array<{
@@ -6144,7 +5897,6 @@ export type GqlScoutCampaignDatasetQuery = {
       startAt: string;
       endAt: string;
       effectiveStatus: GqlShowAndSellStatus;
-      weOweEnabled: boolean;
       catalogProducts: Array<{
         __typename?: 'CatalogProductSummary';
         productId: string;
@@ -6240,7 +5992,6 @@ export type GqlShowAndSellFieldsFragment = {
   status: GqlShowAndSellStatus;
   effectiveStatus: GqlShowAndSellStatus;
   splitMethod: GqlSplitMethod;
-  weOweEnabled: boolean;
   productIds: Array<string>;
   approvedFinalizationId?: string | null | undefined;
   latestFinalizationId?: string | null | undefined;
@@ -6330,7 +6081,6 @@ export type GqlShowAndSellOpportunityFieldsFragment = {
   startAt: string;
   endAt: string;
   effectiveStatus: GqlShowAndSellStatus;
-  weOweEnabled: boolean;
   catalogProducts: Array<{
     __typename?: 'CatalogProductSummary';
     productId: string;
@@ -6383,7 +6133,6 @@ export type GqlShowAndSellSaleLineFieldsFragment = {
   productNameSnapshot: string;
   unitPriceCentsSnapshot: number;
   immediateQty: number;
-  weOweQty: number;
   subtotalCents: number;
 };
 
@@ -6419,7 +6168,6 @@ export type GqlShowAndSellSaleFieldsFragment = {
     productNameSnapshot: string;
     unitPriceCentsSnapshot: number;
     immediateQty: number;
-    weOweQty: number;
     subtotalCents: number;
   }>;
   priorRevisions: Array<{
@@ -6446,48 +6194,8 @@ export type GqlShowAndSellSaleFieldsFragment = {
       productNameSnapshot: string;
       unitPriceCentsSnapshot: number;
       immediateQty: number;
-      weOweQty: number;
       subtotalCents: number;
     }>;
-  }>;
-};
-
-export type GqlWeOweObligationFieldsFragment = {
-  __typename?: 'WeOweObligation';
-  weOweId: string;
-  unitId: string;
-  unitCampaignId: string;
-  showAndSellId: string;
-  locationName: string;
-  saleId: string;
-  lineItemId: string;
-  productId: string;
-  productNameSnapshot: string;
-  unitPriceCentsSnapshot: number;
-  buyerName: string;
-  buyerPhone?: string | null | undefined;
-  buyerEmail?: string | null | undefined;
-  originalQty: number;
-  fulfilledQty: number;
-  cancelledQty: number;
-  remainingQty: number;
-  reservedQty: number;
-  uncoveredQty: number;
-  totalValueCents: number;
-  status: GqlWeOweStatus;
-  closeReason?: GqlWeOweCloseReason | null | undefined;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-  fulfillments: Array<{
-    __typename?: 'WeOweFulfillment';
-    fulfillmentId: string;
-    quantity: number;
-    source: GqlWeOweFulfillmentSource;
-    movementId?: string | null | undefined;
-    occurredAt: string;
-    actorAccountId: string;
-    note?: string | null | undefined;
   }>;
 };
 
@@ -6557,7 +6265,6 @@ export type GqlShowAndSellFinalizationPreviewFieldsFragment = {
   splitMethod: GqlSplitMethod;
   totalConfirmedMinutes: number;
   unassignedCents: number;
-  openWeOweCount: number;
   canFinalize: boolean;
   blockingReasons: Array<string>;
   expectedReturns: Array<{
@@ -6614,7 +6321,6 @@ export type GqlUnitCampaignShowAndSellsQuery = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -6656,7 +6362,6 @@ export type GqlShowAndSellScheduleQuery = {
       status: GqlShowAndSellStatus;
       effectiveStatus: GqlShowAndSellStatus;
       splitMethod: GqlSplitMethod;
-      weOweEnabled: boolean;
       productIds: Array<string>;
       approvedFinalizationId?: string | null | undefined;
       latestFinalizationId?: string | null | undefined;
@@ -6730,7 +6435,6 @@ export type GqlScoutCampaignOpportunitiesQuery = {
     startAt: string;
     endAt: string;
     effectiveStatus: GqlShowAndSellStatus;
-    weOweEnabled: boolean;
     catalogProducts: Array<{
       __typename?: 'CatalogProductSummary';
       productId: string;
@@ -6814,7 +6518,6 @@ export type GqlShowAndSellDatasetQuery = {
       status: GqlShowAndSellStatus;
       effectiveStatus: GqlShowAndSellStatus;
       splitMethod: GqlSplitMethod;
-      weOweEnabled: boolean;
       productIds: Array<string>;
       approvedFinalizationId?: string | null | undefined;
       latestFinalizationId?: string | null | undefined;
@@ -6898,7 +6601,6 @@ export type GqlShowAndSellDatasetQuery = {
         productNameSnapshot: string;
         unitPriceCentsSnapshot: number;
         immediateQty: number;
-        weOweQty: number;
         subtotalCents: number;
       }>;
       priorRevisions: Array<{
@@ -6925,47 +6627,8 @@ export type GqlShowAndSellDatasetQuery = {
           productNameSnapshot: string;
           unitPriceCentsSnapshot: number;
           immediateQty: number;
-          weOweQty: number;
           subtotalCents: number;
         }>;
-      }>;
-    }>;
-    weOweObligations: Array<{
-      __typename?: 'WeOweObligation';
-      weOweId: string;
-      unitId: string;
-      unitCampaignId: string;
-      showAndSellId: string;
-      locationName: string;
-      saleId: string;
-      lineItemId: string;
-      productId: string;
-      productNameSnapshot: string;
-      unitPriceCentsSnapshot: number;
-      buyerName: string;
-      buyerPhone?: string | null | undefined;
-      buyerEmail?: string | null | undefined;
-      originalQty: number;
-      fulfilledQty: number;
-      cancelledQty: number;
-      remainingQty: number;
-      reservedQty: number;
-      uncoveredQty: number;
-      totalValueCents: number;
-      status: GqlWeOweStatus;
-      closeReason?: GqlWeOweCloseReason | null | undefined;
-      version: number;
-      createdAt: string;
-      updatedAt: string;
-      fulfillments: Array<{
-        __typename?: 'WeOweFulfillment';
-        fulfillmentId: string;
-        quantity: number;
-        source: GqlWeOweFulfillmentSource;
-        movementId?: string | null | undefined;
-        occurredAt: string;
-        actorAccountId: string;
-        note?: string | null | undefined;
       }>;
     }>;
     finalizationPreview: {
@@ -6975,7 +6638,6 @@ export type GqlShowAndSellDatasetQuery = {
       splitMethod: GqlSplitMethod;
       totalConfirmedMinutes: number;
       unassignedCents: number;
-      openWeOweCount: number;
       canFinalize: boolean;
       blockingReasons: Array<string>;
       expectedReturns: Array<{
@@ -7117,53 +6779,6 @@ export type GqlShowAndSellDatasetQuery = {
   };
 };
 
-export type GqlUnitCampaignWeOweObligationsQueryVariables = Exact<{
-  unitCampaignId: Scalars['ID']['input'];
-  status?: InputMaybe<GqlWeOweStatus>;
-}>;
-
-export type GqlUnitCampaignWeOweObligationsQuery = {
-  __typename?: 'Query';
-  unitCampaignWeOweObligations: Array<{
-    __typename?: 'WeOweObligation';
-    weOweId: string;
-    unitId: string;
-    unitCampaignId: string;
-    showAndSellId: string;
-    locationName: string;
-    saleId: string;
-    lineItemId: string;
-    productId: string;
-    productNameSnapshot: string;
-    unitPriceCentsSnapshot: number;
-    buyerName: string;
-    buyerPhone?: string | null | undefined;
-    buyerEmail?: string | null | undefined;
-    originalQty: number;
-    fulfilledQty: number;
-    cancelledQty: number;
-    remainingQty: number;
-    reservedQty: number;
-    uncoveredQty: number;
-    totalValueCents: number;
-    status: GqlWeOweStatus;
-    closeReason?: GqlWeOweCloseReason | null | undefined;
-    version: number;
-    createdAt: string;
-    updatedAt: string;
-    fulfillments: Array<{
-      __typename?: 'WeOweFulfillment';
-      fulfillmentId: string;
-      quantity: number;
-      source: GqlWeOweFulfillmentSource;
-      movementId?: string | null | undefined;
-      occurredAt: string;
-      actorAccountId: string;
-      note?: string | null | undefined;
-    }>;
-  }>;
-};
-
 export type GqlUnitCampaignCreditSummariesQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];
 }>;
@@ -7207,7 +6822,6 @@ export type GqlCreateShowAndSellMutation = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -7246,7 +6860,6 @@ export type GqlUpdateShowAndSellMutation = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -7285,7 +6898,6 @@ export type GqlCancelShowAndSellMutation = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -7326,7 +6938,6 @@ export type GqlAssignShowAndSellInventoryMutation = {
       status: GqlShowAndSellStatus;
       effectiveStatus: GqlShowAndSellStatus;
       splitMethod: GqlSplitMethod;
-      weOweEnabled: boolean;
       productIds: Array<string>;
       approvedFinalizationId?: string | null | undefined;
       latestFinalizationId?: string | null | undefined;
@@ -7366,7 +6977,6 @@ export type GqlAssignShowAndSellInventoryMutation = {
       productId: string;
       productName: string;
       kernelPhysicalQty: number;
-      soldInPossessionQty: number;
       sellableKernelQty: number;
       assignedOpenQty: number;
       unassignedKernelQty: number;
@@ -7375,7 +6985,6 @@ export type GqlAssignShowAndSellInventoryMutation = {
       totalUnitOwnedUndeliveredQty: number;
       councilOnOrderQty: number;
       unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
       actualCouncilDemandQty: number;
       physicalStockCouncilNeed: number;
       afterAssignmentsCouncilNeed: number;
@@ -7413,7 +7022,6 @@ export type GqlUpsertShowAndSellSlotMutation = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -7452,7 +7060,6 @@ export type GqlCreateShowAndSellSlotsMutation = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -7491,7 +7098,6 @@ export type GqlDeleteShowAndSellSlotMutation = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -7612,7 +7218,6 @@ export type GqlCreateShowAndSellSaleMutation = {
       productNameSnapshot: string;
       unitPriceCentsSnapshot: number;
       immediateQty: number;
-      weOweQty: number;
       subtotalCents: number;
     }>;
     priorRevisions: Array<{
@@ -7639,7 +7244,6 @@ export type GqlCreateShowAndSellSaleMutation = {
         productNameSnapshot: string;
         unitPriceCentsSnapshot: number;
         immediateQty: number;
-        weOweQty: number;
         subtotalCents: number;
       }>;
     }>;
@@ -7684,7 +7288,6 @@ export type GqlCorrectShowAndSellSaleMutation = {
       productNameSnapshot: string;
       unitPriceCentsSnapshot: number;
       immediateQty: number;
-      weOweQty: number;
       subtotalCents: number;
     }>;
     priorRevisions: Array<{
@@ -7711,7 +7314,6 @@ export type GqlCorrectShowAndSellSaleMutation = {
         productNameSnapshot: string;
         unitPriceCentsSnapshot: number;
         immediateQty: number;
-        weOweQty: number;
         subtotalCents: number;
       }>;
     }>;
@@ -7756,7 +7358,6 @@ export type GqlVoidShowAndSellSaleMutation = {
       productNameSnapshot: string;
       unitPriceCentsSnapshot: number;
       immediateQty: number;
-      weOweQty: number;
       subtotalCents: number;
     }>;
     priorRevisions: Array<{
@@ -7783,150 +7384,9 @@ export type GqlVoidShowAndSellSaleMutation = {
         productNameSnapshot: string;
         unitPriceCentsSnapshot: number;
         immediateQty: number;
-        weOweQty: number;
         subtotalCents: number;
       }>;
     }>;
-  };
-};
-
-export type GqlSetWeOweReservationMutationVariables = Exact<{
-  input: GqlSetWeOweReservationInput;
-}>;
-
-export type GqlSetWeOweReservationMutation = {
-  __typename?: 'Mutation';
-  setWeOweReservation: {
-    __typename?: 'WeOweMutationResult';
-    obligation: {
-      __typename?: 'WeOweObligation';
-      weOweId: string;
-      unitId: string;
-      unitCampaignId: string;
-      showAndSellId: string;
-      locationName: string;
-      saleId: string;
-      lineItemId: string;
-      productId: string;
-      productNameSnapshot: string;
-      unitPriceCentsSnapshot: number;
-      buyerName: string;
-      buyerPhone?: string | null | undefined;
-      buyerEmail?: string | null | undefined;
-      originalQty: number;
-      fulfilledQty: number;
-      cancelledQty: number;
-      remainingQty: number;
-      reservedQty: number;
-      uncoveredQty: number;
-      totalValueCents: number;
-      status: GqlWeOweStatus;
-      closeReason?: GqlWeOweCloseReason | null | undefined;
-      version: number;
-      createdAt: string;
-      updatedAt: string;
-      fulfillments: Array<{
-        __typename?: 'WeOweFulfillment';
-        fulfillmentId: string;
-        quantity: number;
-        source: GqlWeOweFulfillmentSource;
-        movementId?: string | null | undefined;
-        occurredAt: string;
-        actorAccountId: string;
-        note?: string | null | undefined;
-      }>;
-    };
-    position: {
-      __typename?: 'InventoryPosition';
-      productId: string;
-      productName: string;
-      kernelPhysicalQty: number;
-      soldInPossessionQty: number;
-      sellableKernelQty: number;
-      assignedOpenQty: number;
-      unassignedKernelQty: number;
-      assignmentOverageQty: number;
-      withScoutQty: number;
-      totalUnitOwnedUndeliveredQty: number;
-      councilOnOrderQty: number;
-      unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
-      actualCouncilDemandQty: number;
-      physicalStockCouncilNeed: number;
-      afterAssignmentsCouncilNeed: number;
-      version: number;
-      updatedAt?: string | null | undefined;
-    };
-  };
-};
-
-export type GqlFulfillWeOweMutationVariables = Exact<{
-  input: GqlFulfillWeOweInput;
-}>;
-
-export type GqlFulfillWeOweMutation = {
-  __typename?: 'Mutation';
-  fulfillWeOwe: {
-    __typename?: 'WeOweMutationResult';
-    obligation: {
-      __typename?: 'WeOweObligation';
-      weOweId: string;
-      unitId: string;
-      unitCampaignId: string;
-      showAndSellId: string;
-      locationName: string;
-      saleId: string;
-      lineItemId: string;
-      productId: string;
-      productNameSnapshot: string;
-      unitPriceCentsSnapshot: number;
-      buyerName: string;
-      buyerPhone?: string | null | undefined;
-      buyerEmail?: string | null | undefined;
-      originalQty: number;
-      fulfilledQty: number;
-      cancelledQty: number;
-      remainingQty: number;
-      reservedQty: number;
-      uncoveredQty: number;
-      totalValueCents: number;
-      status: GqlWeOweStatus;
-      closeReason?: GqlWeOweCloseReason | null | undefined;
-      version: number;
-      createdAt: string;
-      updatedAt: string;
-      fulfillments: Array<{
-        __typename?: 'WeOweFulfillment';
-        fulfillmentId: string;
-        quantity: number;
-        source: GqlWeOweFulfillmentSource;
-        movementId?: string | null | undefined;
-        occurredAt: string;
-        actorAccountId: string;
-        note?: string | null | undefined;
-      }>;
-    };
-    position: {
-      __typename?: 'InventoryPosition';
-      productId: string;
-      productName: string;
-      kernelPhysicalQty: number;
-      soldInPossessionQty: number;
-      sellableKernelQty: number;
-      assignedOpenQty: number;
-      unassignedKernelQty: number;
-      assignmentOverageQty: number;
-      withScoutQty: number;
-      totalUnitOwnedUndeliveredQty: number;
-      councilOnOrderQty: number;
-      unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
-      actualCouncilDemandQty: number;
-      physicalStockCouncilNeed: number;
-      afterAssignmentsCouncilNeed: number;
-      version: number;
-      updatedAt?: string | null | undefined;
-    };
   };
 };
 
@@ -7948,7 +7408,6 @@ export type GqlUpdateShowAndSellRoundingDraftMutation = {
     status: GqlShowAndSellStatus;
     effectiveStatus: GqlShowAndSellStatus;
     splitMethod: GqlSplitMethod;
-    weOweEnabled: boolean;
     productIds: Array<string>;
     approvedFinalizationId?: string | null | undefined;
     latestFinalizationId?: string | null | undefined;
@@ -7990,7 +7449,6 @@ export type GqlFinalizeShowAndSellMutation = {
       status: GqlShowAndSellStatus;
       effectiveStatus: GqlShowAndSellStatus;
       splitMethod: GqlSplitMethod;
-      weOweEnabled: boolean;
       productIds: Array<string>;
       approvedFinalizationId?: string | null | undefined;
       latestFinalizationId?: string | null | undefined;
@@ -8083,7 +7541,6 @@ export type GqlFinalizeShowAndSellMutation = {
       productId: string;
       productName: string;
       kernelPhysicalQty: number;
-      soldInPossessionQty: number;
       sellableKernelQty: number;
       assignedOpenQty: number;
       unassignedKernelQty: number;
@@ -8092,7 +7549,6 @@ export type GqlFinalizeShowAndSellMutation = {
       totalUnitOwnedUndeliveredQty: number;
       councilOnOrderQty: number;
       unfulfilledIndividualQty: number;
-      uncoveredWeOweQty: number;
       actualCouncilDemandQty: number;
       physicalStockCouncilNeed: number;
       afterAssignmentsCouncilNeed: number;
@@ -8122,7 +7578,6 @@ export type GqlReopenShowAndSellMutation = {
       status: GqlShowAndSellStatus;
       effectiveStatus: GqlShowAndSellStatus;
       splitMethod: GqlSplitMethod;
-      weOweEnabled: boolean;
       productIds: Array<string>;
       approvedFinalizationId?: string | null | undefined;
       latestFinalizationId?: string | null | undefined;

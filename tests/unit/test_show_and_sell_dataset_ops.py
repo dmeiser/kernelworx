@@ -180,7 +180,6 @@ def _seed_event(
         "endAt": PAST_END,
         "status": status,
         "splitMethod": split_method,
-        "weOweEnabled": True,
         "version": version,
         "createdAt": SEED_TS,
         "updatedAt": SEED_TS,
@@ -275,48 +274,11 @@ def _seed_sale(
                 "productNameSnapshot": "Widget",
                 "unitPriceCentsSnapshot": total_cents,
                 "immediateQty": qty,
-                "weOweQty": 0,
                 "subtotalCents": total_cents,
             }
         ],
-        "lines": [{"productId": product_id, "immediateQty": qty, "weOweQty": 0}],
+        "lines": [{"productId": product_id, "immediateQty": qty}],
     }
-    tables.unit_campaign_ledger.put_item(Item=item)
-
-
-def _seed_obligation(
-    we_owe_id: str,
-    *,
-    event_id: str = EVENT_ID,
-    status: str = "OPEN",
-    remaining: int = 3,
-    reserved: int = 1,
-    original: int = 3,
-    fulfilled: int = 0,
-    created_at: str = "2026-01-01T00:00:00.000000Z",
-    close_reason: Optional[str] = None,
-) -> None:
-    """Seed one WE_OWE# obligation row under the ledger partition."""
-    item: Dict[str, Any] = {
-        "pk": LEDGER_PK,
-        "sk": f"WE_OWE#{we_owe_id}",
-        "weOweId": we_owe_id,
-        "showAndSellId": event_id,
-        "productId": PRODUCT,
-        "buyerName": "Sam Buyer",
-        "status": status,
-        "unitPriceCentsSnapshot": PRICE_CENTS,
-        "originalQty": original,
-        "fulfilledQty": fulfilled,
-        "cancelledQty": 0,
-        "remainingQty": remaining,
-        "reservedQty": reserved,
-        "version": 1,
-        "createdAt": created_at,
-        "updatedAt": created_at,
-    }
-    if close_reason is not None:
-        item["closeReason"] = close_reason
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
@@ -330,14 +292,13 @@ def _sale_snapshot_entry(sale_id: str = "sale-old") -> Dict[str, Any]:
         "totalCents": Decimal(str(PRICE_CENTS)),
         "version": Decimal("2"),
         "paymentMethodSnapshot": {"methodCode": "CASH"},
-        "lines": [{"productId": PRODUCT, "immediateQty": 1, "weOweQty": 0}],
+        "lines": [{"productId": PRODUCT, "immediateQty": 1}],
         "lineItems": [
             {
                 "productId": PRODUCT,
                 "productNameSnapshot": "Widget",
                 "unitPriceCentsSnapshot": Decimal(str(PRICE_CENTS)),
                 "immediateQty": Decimal("1"),
-                "weOweQty": Decimal("0"),
                 "subtotalCents": Decimal(str(PRICE_CENTS)),
             }
         ],
@@ -406,7 +367,7 @@ def _seed_credit_summary(
 
 
 def _seed_dataset_stack(*, event_draft: Optional[Dict[str, Any]] = None) -> None:
-    """The full read stack: unit, catalog, an ENDED event, allocation, signups, sales, obligations."""
+    """The full read stack: unit, catalog, an ENDED event, allocation, signups, sales."""
     _seed_unit_stack()
     _seed_catalog(products=_default_catalog_products())
     _seed_event(rounding_draft=event_draft)
@@ -419,18 +380,6 @@ def _seed_dataset_stack(*, event_draft: Optional[Dict[str, Any]] = None) -> None
     _seed_profile(THIRD_PROFILE, "Alpha Seller")
     _seed_sale("sale-a", sale_at=SALE_TS, total_cents=1000)
     _seed_sale("sale-b", status="VOIDED", sale_at=LATER_TS, total_cents=5000, qty=2, product_id=OTHER_PRODUCT)
-    _seed_obligation("owe-1", status="OPEN", remaining=3, reserved=1, created_at="2026-01-01T00:00:00.000000Z")
-    _seed_obligation(
-        "owe-2",
-        status="CLOSED",
-        remaining=0,
-        reserved=2,
-        original=2,
-        fulfilled=2,
-        created_at=LATER_TS,
-        close_reason="FULFILLED",
-    )
-    _seed_obligation("owe-x", event_id=OTHER_EVENT_ID)  # another event: excluded from the scan
 
 
 def _ledger_row(sk: str) -> Optional[Dict[str, Any]]:
@@ -887,11 +836,6 @@ class TestShowAndSellDataset:
         assert all("pk" not in sale and "sk" not in sale for sale in result["sales"])
         assert result["sales"][0]["lineItems"][0]["subtotalCents"] == 1000
         assert isinstance(result["sales"][0]["lineItems"][0]["subtotalCents"], int)
-        # We Owe obligations: event-filtered, sorted by (createdAt, weOweId).
-        assert [row["weOweId"] for row in result["weOweObligations"]] == ["owe-1", "owe-2"]
-        assert result["weOweObligations"][0]["uncoveredQty"] == 2  # 3 remaining - 1 reserved
-        assert result["weOweObligations"][0]["totalValueCents"] == 3 * PRICE_CENTS
-        assert result["weOweObligations"][1]["uncoveredQty"] == 0  # max(0, 0 - 2)
         # The preview: pool 1000 (the VOIDED sale excluded), three scouts, one leftover cent.
         preview = result["finalizationPreview"]
         assert preview["wholePoolCents"] == 1000
@@ -900,7 +844,7 @@ class TestShowAndSellDataset:
         assert preview["totalConfirmedMinutes"] == 60
         assert preview["unassignedCents"] == 1
         assert preview["expectedReturns"] == [{"productId": PRODUCT, "productName": "Widget", "expectedReturnQty": 2}]
-        assert preview["openWeOweCount"] == 1  # owe-1 is OPEN; owe-2 CLOSED; owe-x another event
+        assert "openWeOweCount" not in preview  # the We Owe counter is retired with the obligation rows
         assert preview["canFinalize"] is False
         assert preview["blockingReasons"] == [
             "1 unassigned cent(s) remain; assign all rounding cents before finalizing"

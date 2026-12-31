@@ -2,9 +2,9 @@
 
 Covers the two report modes the page offers and the exports they pin:
 
-* **Unit mode** (``report-mode-tab-unit``) — the unit admin's four report
-  tabs (``UnitReportsPanel.tsx``): Show & Sell, Seller Report, Inventory &
-  Council Needs, and We Owe, each with its CSV/XLSX download buttons and
+* **Unit mode** (``report-mode-tab-unit``) — the unit admin's three report
+  tabs (``UnitReportsPanel.tsx``): Show & Sell, Seller Report, and
+  Inventory & Council Needs, each with its CSV/XLSX download buttons and
   the council-need basis chip.
 * **Scout mode** (``report-mode-tab-scout``) — the participant-safe Scout
   Campaign report (``ScoutReportPanel.tsx``): summary chips, the
@@ -40,8 +40,8 @@ from .base_page import BasePage
 class BrowserReportsPage(BasePage):
     """Page object for the ``/campaign-reports`` route (Slice 6A).
 
-    Drives the page-level mode tabs, the four unit report tabs, the
-    council-need basis chip, the generation timestamps, and every pinned
+    Drives the page-level mode tabs, the three unit report tabs,
+    the council-need basis chip, the generation timestamps, and every pinned
     export button; :meth:`download` captures one export through
     ``page.expect_download()`` and saves it under the caller's path.
 
@@ -65,7 +65,6 @@ class BrowserReportsPage(BasePage):
     TAB_SHOW_SELL: str = "show-sell"
     TAB_SELLER: str = "seller"
     TAB_INVENTORY: str = "inventory"
-    TAB_WE_OWE: str = "we-owe"
 
     # Council-need basis chip (Inventory & Council Needs tab).
     _BASIS_CHIP: str = "council-need-basis-chip"
@@ -82,8 +81,6 @@ class BrowserReportsPage(BasePage):
     _DL_SELLER_XLSX: str = "download-seller-xlsx"
     _DL_INVENTORY_CSV: str = "download-inventory-csv"
     _DL_INVENTORY_XLSX: str = "download-inventory-xlsx"
-    _DL_WE_OWE_CSV: str = "download-we-owe-csv"
-    _DL_WE_OWE_XLSX: str = "download-we-owe-xlsx"
     _DL_SCOUT_CSV: str = "download-scout-csv"
     _DL_SCOUT_XLSX: str = "download-scout-xlsx"
 
@@ -143,11 +140,11 @@ class BrowserReportsPage(BasePage):
         self._click_testid(self._MODE_TAB_SCOUT)
 
     def switch_to_unit_tab(self, tab: str) -> None:
-        """Click one of the four unit report tabs.
+        """Click one of the three unit report tabs.
 
         Args:
             tab: One of :attr:`TAB_SHOW_SELL`, :attr:`TAB_SELLER`,
-                :attr:`TAB_INVENTORY`, or :attr:`TAB_WE_OWE`.
+                or :attr:`TAB_INVENTORY`.
         """
         self._click_testid(f"unit-report-tab-{tab}")
 
@@ -336,14 +333,6 @@ class BrowserReportsPage(BasePage):
     def download_inventory_xlsx(self, dest: str | Path) -> Path:
         """Download the Inventory & Council Needs tab's XLSX export to *dest*."""
         return self.download(self._DL_INVENTORY_XLSX, dest)
-
-    def download_we_owe_csv(self, dest: str | Path) -> Path:
-        """Download the We Owe tab's CSV export to *dest*."""
-        return self.download(self._DL_WE_OWE_CSV, dest)
-
-    def download_we_owe_xlsx(self, dest: str | Path) -> Path:
-        """Download the We Owe tab's XLSX export to *dest*."""
-        return self.download(self._DL_WE_OWE_XLSX, dest)
 
     def download_scout_csv(self, dest: str | Path) -> Path:
         """Download the Scout Campaign report's summary CSV export to *dest*."""

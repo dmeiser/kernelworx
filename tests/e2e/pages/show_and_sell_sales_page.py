@@ -1,18 +1,17 @@
-"""Page object for the Show & Sell sales, finalization, and We Owe surfaces.
+"""Page object for the Show & Sell sales and finalization surfaces.
 
 Covers the sales side of the Show & Sell rebuild (smoke stories SS-SM-05b,
 SS-SM-07, SS-SM-08, SS-SM-09):
 
-* navigation to a unit campaign's *Show & Sells*, *We Owe*, and *Scout
-  Credits* tabs and to one event's *Allocations*, *Slots & Signups*, *Work
-  Confirmation*, *Sales Desk*, and *Finalization & Reopen* tabs;
+* navigation to a unit campaign's *Show & Sells* and *Scout Credits* tabs
+  and to one event's *Allocations*, *Slots & Signups*, *Work Confirmation*,
+  *Sales Desk*, and *Finalization & Reopen* tabs;
 * event creation and editing through the Create/Edit Show & Sell dialogs —
-  the *Split Method* select and the *We Owe Enabled* switch the sales
-  stories need beyond :mod:`tests.e2e.pages.show_and_sell_page`'s window
-  inputs;
+  the *Split Method* select the sales stories need beyond
+  :mod:`tests.e2e.pages.show_and_sell_page`'s window inputs;
 * the Sales Desk's *Record Sale* dialog (payment-method selector carrying
   the built-ins Cash/Check/Other plus the unit's custom methods, *Other
-  Payment Details*, buyer fields, per-product immediate/We Owe quantities)
+  Payment Details*, buyer fields, per-product immediate quantities)
   and the recorded-sales list (immutable payment-snapshot name, *Rev N* /
   *Voided* chips, totals);
 * the Sales Desk's batch entry panel (the *Tallied Totals* / *Spreadsheet
@@ -27,8 +26,7 @@ SS-SM-07, SS-SM-08, SS-SM-09):
   form, rounding-cents assignment, *Save Rounding Draft* / *Finalize Show
   & Sell*, the settlement-warnings alert, the *Reopen Show & Sell* dialog,
   and the version history);
-* the unit campaign's We Owe ledger (status filter, *Reserve Stock*,
-  *Fulfill We Owe* dialogs) and its Scout Credits summaries.
+* the unit campaign's Scout Credits summaries.
 
 Every MUI ``Alert`` carries ``role="alert"``; dialogs are located by title
 through :meth:`~tests.e2e.pages.base_page.BasePage.wait_for_dialog`.
@@ -73,17 +71,16 @@ def _graphql_response_for(operation: str) -> Callable:
 
 
 class ShowAndSellSalesPage(BasePage):
-    """Drives the sales-desk, finalization, We Owe, and Scout Credits surfaces.
+    """Drives the sales-desk, finalization, and Scout Credits surfaces.
 
     The object spans two pages: the unit campaign detail page (its *Show &
-    Sells*, *We Owe*, and *Scout Credits* tabs) and one event's schedule
-    page (its *Sales Desk* and *Finalization & Reopen* tabs).  Allocation,
-    slot, and work-confirmation flows live in :mod:`tests.e2e.pages.show_and_sell_page`.
+    Sells* and *Scout Credits* tabs) and one event's schedule page (its
+    *Sales Desk* and *Finalization & Reopen* tabs).  Allocation, slot, and
+    work-confirmation flows live in :mod:`tests.e2e.pages.show_and_sell_page`.
     """
 
     # Campaign-page tabs (UnitCampaignDetailPage.tsx).
     TAB_SHOW_SELLS: str = "Show & Sells"
-    TAB_WE_OWE: str = "We Owe"
     TAB_SCOUT_CREDIT: str = "Scout Credits"
 
     # Event-page tabs (ShowAndSellDetailPage.tsx).
@@ -105,7 +102,6 @@ class ShowAndSellSalesPage(BasePage):
     _START_LABEL: str = "Start"
     _END_LABEL: str = "End"
     _SPLIT_LABEL: str = "Split Method"
-    _WE_OWE_SWITCH_LABEL: str = "We Owe Enabled"
     _SPLIT_METHOD_LABELS: Mapping[str, str] = {
         "EQUAL": "Equal Split",
         "TIME_WORKED": "Split by Actual Time Worked",
@@ -120,8 +116,6 @@ class ShowAndSellSalesPage(BasePage):
     _OTHER_DETAILS_LABEL: str = "Other Payment Details"
     _BUYER_NAME_LABEL: str = "Buyer Name"
     _IMMEDIATE_QTY_TEMPLATE: str = "Immediate Qty for {product}"
-    _WE_OWE_QTY_TEMPLATE: str = "We Owe Qty for {product}"
-    _WE_OWE_DISABLED_ALERT: str = "We Owe is disabled for this Show & Sell"
     _PRINTABLE_SHEETS_BTN: str = "Printable Sheets"
     _PRINTABLE_DIALOG_TITLE: str = "Printable Sheets"
     _SALES_SHEET_TAB_ID: str = "printable-sales-sheet"
@@ -164,20 +158,6 @@ class ShowAndSellSalesPage(BasePage):
     _VERSION_PREFIX: str = "Version "
     _CASH_SUMMARY_ANCHOR: str = "Calculated Expected Cash:"
     _ERROR_ALERT_SELECTOR: str = "[class*='MuiAlert-standardError'], [class*='MuiAlert-filledError']"
-
-    # We Owe ledger (WeOweSection.tsx).
-    _FILTER_LABEL: str = "Obligation Status"
-    _RESERVE_BTN: str = "Reserve Stock"
-    _RESERVE_DIALOG_TITLE: str = "Reserve Stock"
-    _RESERVED_QTY_LABEL: str = "Reserved Quantity"
-    _RESERVE_SUBMIT_BTN: str = "Save Reservation"
-    _FULFILL_BTN: str = "Fulfill"
-    _FULFILL_DIALOG_TITLE: str = "Fulfill We Owe"
-    _FULFILL_QTY_LABEL: str = "Fulfill Quantity"
-    _STOCK_SOURCE_LABEL: str = "Stock Source"
-    _NOTE_LABEL: str = "Note"
-    _FULFILL_SUBMIT_BTN: str = "Deliver Stock"
-    _WE_OWE_EMPTY: str = "No we-owe obligations yet."
 
     # Scout Credits (ScoutCreditsSection.tsx).
     _EMPTY_CREDITS: str = "No approved Show & Sell credits yet."
@@ -244,10 +224,9 @@ class ShowAndSellSalesPage(BasePage):
 
         Args:
             label: One of the campaign page's :attr:`TAB_SHOW_SELLS`,
-                :attr:`TAB_WE_OWE`, :attr:`TAB_SCOUT_CREDIT` or the event
-                page's :attr:`TAB_ALLOCATIONS`, :attr:`TAB_SLOTS`,
-                :attr:`TAB_WORK`, :attr:`TAB_SALES_DESK`,
-                :attr:`TAB_FINALIZATION`.
+                :attr:`TAB_SCOUT_CREDIT` or the event page's
+                :attr:`TAB_ALLOCATIONS`, :attr:`TAB_SLOTS`, :attr:`TAB_WORK`,
+                :attr:`TAB_SALES_DESK`, :attr:`TAB_FINALIZATION`.
         """
         tab = self.page.get_by_role("tab", name=label, exact=True)
         expect(tab).to_be_visible(timeout=_ROW_TIMEOUT_MS)
@@ -264,15 +243,13 @@ class ShowAndSellSalesPage(BasePage):
         start_at: str,
         end_at: str,
         split_method: str | None = None,
-        we_owe_enabled: bool = False,
     ) -> str:
         """Create an event and return its decoded ``showAndSellId``.
 
         Fills the *Create Show & Sell* dialog (location, the single *Date*
-        input plus *Start*/*End* time inputs, the optional *Split Method*
-        select, and the *We Owe Enabled* switch), submits it, then opens the
-        new event card so the caller lands on the schedule page with the
-        event id.
+        input plus *Start*/*End* time inputs, and the optional *Split
+        Method* select), submits it, then opens the new event card so the
+        caller lands on the schedule page with the event id.
 
         The start/end instants are ISO UTC strings; the dialog is single-day,
         so each instant's wall-clock rendering in the UNIT's timezone (never
@@ -287,7 +264,6 @@ class ShowAndSellSalesPage(BasePage):
                 timezone — the dialog cannot express a multi-day window.
             split_method: ``"EQUAL"`` or ``"TIME_WORKED"``; ``None`` keeps
                 the dialog's default.
-            we_owe_enabled: Whether to flip the *We Owe Enabled* switch on.
 
         Returns:
             The decoded event identifier from the schedule-page URL.
@@ -305,7 +281,6 @@ class ShowAndSellSalesPage(BasePage):
         dialog.get_by_label(self._END_LABEL).fill(local_time(end_at, self.unit_timezone))
         if split_method is not None:
             self._select_option(dialog, self._SPLIT_LABEL, self._SPLIT_METHOD_LABELS[split_method])
-        self._set_we_owe_switch(dialog, we_owe_enabled)
         submit = dialog.get_by_role("button", name=self._CREATE_BTN, exact=True)
         submit.click()
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
@@ -316,38 +291,6 @@ class ShowAndSellSalesPage(BasePage):
         self.wait_for_url_contains("/show-sells/")
         self.wait_for_loading()
         return self._decode_event_id(self.page.url)
-
-    def edit_event_we_owe(self, location_name: str, enabled: bool) -> None:
-        """Flip an event's *We Owe Enabled* switch through the edit dialog.
-
-        The edit dialog carries location, address, split method, and the
-        we-owe flag; only the we-owe switch is touched here.
-
-        Args:
-            location_name: The event's location name.
-            enabled: The switch's target state.
-        """
-        card = self.event_card(location_name)
-        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-        card.get_by_role("button", name=self._EDIT_BTN, exact=True).click()
-        dialog = self.wait_for_dialog(self._EDIT_DIALOG_TITLE)
-        self._set_we_owe_switch(dialog, enabled)
-        submit = dialog.get_by_role("button", name=self._EDIT_SUBMIT_BTN, exact=True)
-        with self.page.expect_response(
-            _graphql_response_for("query UnitCampaignShowAndSells"), timeout=_SETTLE_TIMEOUT_MS
-        ) as list_info:
-            with self.page.expect_response(
-                _graphql_response_for("mutation UpdateShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
-            ) as mutation_info:
-                submit.click()
-            payload = mutation_info.value.json()
-            errors = payload.get("errors") or []
-            assert not errors, f"UpdateShowAndSell failed: {errors}"
-        payload = list_info.value.json()
-        errors = payload.get("errors") or []
-        assert not errors, f"UnitCampaignShowAndSells refetch failed: {errors}"
-        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self._flush_render()
 
     def event_card(self, location_name: str) -> Locator:
         """Return the event card for *location_name* on the Show & Sells tab.
@@ -385,20 +328,6 @@ class ShowAndSellSalesPage(BasePage):
         expect(option).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         option.click()
         expect(listbox).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-
-    def _set_we_owe_switch(self, dialog: Locator, enabled: bool) -> None:
-        """Drive the dialog's *We Owe Enabled* switch to *enabled*'s state.
-
-        The MUI switch is a checkbox input under a ``FormControlLabel``, so
-        the label locates it; the click fires only when the current checked
-        state differs from the target, keeping the helper idempotent in both
-        directions (the create dialog starts off, the edit dialog may start
-        either way).
-        """
-        switch = dialog.get_by_label(self._WE_OWE_SWITCH_LABEL, exact=True)
-        expect(switch).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
-        if switch.is_checked() != enabled:
-            switch.click()
 
     def _decode_event_id(self, url: str) -> str:
         """Decode the ``showAndSellId`` segment of a schedule-page URL.
@@ -440,35 +369,17 @@ class ShowAndSellSalesPage(BasePage):
         """
         self._select_option(dialog, self._PAYMENT_LABEL, option_label)
 
-    def set_line_quantities(self, dialog: Locator, product: str, immediate: int, we_owe: int = 0) -> None:
-        """Fill one product line's immediate and We Owe quantity inputs.
-
-        The *We Owe Qty* input only renders while the event has We Owe
-        enabled; a positive *we_owe* against a disabled event has no field
-        to fill (the UI-level block the smoke story pins).
+    def set_line_quantities(self, dialog: Locator, product: str, immediate: int) -> None:
+        """Fill one product line's immediate quantity input.
 
         Args:
             dialog: The open sale dialog.
             product: Exact product name (case-sensitive).
             immediate: Immediate quantity for the line.
-            we_owe: We Owe quantity for the line (0 skips the field).
         """
         field = dialog.get_by_label(self._IMMEDIATE_QTY_TEMPLATE.format(product=product))
         expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         field.fill(str(immediate))
-        if we_owe > 0:
-            owed_field = dialog.get_by_label(self._WE_OWE_QTY_TEMPLATE.format(product=product))
-            expect(owed_field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-            owed_field.fill(str(we_owe))
-
-    def has_we_owe_field(self, dialog: Locator, product: str) -> bool:
-        """Return whether the dialog carries *product*'s *We Owe Qty* input.
-
-        Args:
-            dialog: The open sale dialog.
-            product: Exact product name (case-sensitive).
-        """
-        return dialog.get_by_label(self._WE_OWE_QTY_TEMPLATE.format(product=product)).count() > 0
 
     def submit_sale(self, dialog: Locator, expect_error: str | None = None) -> None:
         """Submit the sale dialog and settle on its outcome.
@@ -507,7 +418,7 @@ class ShowAndSellSalesPage(BasePage):
 
     def record_sale(
         self,
-        lines: Mapping[str, tuple[int, int]],
+        lines: Mapping[str, int],
         buyer_name: str = "",
         payment_label: str = "Cash",
         other_details: str | None = None,
@@ -520,7 +431,7 @@ class ShowAndSellSalesPage(BasePage):
         per-product line quantities, and submits.
 
         Args:
-            lines: Mapping of product name to ``(immediate_qty, we_owe_qty)``.
+            lines: Mapping of product name to its immediate quantity.
             buyer_name: The buyer's name; blank renders the row as *Walk-up*.
             payment_label: Payment option label (``"Cash"``, ``"Check"``,
                 ``"Other"``, or a custom method's display name).
@@ -535,8 +446,8 @@ class ShowAndSellSalesPage(BasePage):
             dialog.get_by_label(self._OTHER_DETAILS_LABEL).fill(other_details)
         if buyer_name:
             dialog.get_by_label(self._BUYER_NAME_LABEL).fill(buyer_name)
-        for product, (immediate, we_owe) in lines.items():
-            self.set_line_quantities(dialog, product, immediate, we_owe)
+        for product, immediate in lines.items():
+            self.set_line_quantities(dialog, product, immediate)
         self.submit_sale(dialog, expect_error=expect_error)
         if expect_error is None and buyer_name:
             expect(self.sale_row(buyer_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
@@ -664,7 +575,7 @@ class ShowAndSellSalesPage(BasePage):
 
         The row carries the buyer, the *Rev N* / *Voided* chips, the
         ``{saleAt} · {snapshot payment name} · {total}`` line, and one line
-        per product (``{product} × {qty}`` plus ``· {n} owed`` for We Owe).
+        per product (``{product} × {qty}``).
 
         Args:
             buyer_name: The buyer's display name on the row.
@@ -690,21 +601,6 @@ class ShowAndSellSalesPage(BasePage):
             buyer_name: The buyer's display name on the row.
         """
         return "Voided" in self.sale_row_text(buyer_name)
-
-    def we_owe_disabled_notice(self, dialog: Locator) -> str:
-        """Return the sale dialog's we-owe-disabled info notice, or ``""``.
-
-        The notice (*"We Owe is disabled for this Show & Sell"*) renders
-        inside the open *Record Sale* dialog while the event's we-owe flag
-        is off; nothing renders when it is on.
-
-        Args:
-            dialog: The open *Record Sale* dialog.
-        """
-        alert = dialog.locator("[class*='MuiAlert-standardInfo'], [class*='MuiAlert-filledInfo']").filter(
-            has_text=self._WE_OWE_DISABLED_ALERT
-        )
-        return alert.first.inner_text() if alert.first.is_visible() else ""
 
     # ------------------------------------------------------------------
     # Printable Sheets dialog
@@ -1019,136 +915,6 @@ class ShowAndSellSalesPage(BasePage):
         heading = self.page.get_by_text(self._HISTORY_TITLE).first
         expect(heading).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
         return heading.locator("xpath=ancestor::div[1]").inner_text()
-
-    # ------------------------------------------------------------------
-    # We Owe ledger (unit campaign page)
-    # ------------------------------------------------------------------
-
-    def set_we_owe_filter(self, status: str) -> None:
-        """Set the ledger's *Obligation Status* filter.
-
-        Args:
-            status: ``"All"``, ``"Open"``, or ``"Closed"``.
-        """
-        with self.page.expect_response(
-            _graphql_response_for("query UnitCampaignWeOweObligations"), timeout=_SETTLE_TIMEOUT_MS
-        ) as list_info:
-            self._select_option(self.page, self._FILTER_LABEL, status)
-        payload = list_info.value.json()
-        errors = payload.get("errors") or []
-        assert not errors, f"UnitCampaignWeOweObligations refetch failed: {errors}"
-        self._flush_render()
-
-    def obligation_card(self, buyer_name: str) -> Locator:
-        """Return the We Owe obligation card carrying *buyer_name*.
-
-        The card carries the buyer line, the product/location snapshot, the
-        Original/Fulfilled/Remaining/Covered/Uncovered chips, the total,
-        the status chip, the fulfillment history, and the Reserve/Fulfill
-        actions while the obligation is open.  The buyer name sits in the
-        card's buyer-line Stack, so the whole card is the buyer line's
-        second ancestor div.
-
-        Args:
-            buyer_name: The obligation's buyer display name.
-        """
-        heading = self.page.locator("h6, p").filter(has_text=buyer_name).first
-        return heading.locator("xpath=ancestor::div[2]")
-
-    def obligation_text(self, buyer_name: str) -> str:
-        """Return the obligation card's full text.
-
-        Args:
-            buyer_name: The obligation's buyer display name.
-        """
-        return self.obligation_card(buyer_name).inner_text()
-
-    def has_we_owe_empty(self) -> bool:
-        """Return whether the ledger renders its *No we-owe obligations yet.* state."""
-        return self.page.get_by_text(self._WE_OWE_EMPTY).first.is_visible()
-
-    def reserve_stock(self, buyer_name: str, quantity: int) -> None:
-        """Reserve stock against an open obligation through the *Reserve Stock* dialog.
-
-        Args:
-            buyer_name: The obligation's buyer display name.
-            quantity: Whole quantity within 0..the obligation's remaining
-                quantity; the covered chip rises by the delta.
-        """
-        card = self.obligation_card(buyer_name)
-        card.get_by_role("button", name=self._RESERVE_BTN, exact=True).click()
-        dialog = self.wait_for_dialog(self._RESERVE_DIALOG_TITLE)
-        dialog.get_by_label(self._RESERVED_QTY_LABEL).fill(str(quantity))
-        submit = dialog.get_by_role("button", name=self._RESERVE_SUBMIT_BTN, exact=True)
-        with self.page.expect_response(
-            _graphql_response_for("query UnitCampaignInventory"), timeout=_SETTLE_TIMEOUT_MS
-        ) as inventory_info:
-            with self.page.expect_response(
-                _graphql_response_for("query UnitCampaignWeOweObligations"), timeout=_SETTLE_TIMEOUT_MS
-            ) as obligations_info:
-                with self.page.expect_response(
-                    _graphql_response_for("mutation SetWeOweReservation"), timeout=_SETTLE_TIMEOUT_MS
-                ) as mutation_info:
-                    submit.click()
-                payload = mutation_info.value.json()
-                errors = payload.get("errors") or []
-                assert not errors, f"SetWeOweReservation failed: {errors}"
-        inventory_payload = inventory_info.value.json()
-        inventory_errors = inventory_payload.get("errors") or []
-        assert not inventory_errors, f"UnitCampaignInventory refetch failed: {inventory_errors}"
-        obligations_payload = obligations_info.value.json()
-        obligation_errors = obligations_payload.get("errors") or []
-        assert not obligation_errors, f"UnitCampaignWeOweObligations refetch failed: {obligation_errors}"
-        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        expect(self.obligation_card(buyer_name)).to_contain_text(f"Covered: {quantity}", timeout=_SETTLE_TIMEOUT_MS)
-
-    def fulfill_we_owe(self, buyer_name: str, quantity: int, source_label: str, note: str | None = None) -> None:
-        """Fulfill an open obligation through the *Fulfill We Owe* dialog.
-
-        The stock source select offers *Reserved Kernel Stock* and *Council
-        Direct*; the optional note rides the fulfillment history line.
-
-        Args:
-            buyer_name: The obligation's buyer display name.
-            quantity: Whole quantity within 1..the remaining quantity.
-            source_label: ``"Reserved Kernel Stock"`` or ``"Council Direct"``.
-            note: Optional fulfillment note.
-        """
-        before_text = self.obligation_text(buyer_name)
-        m = re.search(r"Remaining:\s*(\d+)", before_text)
-        expected_remaining = int(m.group(1)) - quantity if m else None
-        card = self.obligation_card(buyer_name)
-        card.get_by_role("button", name=self._FULFILL_BTN, exact=True).click()
-        dialog = self.wait_for_dialog(self._FULFILL_DIALOG_TITLE)
-        dialog.get_by_label(self._FULFILL_QTY_LABEL).fill(str(quantity))
-        self._select_option(dialog, self._STOCK_SOURCE_LABEL, source_label)
-        if note is not None:
-            dialog.get_by_label(self._NOTE_LABEL).fill(note)
-        submit = dialog.get_by_role("button", name=self._FULFILL_SUBMIT_BTN, exact=True)
-        with self.page.expect_response(
-            _graphql_response_for("query UnitCampaignInventory"), timeout=_SETTLE_TIMEOUT_MS
-        ) as inventory_info:
-            with self.page.expect_response(
-                _graphql_response_for("query UnitCampaignWeOweObligations"), timeout=_SETTLE_TIMEOUT_MS
-            ) as obligations_info:
-                with self.page.expect_response(
-                    _graphql_response_for("mutation FulfillWeOwe"), timeout=_SETTLE_TIMEOUT_MS
-                ) as mutation_info:
-                    submit.click()
-                payload = mutation_info.value.json()
-                errors = payload.get("errors") or []
-                assert not errors, f"FulfillWeOwe failed: {errors}"
-        inventory_payload = inventory_info.value.json()
-        inventory_errors = inventory_payload.get("errors") or []
-        assert not inventory_errors, f"UnitCampaignInventory refetch failed: {inventory_errors}"
-        obligations_payload = obligations_info.value.json()
-        obligation_errors = obligations_payload.get("errors") or []
-        assert not obligation_errors, f"UnitCampaignWeOweObligations refetch failed: {obligation_errors}"
-        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        if expected_remaining is not None:
-            expect(self.obligation_card(buyer_name)).to_contain_text(
-                f"Remaining: {expected_remaining}", timeout=_SETTLE_TIMEOUT_MS
-            )
 
     # ------------------------------------------------------------------
     # Scout Credits (unit campaign page)

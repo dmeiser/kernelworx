@@ -65,9 +65,6 @@ const MOVEMENT_TYPE_LABELS: Record<GqlInventoryMovementType, string> = {
   RECEIPT: 'Receipt',
   SCOUT_ISSUE: 'Scout Issue',
   SCOUT_RETURN: 'Scout Return',
-  WE_OWE_FULFILL: 'We Owe Fulfillment',
-  WE_OWE_RELEASE: 'We Owe Release',
-  WE_OWE_RESERVE: 'We Owe Reserve',
 };
 
 /** The movement-type selector options, in label-map order. */

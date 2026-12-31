@@ -53,7 +53,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 40 root Query fields with no @aws_api_key directive.
+# The 39 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -93,9 +93,8 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "unitCampaignShowAndSells",
         "showAndSellSchedule",
         "scoutCampaignOpportunities",
-        # Show & Sell sales, we-owe, and finalization (rebuild slice 4).
+        # Show & Sell sales and finalization (rebuild slice 4).
         "showAndSellDataset",
-        "unitCampaignWeOweObligations",
         "unitCampaignCreditSummaries",
         # Unit & scout campaign reporting datasets (rebuild slice 6A).
         "unitCampaignDataset",
@@ -104,7 +103,7 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     }
 )
 
-# The 77 root Mutation fields with no @aws_api_key directive.
+# The 75 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -179,12 +178,10 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "signupScoutForShowAndSellSlot",
         "cancelShowAndSellSignup",
         "confirmShowAndSellWork",
-        # Show & Sell sales, we-owe, and finalization (rebuild slice 4).
+        # Show & Sell sales and finalization (rebuild slice 4).
         "createShowAndSellSale",
         "correctShowAndSellSale",
         "voidShowAndSellSale",
-        "setWeOweReservation",
-        "fulfillWeOwe",
         "updateShowAndSellRoundingDraft",
         "finalizeShowAndSell",
         "reopenShowAndSell",
@@ -496,20 +493,16 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "scoutCampaignOpportunities": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
     "signupScoutForShowAndSellSlot": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
     "cancelShowAndSellSignup": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
-    # -- Show & Sell sales, we-owe, and finalization (rebuild slice 4) -----------
-    # The three queries read the event's dataset, obligations, and scout credit
-    # summaries; the eight mutations record, correct, and void sales, reserve
-    # and fulfill we-owe stock, and settle or reopen the event. All eleven are
-    # grant-bound (tenant isolation) and move ledger stock or settle cash
-    # (inventory custody OCC).
+    # -- Show & Sell sales and finalization (rebuild slice 4) ---------------------
+    # The two queries read the event's dataset and scout credit summaries; the
+    # six mutations record, correct, and void sales, and settle or reopen the
+    # event. All eight are grant-bound (tenant isolation) and move ledger stock
+    # or settle cash (inventory custody OCC).
     "showAndSellDataset": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
-    "unitCampaignWeOweObligations": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "unitCampaignCreditSummaries": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "createShowAndSellSale": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "correctShowAndSellSale": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "voidShowAndSellSale": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
-    "setWeOweReservation": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
-    "fulfillWeOwe": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "updateShowAndSellRoundingDraft": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "finalizeShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "reopenShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),

@@ -36,12 +36,10 @@ def _position(**overrides: Any) -> dict[str, Any]:
         "product_id": "P1",
         "product_name": "Kernels",
         "kernel_physical_qty": 10,
-        "sold_in_possession_qty": 3,
         "council_on_order_qty": 2,
         "assigned_open_qty": 4,
         "with_scout_qty": 5,
-        "unfulfilled_individual_qty": 6,
-        "uncovered_we_owe_qty": 7,
+        "unfulfilled_individual_qty": 13,
         "version": 3,
         "updated_at": NOW_ISO,
     }
@@ -87,12 +85,9 @@ class TestConstants:
                 "EVENT_SALE_CORRECTION",
                 "EVENT_SALE_VOID",
                 "EVENT_RETURN_VARIANCE",
-                "WE_OWE_RESERVE",
-                "WE_OWE_RELEASE",
-                "WE_OWE_FULFILL",
             }
         )
-        assert len(inventory.VALID_MOVEMENT_TYPES) == 19
+        assert len(inventory.VALID_MOVEMENT_TYPES) == 16
 
 
 class TestLedgerPk:
@@ -148,35 +143,36 @@ class TestCanonicalUtcIso:
 class TestComputeInventoryPosition:
     def test_derives_every_quantity(self) -> None:
         position = _position()
-        assert position["sellableKernelQty"] == 7  # 10 physical - 3 sold-in-possession
-        assert position["unassignedKernelQty"] == 3  # 7 sellable - 4 assigned
+        assert position["sellableKernelQty"] == 10  # the physical stock in full
+        assert position["unassignedKernelQty"] == 6  # 10 sellable - 4 assigned
         assert position["assignmentOverageQty"] == 0
         assert position["totalUnitOwnedUndeliveredQty"] == 15  # 10 + 5 with scout
-        assert position["actualCouncilDemandQty"] == 13  # 6 + 7
-        assert position["physicalStockCouncilNeed"] == 6  # 13 demand - 7 sellable
-        assert position["afterAssignmentsCouncilNeed"] == 10  # 13 demand - 3 unassigned
+        assert position["actualCouncilDemandQty"] == 13  # unfulfilled individual demand only
+        assert position["physicalStockCouncilNeed"] == 3  # 13 demand - 10 sellable
+        assert position["afterAssignmentsCouncilNeed"] == 7  # 13 demand - 6 unassigned
         assert position["version"] == 3
         assert position["updatedAt"] == NOW_ISO
         assert position["productId"] == "P1"
         assert position["productName"] == "Kernels"
+        # The We Owe reserved-stock quantities are gone from the view entirely.
+        assert "soldInPossessionQty" not in position
+        assert "uncoveredWeOweQty" not in position
 
     def test_assignments_beyond_sellable_report_an_overage(self) -> None:
-        position = _position(assigned_open_qty=12, kernel_physical_qty=10, sold_in_possession_qty=0)
+        position = _position(assigned_open_qty=12, kernel_physical_qty=10)
         assert position["sellableKernelQty"] == 10
         assert position["unassignedKernelQty"] == 0
         assert position["assignmentOverageQty"] == 2  # 12 assigned - 10 sellable
 
-    def test_over_reserved_balance_clamps_at_zero(self) -> None:
-        position = _position(kernel_physical_qty=2, sold_in_possession_qty=5, assigned_open_qty=0)
-        assert position["sellableKernelQty"] == -3
+    def test_unassigned_clamps_at_zero_when_assignments_exceed_stock(self) -> None:
+        position = _position(kernel_physical_qty=2, assigned_open_qty=5)
+        assert position["sellableKernelQty"] == 2
         assert position["unassignedKernelQty"] == 0
-        assert position["assignmentOverageQty"] == 3  # 0 assigned - (-3) sellable
+        assert position["assignmentOverageQty"] == 3  # 5 assigned - 2 sellable
 
     def test_demand_fully_covered_by_sellable_stock(self) -> None:
-        position = _position(
-            unfulfilled_individual_qty=1, uncovered_we_owe_qty=1, kernel_physical_qty=10, sold_in_possession_qty=0
-        )
-        assert position["actualCouncilDemandQty"] == 2
+        position = _position(unfulfilled_individual_qty=1, kernel_physical_qty=10)
+        assert position["actualCouncilDemandQty"] == 1
         assert position["physicalStockCouncilNeed"] == 0
         assert position["afterAssignmentsCouncilNeed"] == 0
 
@@ -185,12 +181,10 @@ class TestComputeInventoryPosition:
             product_id="P1",
             product_name="Kernels",
             kernel_physical_qty=0,
-            sold_in_possession_qty=0,
             council_on_order_qty=0,
             assigned_open_qty=0,
             with_scout_qty=0,
             unfulfilled_individual_qty=0,
-            uncovered_we_owe_qty=0,
         )
         assert position["version"] == 0
         assert position["updatedAt"] is None
@@ -263,14 +257,14 @@ class TestRequiredReason:
 class TestValidateStockAdjustment:
     def test_accepts_a_well_formed_decrease(self) -> None:
         new_physical, reason = inventory.validate_stock_adjustment(
-            current_physical=10, sold_in_possession=2, quantity_delta=-3, reason="  counted twice  "
+            current_physical=10, quantity_delta=-3, reason="  counted twice  "
         )
         assert new_physical == 7
         assert reason == "counted twice"
 
     def test_accepts_an_increase(self) -> None:
         new_physical, reason = inventory.validate_stock_adjustment(
-            current_physical=0, sold_in_possession=0, quantity_delta=5, reason="received a donation"
+            current_physical=0, quantity_delta=5, reason="received a donation"
         )
         assert new_physical == 5
         assert reason == "received a donation"
@@ -278,66 +272,40 @@ class TestValidateStockAdjustment:
     def test_requires_a_reason(self) -> None:
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=10, sold_in_possession=0, quantity_delta=-1, reason=None
-            ),
+            lambda: inventory.validate_stock_adjustment(current_physical=10, quantity_delta=-1, reason=None),
         )
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=10, sold_in_possession=0, quantity_delta=-1, reason="  "
-            ),
+            lambda: inventory.validate_stock_adjustment(current_physical=10, quantity_delta=-1, reason="  "),
         )
 
     def test_rejects_zero_and_non_int_deltas(self) -> None:
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=10, sold_in_possession=0, quantity_delta=0, reason="r"
-            ),
+            lambda: inventory.validate_stock_adjustment(current_physical=10, quantity_delta=0, reason="r"),
         )
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=10, sold_in_possession=0, quantity_delta=True, reason="r"
-            ),
+            lambda: inventory.validate_stock_adjustment(current_physical=10, quantity_delta=True, reason="r"),
         )
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=10, sold_in_possession=0, quantity_delta=1.5, reason="r"
-            ),
+            lambda: inventory.validate_stock_adjustment(current_physical=10, quantity_delta=1.5, reason="r"),
         )
         _expect_app_error(
             ErrorCode.INVALID_INPUT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=10, sold_in_possession=0, quantity_delta="-2", reason="r"
-            ),
-        )
-
-    def test_conflicts_when_dropping_below_sold_in_possession(self) -> None:
-        _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=5, sold_in_possession=3, quantity_delta=-3, reason="r"
-            ),
+            lambda: inventory.validate_stock_adjustment(current_physical=10, quantity_delta="-2", reason="r"),
         )
 
     def test_conflicts_when_driving_physical_stock_negative(self) -> None:
-        # sold_in_possession below zero so the FIRST guard passes and the
-        # negative-stock guard is the one that fires.
         _expect_app_error(
             ErrorCode.CONFLICT,
-            lambda: inventory.validate_stock_adjustment(
-                current_physical=0, sold_in_possession=-5, quantity_delta=-3, reason="r"
-            ),
+            lambda: inventory.validate_stock_adjustment(current_physical=0, quantity_delta=-3, reason="r"),
         )
 
-    def test_accepts_landing_exactly_on_the_floor(self) -> None:
-        new_physical, _ = inventory.validate_stock_adjustment(
-            current_physical=5, sold_in_possession=3, quantity_delta=-2, reason="r"
-        )
-        assert new_physical == 3
+    def test_accepts_landing_exactly_on_zero(self) -> None:
+        new_physical, _ = inventory.validate_stock_adjustment(current_physical=5, quantity_delta=-5, reason="r")
+        assert new_physical == 0
 
 
 class TestValidateCouncilOnOrderAdjustment:

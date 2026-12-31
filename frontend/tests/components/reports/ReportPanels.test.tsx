@@ -1,11 +1,9 @@
 /**
  * ReportPanels.test.tsx - UnitReportsPanel + ScoutReportPanel (Slice 6A).
  *
- * Covers every tab, the We Owe tab's opt-in visibility (hidden for campaigns
- * without obligations, clean fallback when the dataset switches away from it
- * mid-session), every we-owe filter value, the empty AND populated state
- * of every table, BOTH council-need bases (SS-SM-10 keeps both need columns
- * visible and annotates the primary one), the joined/unjoined Scout states,
+ * Covers every tab, the empty AND populated state of every table, BOTH
+ * council-need bases (SS-SM-10 keeps both need columns visible and annotates
+ * the primary one), the joined/unjoined Scout states,
  * the participant-safe credit table (ZERO finalization IDs), the .ics download
  * arguments, and every CSV/XLSX button click's exact download arguments.
  *
@@ -40,7 +38,6 @@ import type {
   ShowAndSellEventInput,
   UnitCampaignDatasetInput,
   UnitCampaignOrderLineInput,
-  WeOweObligationInput,
   WorkbookSheet,
 } from '../../../src/lib/reports';
 
@@ -85,7 +82,6 @@ function saleLine(overrides: Partial<SaleLineInput> = {}): SaleLineInput {
     productNameSnapshot: 'Cookies',
     unitPriceCentsSnapshot: 500,
     immediateQty: 2,
-    weOweQty: 1,
     subtotalCents: 1500,
     ...overrides,
   };
@@ -145,19 +141,17 @@ function inventoryPosition(overrides: Partial<InventoryPositionInput> = {}): Inv
     productId: 'prod-1',
     productName: 'Cookies',
     kernelPhysicalQty: 10,
-    soldInPossessionQty: 2,
-    sellableKernelQty: 8,
+    sellableKernelQty: 10,
     assignedOpenQty: 3,
-    unassignedKernelQty: 5,
+    unassignedKernelQty: 7,
     assignmentOverageQty: 0,
     withScoutQty: 3,
     totalUnitOwnedUndeliveredQty: 13,
     councilOnOrderQty: 2,
-    unfulfilledIndividualQty: 7,
-    uncoveredWeOweQty: 2,
-    actualCouncilDemandQty: 9,
-    physicalStockCouncilNeed: 1,
-    afterAssignmentsCouncilNeed: 4,
+    unfulfilledIndividualQty: 12,
+    actualCouncilDemandQty: 12,
+    physicalStockCouncilNeed: 2,
+    afterAssignmentsCouncilNeed: 5,
     version: 1,
     ...overrides,
   };
@@ -189,31 +183,6 @@ function creditSummary(overrides: Partial<ScoutCreditSummaryInput> = {}): ScoutC
   };
 }
 
-function obligation(overrides: Partial<WeOweObligationInput> = {}): WeOweObligationInput {
-  return {
-    weOweId: 'we-owe-1',
-    unitCampaignId: 'uc-1',
-    showAndSellId: 'event-1',
-    locationName: 'Community center',
-    saleId: 'sale-1',
-    lineItemId: 'line-1',
-    productId: 'prod-1',
-    productNameSnapshot: 'Cookies',
-    unitPriceCentsSnapshot: 500,
-    buyerName: 'Buyer One',
-    originalQty: 2,
-    fulfilledQty: 0,
-    cancelledQty: 0,
-    remainingQty: 2,
-    reservedQty: 1,
-    uncoveredQty: 1,
-    totalValueCents: 1000,
-    status: 'OPEN',
-    closeReason: null,
-    ...overrides,
-  };
-}
-
 function orderLine(overrides: Partial<UnitCampaignOrderLineInput> = {}): UnitCampaignOrderLineInput {
   return {
     orderId: 'order-1',
@@ -235,8 +204,7 @@ function orderLine(overrides: Partial<UnitCampaignOrderLineInput> = {}): UnitCam
  * The populated unit snapshot: one finalized event (two counted sales plus a
  * VOIDED one), one event with no approved finalization, one inventory
  * position, three custody balances (two products for Alice, a null-seller
- * scout), two credit summaries (one scout with orders, one credit-only), and
- * one OPEN plus one CLOSED obligation.
+ * scout), and two credit summaries (one scout with orders, one credit-only).
  */
 function populatedDataset(overrides: Partial<UnitCampaignDatasetInput> = {}): UnitCampaignDatasetInput {
   return {
@@ -266,23 +234,6 @@ function populatedDataset(overrides: Partial<UnitCampaignDatasetInput> = {}): Un
       creditSummary(),
       creditSummary({ profileId: 'profile-2', sellerName: 'Bob', approvedAmountCents: 800 }),
     ],
-    weOweObligations: [
-      obligation(),
-      obligation({
-        weOweId: 'we-owe-2',
-        showAndSellId: 'event-2',
-        locationName: 'School gym',
-        buyerName: 'Buyer Two',
-        originalQty: 3,
-        fulfilledQty: 3,
-        remainingQty: 0,
-        reservedQty: 0,
-        uncoveredQty: 0,
-        totalValueCents: 1500,
-        status: 'CLOSED',
-        closeReason: 'delivered',
-      }),
-    ],
     ...overrides,
   };
 }
@@ -308,7 +259,6 @@ function emptyDataset(overrides: Partial<UnitCampaignDatasetInput> = {}): UnitCa
     inventoryPositions: [],
     scoutCustody: [],
     creditSummaries: [],
-    weOweObligations: [],
     ...overrides,
   });
 }
@@ -518,7 +468,6 @@ const INVENTORY_EXPORT_HEADERS = [
   'Product ID',
   'Product',
   'Kernel Physical',
-  'Sold In Possession',
   'Sellable Kernel',
   'Assigned Open',
   'Unassigned Kernel',
@@ -527,7 +476,6 @@ const INVENTORY_EXPORT_HEADERS = [
   'Total Unit Owned Undelivered',
   'Council On Order',
   'Unfulfilled Individual',
-  'Uncovered We-Owe',
   'Actual Council Demand',
   'Physical Stock Council Need',
   'After Assignments Council Need',
@@ -535,29 +483,7 @@ const INVENTORY_EXPORT_HEADERS = [
   'Primary Council Need',
 ];
 
-const INVENTORY_EXPORT_ROWS = [['prod-1', 'Cookies', 10, 2, 8, 3, 5, 0, 3, 13, 2, 7, 2, 9, 1, 4, 1, 1]];
-
-const WE_OWE_EXPORT_HEADERS = [
-  'We-Owe',
-  'Buyer',
-  'Event',
-  'Location',
-  'Product',
-  'Original Qty',
-  'Fulfilled',
-  'Cancelled',
-  'Remaining',
-  'Reserved',
-  'Uncovered',
-  'Total Value',
-  'Status',
-  'Close Reason',
-];
-
-const WE_OWE_EXPORT_ROWS = [
-  ['we-owe-1', 'Buyer One', 'event-1', 'Community center', 'Cookies', 2, 0, 0, 2, 1, 1, '$10.00', 'OPEN', ''],
-  ['we-owe-2', 'Buyer Two', 'event-2', 'School gym', 'Cookies', 3, 3, 0, 0, 0, 0, '$15.00', 'CLOSED', 'delivered'],
-];
+const INVENTORY_EXPORT_ROWS = [['prod-1', 'Cookies', 10, 10, 3, 7, 0, 3, 13, 2, 12, 12, 2, 5, 1, 2]];
 
 const SCOUT_SUMMARY_EXPORT_HEADERS = ['Metric', 'Value'];
 
@@ -582,7 +508,7 @@ function renderUnitPanel(
   return onRefresh;
 }
 
-/** Clicks one of the four unit report tabs by its testid. */
+/** Clicks one of the three unit report tabs by its testid. */
 const openUnitTab = async (testId: string): Promise<void> => {
   const user = userEvent.setup();
   await user.click(screen.getByTestId(testId));
@@ -610,7 +536,7 @@ describe('UnitReportsPanel', () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it('shows all four tabs under the Unit Report Tabs aria-label', () => {
+  it('shows all three tabs under the Unit Report Tabs aria-label', () => {
     renderUnitPanel(populatedDataset());
 
     const tabStrip = document.querySelector('[aria-label="Unit Report Tabs"]');
@@ -618,8 +544,7 @@ describe('UnitReportsPanel', () => {
     expect(tabStrip).toContainElement(screen.getByTestId('unit-report-tab-show-sell'));
     expect(tabStrip).toContainElement(screen.getByTestId('unit-report-tab-seller'));
     expect(tabStrip).toContainElement(screen.getByTestId('unit-report-tab-inventory'));
-    expect(tabStrip).toContainElement(screen.getByTestId('unit-report-tab-we-owe'));
-    expect(screen.getAllByRole('tab')).toHaveLength(4);
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
   });
 
   it('opens the Seller tab and closes the Show & Sell panel', async () => {
@@ -789,144 +714,6 @@ describe('UnitReportsPanel', () => {
     });
   });
 
-  describe('We Owe tab', () => {
-    it('lists every obligation under the ALL filter with the summary chips', async () => {
-      renderUnitPanel(populatedDataset());
-      await openUnitTab('unit-report-tab-we-owe');
-
-      expect(screen.getByText('Open: 1')).toBeInTheDocument();
-      expect(screen.getByText('Closed: 1')).toBeInTheDocument();
-      expect(screen.getByText('Total Remaining: 2')).toBeInTheDocument();
-      expect(screen.getByText('Total Uncovered: 1')).toBeInTheDocument();
-      expect(screen.getByText('Total Value: $25.00')).toBeInTheDocument();
-
-      const table = screen.getByRole('table', { name: 'We owe obligations' });
-      expect(within(table).getByText('Buyer One')).toBeInTheDocument();
-      expect(within(table).getByText('Buyer Two')).toBeInTheDocument();
-      expect(within(table).getByText('Community center')).toBeInTheDocument();
-      expect(within(table).getByText('$15.00')).toBeInTheDocument();
-    });
-
-    it('filters to OPEN obligations', async () => {
-      renderUnitPanel(populatedDataset());
-      await openUnitTab('unit-report-tab-we-owe');
-
-      const user = userEvent.setup();
-      await user.click(screen.getByRole('combobox', { name: /we owe status/i }));
-      await user.click(await screen.findByRole('option', { name: 'Open' }));
-
-      const table = screen.getByRole('table', { name: 'We owe obligations' });
-      expect(within(table).getByText('Buyer One')).toBeInTheDocument();
-      expect(within(table).queryByText('Buyer Two')).not.toBeInTheDocument();
-      expect(screen.getByText('Open: 1')).toBeInTheDocument();
-      expect(screen.getByText('Closed: 0')).toBeInTheDocument();
-      expect(screen.getByText('Total Value: $10.00')).toBeInTheDocument();
-    });
-
-    it('filters to CLOSED obligations', async () => {
-      renderUnitPanel(populatedDataset());
-      await openUnitTab('unit-report-tab-we-owe');
-
-      const user = userEvent.setup();
-      await user.click(screen.getByRole('combobox', { name: /we owe status/i }));
-      await user.click(await screen.findByRole('option', { name: 'Closed' }));
-
-      const table = screen.getByRole('table', { name: 'We owe obligations' });
-      expect(within(table).getByText('Buyer Two')).toBeInTheDocument();
-      expect(within(table).queryByText('Buyer One')).not.toBeInTheDocument();
-      expect(screen.getByText('Open: 0')).toBeInTheDocument();
-      expect(screen.getByText('Closed: 1')).toBeInTheDocument();
-      expect(screen.getByText('Total Remaining: 0')).toBeInTheDocument();
-      expect(screen.getByText('Total Value: $15.00')).toBeInTheDocument();
-    });
-
-    it('downloads the obligations table as CSV and the workbook as XLSX', async () => {
-      renderUnitPanel(populatedDataset());
-      await openUnitTab('unit-report-tab-we-owe');
-
-      const user = userEvent.setup();
-      await user.click(screen.getByTestId('download-we-owe-csv'));
-      expect(mocks.downloadTableCsv).toHaveBeenCalledWith(
-        WE_OWE_EXPORT_HEADERS,
-        WE_OWE_EXPORT_ROWS,
-        'Fall-2026-we-owe.csv',
-      );
-
-      await user.click(screen.getByTestId('download-we-owe-xlsx'));
-      expect(mocks.downloadWorkbookXlsx).toHaveBeenCalledWith(expect.any(Array), 'Fall-2026-we-owe.xlsx');
-      expect(lastXlsxSheets().map((sheet) => sheet.name)).toEqual(['We-Owe Obligations', 'We-Owe Totals']);
-    });
-
-    it('shows the empty state when no obligation matches the selected filter', async () => {
-      renderUnitPanel(populatedDataset({ weOweObligations: [obligation()] }));
-      await openUnitTab('unit-report-tab-we-owe');
-
-      const user = userEvent.setup();
-      await user.click(screen.getByRole('combobox', { name: /we owe status/i }));
-      await user.click(await screen.findByRole('option', { name: 'Closed' }));
-
-      expect(screen.getByText('We owe obligations')).toBeInTheDocument();
-      expect(screen.getByText('No We Owe obligations matching this filter.')).toBeInTheDocument();
-      expect(screen.getByText('Open: 0')).toBeInTheDocument();
-      expect(screen.getByText('Total Value: $0.00')).toBeInTheDocument();
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    });
-
-    it('hides the We Owe tab when the campaign carries no obligations', () => {
-      renderUnitPanel(populatedDataset({ weOweObligations: [] }));
-
-      expect(screen.queryByTestId('unit-report-tab-we-owe')).not.toBeInTheDocument();
-      expect(screen.getAllByRole('tab')).toHaveLength(3);
-      expect(screen.getByTestId('unit-report-tab-show-sell')).toBeInTheDocument();
-      expect(screen.getByTestId('unit-report-tab-seller')).toBeInTheDocument();
-      expect(screen.getByTestId('unit-report-tab-inventory')).toBeInTheDocument();
-    });
-
-    it('keeps the We Owe tab when the campaign carries obligations', () => {
-      renderUnitPanel(populatedDataset());
-
-      expect(screen.getByTestId('unit-report-tab-we-owe')).toBeInTheDocument();
-      expect(screen.getAllByRole('tab')).toHaveLength(4);
-    });
-
-    it('keeps the We Owe tab when an event opted into We Owe even before any obligation exists', () => {
-      const ds = populatedDataset({ weOweObligations: [] });
-      ds.events = [{ ...ds.events[0], weOweEnabled: true }];
-      renderUnitPanel(ds);
-
-      expect(screen.getByTestId('unit-report-tab-we-owe')).toBeInTheDocument();
-      expect(screen.getAllByRole('tab')).toHaveLength(4);
-    });
-
-    it('falls back to Show & Sell when the dataset switches to a non-We-Owe campaign on the We Owe tab', async () => {
-      const onRefresh = vi.fn();
-      const { rerender } = render(
-        <UnitReportsPanel
-          dataset={populatedDataset()}
-          orderLines={populatedOrderLines}
-          generatedAt={GENERATED_AT}
-          onRefresh={onRefresh}
-        />,
-      );
-      await openUnitTab('unit-report-tab-we-owe');
-      expect(screen.getByText('Open: 1')).toBeInTheDocument();
-
-      rerender(
-        <UnitReportsPanel
-          dataset={populatedDataset({ weOweObligations: [] })}
-          orderLines={populatedOrderLines}
-          generatedAt={GENERATED_AT}
-          onRefresh={onRefresh}
-        />,
-      );
-
-      expect(screen.queryByTestId('unit-report-tab-we-owe')).not.toBeInTheDocument();
-      expect(screen.getByTestId('unit-report-tab-show-sell')).toHaveAttribute('aria-selected', 'true');
-      expect(screen.getByText('Total Pool: $50.00')).toBeInTheDocument();
-      expect(screen.queryByText('We Owe Status')).not.toBeInTheDocument();
-    });
-  });
-
   it('supports controlled activeTab/onTabChange and keeps the controlled tab selected', async () => {
     const onTabChange = vi.fn();
     const { rerender } = render(
@@ -983,11 +770,6 @@ describe('UnitReportsPanel', () => {
     await user.click(screen.getByTestId('download-seller-xlsx'));
     await openUnitTab('unit-report-tab-inventory');
     expect(await screen.findByText('string failure')).toBeInTheDocument();
-
-    await openUnitTab('unit-report-tab-we-owe');
-    mocks.downloadWorkbookXlsx.mockRejectedValueOnce(new Error('we-owe xlsx failure'));
-    await user.click(screen.getByTestId('download-we-owe-xlsx'));
-    expect(await screen.findByText('we-owe xlsx failure')).toBeInTheDocument();
   });
 });
 

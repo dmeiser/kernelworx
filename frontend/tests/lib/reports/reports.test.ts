@@ -2,7 +2,7 @@
  * Slice 6A reporting suite tests.
  *
  * Covers every file under `src/lib/reports/` (the type re-export surface, the
- * order-line pagination loader, the GraphQL dataset adapter, and all five
+ * order-line pagination loader, the GraphQL dataset adapter, and all four
  * report builders) plus the `money.ts` helpers the builders pull in through
  * their imports — the partial coverage run that pairs this file with
  * `src/lib/reportExport.test.ts` must stay above the global coverage
@@ -28,7 +28,6 @@ import {
   buildShowAndSellReport,
   buildSellerReport,
   buildInventoryAndCouncilReport,
-  buildWeOweReport,
   buildScoutCampaignReport,
   adaptUnitCampaignDataset,
   loadAllUnitOrderLines,
@@ -46,7 +45,6 @@ import type {
   UnitCampaignDatasetInput,
   UnitCampaignOrderLineInput,
   UnitOrderPageInput,
-  WeOweObligationInput,
 } from '../../../src/lib/reports';
 import type { GqlScoutCampaignDatasetQuery, GqlUnitCampaignDatasetQuery } from '../../../src/types';
 
@@ -61,7 +59,6 @@ function saleLine(overrides: Partial<SaleLineInput> = {}): SaleLineInput {
     productNameSnapshot: 'Cookies',
     unitPriceCentsSnapshot: 500,
     immediateQty: 2,
-    weOweQty: 0,
     subtotalCents: 1000,
     ...overrides,
   };
@@ -119,12 +116,10 @@ function event(overrides: Partial<ShowAndSellEventInput> = {}): ShowAndSellEvent
 /** The stored quantities `compute_inventory_position` derives a position from. */
 interface StoredQuantities {
   kernelPhysicalQty: number;
-  soldInPossessionQty: number;
   assignedOpenQty: number;
   withScoutQty: number;
   councilOnOrderQty: number;
   unfulfilledIndividualQty: number;
-  uncoveredWeOweQty: number;
 }
 
 /**
@@ -133,15 +128,14 @@ interface StoredQuantities {
  * what the council NEEDS. Integer arithmetic only — no floats anywhere.
  */
 function derivedPosition(stored: StoredQuantities): InventoryPositionInput {
-  const sellable = stored.kernelPhysicalQty - stored.soldInPossessionQty;
+  const sellable = stored.kernelPhysicalQty;
   const unassigned = Math.max(0, sellable - stored.assignedOpenQty);
   const overage = Math.max(0, stored.assignedOpenQty - sellable);
-  const demand = stored.unfulfilledIndividualQty + stored.uncoveredWeOweQty;
+  const demand = stored.unfulfilledIndividualQty;
   return {
     productId: 'prod-1',
     productName: 'Cookies',
     kernelPhysicalQty: stored.kernelPhysicalQty,
-    soldInPossessionQty: stored.soldInPossessionQty,
     sellableKernelQty: sellable,
     assignedOpenQty: stored.assignedOpenQty,
     unassignedKernelQty: unassigned,
@@ -150,7 +144,6 @@ function derivedPosition(stored: StoredQuantities): InventoryPositionInput {
     totalUnitOwnedUndeliveredQty: stored.kernelPhysicalQty + stored.withScoutQty,
     councilOnOrderQty: stored.councilOnOrderQty,
     unfulfilledIndividualQty: stored.unfulfilledIndividualQty,
-    uncoveredWeOweQty: stored.uncoveredWeOweQty,
     actualCouncilDemandQty: demand,
     physicalStockCouncilNeed: Math.max(0, demand - sellable),
     afterAssignmentsCouncilNeed: Math.max(0, demand - unassigned),
@@ -168,31 +161,6 @@ function custodyBalance(overrides: Partial<ScoutCustodyInput> = {}): ScoutCustod
     productName: 'Cookies',
     withScoutQty: 3,
     version: 1,
-    ...overrides,
-  };
-}
-
-function obligation(overrides: Partial<WeOweObligationInput> = {}): WeOweObligationInput {
-  return {
-    weOweId: 'we-owe-1',
-    unitCampaignId: 'uc-1',
-    showAndSellId: 'event-1',
-    locationName: 'Community center',
-    saleId: 'sale-1',
-    lineItemId: 'line-1',
-    productId: 'prod-1',
-    productNameSnapshot: 'Cookies',
-    unitPriceCentsSnapshot: 500,
-    buyerName: 'Buyer One',
-    originalQty: 2,
-    fulfilledQty: 0,
-    cancelledQty: 0,
-    remainingQty: 2,
-    reservedQty: 1,
-    uncoveredQty: 1,
-    totalValueCents: 1000,
-    status: 'OPEN',
-    closeReason: null,
     ...overrides,
   };
 }
@@ -247,7 +215,6 @@ function unitDataset(overrides: Partial<UnitCampaignDatasetInput> = {}): UnitCam
     inventoryPositions: [],
     scoutCustody: [],
     creditSummaries: [],
-    weOweObligations: [],
     ...overrides,
   };
 }
@@ -901,17 +868,15 @@ describe('buildInventoryAndCouncilReport', () => {
   /**
    * The SS-SM-10 base state: demand 10, withScout 2, physical 6, assigned 4,
    * unassigned 2, onOrder 3 -> physical need 4, after-assignments need 8.
-   * (sellable = 6 - 0 = 6; unassigned = max(0, 6 - 4) = 2; demand = 8 + 2 = 10;
+   * (sellable = 6; unassigned = max(0, 6 - 4) = 2; demand = 10;
    * physical need = max(0, 10 - 6) = 4; after-assignments need = max(0, 10 - 2) = 8.)
    */
   const baseStored: StoredQuantities = {
     kernelPhysicalQty: 6,
-    soldInPossessionQty: 0,
     assignedOpenQty: 4,
     withScoutQty: 2,
     councilOnOrderQty: 3,
-    unfulfilledIndividualQty: 8,
-    uncoveredWeOweQty: 2,
+    unfulfilledIndividualQty: 10,
   };
 
   /** One kernel fulfillment: kernel stock -1 and one unit of individual demand fulfilled. */
@@ -919,9 +884,9 @@ describe('buildInventoryAndCouncilReport', () => {
     return { ...stored, kernelPhysicalQty: stored.kernelPhysicalQty - 1, unfulfilledIndividualQty: stored.unfulfilledIndividualQty - 1 };
   }
 
-  /** One council-direct fulfillment: council on-order -1 and one uncovered we-owe unit covered. */
+  /** One council-direct fulfillment: council on-order -1 and one unit of individual demand fulfilled. */
   function afterCouncilDirectFulfill(stored: StoredQuantities): StoredQuantities {
-    return { ...stored, councilOnOrderQty: stored.councilOnOrderQty - 1, uncoveredWeOweQty: stored.uncoveredWeOweQty - 1 };
+    return { ...stored, councilOnOrderQty: stored.councilOnOrderQty - 1, unfulfilledIndividualQty: stored.unfulfilledIndividualQty - 1 };
   }
 
   function primaryNeed(position: InventoryPositionInput, basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS'): number {
@@ -963,7 +928,7 @@ describe('buildInventoryAndCouncilReport', () => {
   });
 
   it('drops to 3 & 7 after one council-direct fulfillment', () => {
-    // Sequential after the kernel fulfillment: on-order 3 -> 2, uncovered we-owe 2 -> 1.
+    // Sequential after the kernel fulfillment: on-order 3 -> 2, individual demand 9 -> 8.
     const position = derivedPosition(afterCouncilDirectFulfill(afterKernelFulfill(baseStored)));
 
     expect(position.councilOnOrderQty).toBe(2);
@@ -984,7 +949,6 @@ describe('buildInventoryAndCouncilReport', () => {
       productId: 'prod-1',
       productName: 'Cookies',
       kernelPhysicalQty: 6,
-      soldInPossessionQty: 0,
       sellableKernelQty: 6,
       assignedOpenQty: 4,
       unassignedKernelQty: 2,
@@ -992,8 +956,7 @@ describe('buildInventoryAndCouncilReport', () => {
       withScoutQty: 2,
       totalUnitOwnedUndeliveredQty: 8,
       councilOnOrderQty: 3,
-      unfulfilledIndividualQty: 8,
-      uncoveredWeOweQty: 2,
+      unfulfilledIndividualQty: 10,
       actualCouncilDemandQty: 10,
       physicalStockCouncilNeed: 4,
       afterAssignmentsCouncilNeed: 8,
@@ -1006,7 +969,6 @@ describe('buildInventoryAndCouncilReport', () => {
       'prod-1',
       'Cookies',
       6,
-      0,
       6,
       4,
       2,
@@ -1014,8 +976,7 @@ describe('buildInventoryAndCouncilReport', () => {
       2,
       8,
       3,
-      8,
-      2,
+      10,
       10,
       4,
       8,
@@ -1055,121 +1016,6 @@ describe('buildInventoryAndCouncilReport', () => {
     expect(report.custody).toEqual([]);
     expect(report.inventoryTable.rows).toEqual([]);
     expect(report.custodyTable.rows).toEqual([]);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// buildWeOweReport — status filter, quantities, totals, exports
-// ---------------------------------------------------------------------------
-
-describe('buildWeOweReport', () => {
-  const openObligation = obligation();
-  const closedObligation = obligation({
-    weOweId: 'we-owe-2',
-    buyerName: 'Buyer Two',
-    productId: 'prod-2',
-    productNameSnapshot: 'Chips',
-    originalQty: 1,
-    fulfilledQty: 1,
-    remainingQty: 0,
-    reservedQty: 0,
-    uncoveredQty: 0,
-    totalValueCents: 500,
-    status: 'CLOSED',
-    closeReason: 'FULFILLED',
-  });
-
-  function obligationDataset() {
-    return unitDataset({ weOweObligations: [openObligation, closedObligation] });
-  }
-
-  it('reports every obligation by default with summary totals', () => {
-    const report = buildWeOweReport(obligationDataset());
-
-    expect(report.rows).toHaveLength(2);
-    expect(report.totals).toEqual({
-      openCount: 1,
-      closedCount: 1,
-      totalRemainingQty: 2,
-      totalUncoveredQty: 1,
-      totalValueCents: 1500,
-    });
-    // The open obligation's null close reason renders empty; the closed one keeps its reason.
-    expect(report.table.rows[0][11]).toBe(formatCents(1000));
-    expect(report.table.rows[0][12]).toBe('OPEN');
-    expect(report.table.rows[0][13]).toBe('');
-    expect(report.table.rows[1][11]).toBe(formatCents(500));
-    expect(report.table.rows[1][12]).toBe('CLOSED');
-    expect(report.table.rows[1][13]).toBe('FULFILLED');
-    expect(report.sheets[1].rows).toEqual([
-      ['Open Obligations', 1],
-      ['Closed Obligations', 1],
-      ['Remaining Qty', 2],
-      ['Uncovered Qty', 1],
-      ['Total Value', '$15.00'],
-    ]);
-  });
-
-  it('filters to OPEN obligations only', () => {
-    const report = buildWeOweReport(obligationDataset(), 'OPEN');
-
-    expect(report.rows.map((row) => row.weOweId)).toEqual(['we-owe-1']);
-    expect(report.totals).toEqual({
-      openCount: 1,
-      closedCount: 0,
-      totalRemainingQty: 2,
-      totalUncoveredQty: 1,
-      totalValueCents: 1000,
-    });
-  });
-
-  it('filters to CLOSED obligations only', () => {
-    const report = buildWeOweReport(obligationDataset(), 'CLOSED');
-
-    expect(report.rows.map((row) => row.weOweId)).toEqual(['we-owe-2']);
-    expect(report.totals).toEqual({
-      openCount: 0,
-      closedCount: 1,
-      totalRemainingQty: 0,
-      totalUncoveredQty: 0,
-      totalValueCents: 500,
-    });
-    expect(report.table.rows[0][11]).toBe(formatCents(report.totals.totalValueCents));
-  });
-
-  it('keeps every screen field on each row', () => {
-    const report = buildWeOweReport(obligationDataset());
-    expect(report.rows[0]).toEqual({
-      weOweId: 'we-owe-1',
-      buyerName: 'Buyer One',
-      showAndSellId: 'event-1',
-      locationName: 'Community center',
-      productId: 'prod-1',
-      productName: 'Cookies',
-      originalQty: 2,
-      fulfilledQty: 0,
-      cancelledQty: 0,
-      remainingQty: 2,
-      reservedQty: 1,
-      uncoveredQty: 1,
-      totalValueCents: 1000,
-      status: 'OPEN',
-      closeReason: null,
-    });
-  });
-
-  it('handles an empty obligation list', () => {
-    const report = buildWeOweReport(unitDataset());
-    expect(report.rows).toEqual([]);
-    expect(report.totals).toEqual({
-      openCount: 0,
-      closedCount: 0,
-      totalRemainingQty: 0,
-      totalUncoveredQty: 0,
-      totalValueCents: 0,
-    });
-    expect(report.table.rows).toEqual([]);
-    expect(report.sheets[1].rows[4]).toEqual(['Total Value', '$0.00']);
   });
 });
 
@@ -1402,7 +1248,6 @@ type RawFinalization = RawUnitDataset['finalizations'][number];
 type RawCustodyBalance = RawUnitDataset['custodyBalances'][number];
 type RawInventoryPosition = RawUnitDataset['inventoryPositions'][number];
 type RawCreditSummary = RawUnitDataset['creditSummaries'][number];
-type RawWeOweObligation = RawUnitDataset['weOweObligations'][number];
 
 function rawEvent(overrides: Partial<RawEvent> = {}): RawEvent {
   return {
@@ -1415,7 +1260,6 @@ function rawEvent(overrides: Partial<RawEvent> = {}): RawEvent {
     status: 'FINALIZED',
     effectiveStatus: 'FINALIZED',
     splitMethod: 'TIME_WORKED',
-    weOweEnabled: false,
     productIds: ['prod-1'],
     approvedFinalizationId: 'fin-1',
     version: 1,
@@ -1442,7 +1286,7 @@ function rawSale(overrides: Partial<RawSale> = {}): RawSale {
     updatedAt: '2026-01-01T10:00:00.000Z',
     paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' },
     lineItems: [
-      { lineItemId: 'line-1', productId: 'prod-1', productNameSnapshot: 'Cookies', unitPriceCentsSnapshot: 500, immediateQty: 2, weOweQty: 0, subtotalCents: 1000 },
+      { lineItemId: 'line-1', productId: 'prod-1', productNameSnapshot: 'Cookies', unitPriceCentsSnapshot: 500, immediateQty: 2, subtotalCents: 1000 },
     ],
     priorRevisions: [],
     ...overrides,
@@ -1514,7 +1358,6 @@ function rawPosition(overrides: Partial<RawInventoryPosition> = {}): RawInventor
     productId: 'prod-1',
     productName: 'Cookies',
     kernelPhysicalQty: 6,
-    soldInPossessionQty: 0,
     sellableKernelQty: 6,
     assignedOpenQty: 4,
     unassignedKernelQty: 2,
@@ -1522,8 +1365,7 @@ function rawPosition(overrides: Partial<RawInventoryPosition> = {}): RawInventor
     withScoutQty: 2,
     totalUnitOwnedUndeliveredQty: 8,
     councilOnOrderQty: 3,
-    unfulfilledIndividualQty: 8,
-    uncoveredWeOweQty: 2,
+    unfulfilledIndividualQty: 10,
     actualCouncilDemandQty: 10,
     physicalStockCouncilNeed: 4,
     afterAssignmentsCouncilNeed: 8,
@@ -1541,35 +1383,6 @@ function rawCreditSummary(overrides: Partial<RawCreditSummary> = {}): RawCreditS
     approvedAmountCents: 1200,
     version: 1,
     entries: [{ showAndSellId: 'event-1', finalizationId: 'fin-1', amountCents: 1200, actualMinutes: 60 }],
-    ...overrides,
-  };
-}
-
-function rawObligation(overrides: Partial<RawWeOweObligation> = {}): RawWeOweObligation {
-  return {
-    weOweId: 'we-owe-1',
-    unitId: 'unit-1',
-    unitCampaignId: 'uc-1',
-    showAndSellId: 'event-1',
-    locationName: 'Community center',
-    saleId: 'sale-1',
-    lineItemId: 'line-1',
-    productId: 'prod-1',
-    productNameSnapshot: 'Cookies',
-    unitPriceCentsSnapshot: 500,
-    buyerName: 'Buyer One',
-    originalQty: 2,
-    fulfilledQty: 0,
-    cancelledQty: 0,
-    remainingQty: 2,
-    reservedQty: 1,
-    uncoveredQty: 1,
-    totalValueCents: 1000,
-    status: 'OPEN',
-    version: 1,
-    createdAt: '2026-01-01T10:00:00.000Z',
-    updatedAt: '2026-01-01T10:00:00.000Z',
-    fulfillments: [],
     ...overrides,
   };
 }
@@ -1600,7 +1413,6 @@ function rawDataset(overrides: Partial<RawUnitDataset> = {}): RawUnitDataset {
     signups: [],
     sales: [],
     finalizations: [],
-    weOweObligations: [],
     creditSummaries: [],
     ...overrides,
   };
@@ -1611,8 +1423,8 @@ describe('adaptUnitCampaignDataset', () => {
    * A flat dataset: three events — event-1 with two sales, two signups, and
    * two finalizations; event-2 with one sale, one signup, and one
    * finalization carrying two credits; event-3 with nothing at all — plus
-   * custody balances, positions, credit summaries, and obligations that
-   * exercise both sides of every nullable-field normalization.
+   * custody balances, positions, and credit summaries that exercise both
+   * sides of every nullable-field normalization.
    */
   function flatDataset(): RawUnitDataset {
     return rawDataset({
@@ -1661,10 +1473,6 @@ describe('adaptUnitCampaignDataset', () => {
         rawCreditSummary(),
         rawCreditSummary({ profileId: 'profile-2', sellerName: null, campaignId: 'campaign-2', approvedAmountCents: 400, entries: [{ showAndSellId: 'event-2', finalizationId: 'fin-2', amountCents: 400, actualMinutes: 20 }] }),
       ],
-      weOweObligations: [
-        rawObligation(),
-        rawObligation({ weOweId: 'we-owe-2', status: 'CLOSED', closeReason: 'FULFILLED', fulfilledQty: 2, remainingQty: 0, reservedQty: 0, uncoveredQty: 0, totalValueCents: 1000 }),
-      ],
     });
   }
 
@@ -1695,7 +1503,7 @@ describe('adaptUnitCampaignDataset', () => {
       saleAt: '2026-01-01T10:00:00.000Z',
       status: 'ACTIVE',
       paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash', otherDetails: null },
-      lineItems: [{ lineItemId: 'line-1', productId: 'prod-1', productNameSnapshot: 'Cookies', unitPriceCentsSnapshot: 500, immediateQty: 2, weOweQty: 0, subtotalCents: 1000 }],
+      lineItems: [{ lineItemId: 'line-1', productId: 'prod-1', productNameSnapshot: 'Cookies', unitPriceCentsSnapshot: 500, immediateQty: 2, subtotalCents: 1000 }],
       totalCents: 1000,
     });
     // A present otherDetails stays; an absent one normalizes to null.
@@ -1727,16 +1535,6 @@ describe('adaptUnitCampaignDataset', () => {
     expect(adapted.events[1].approvedFinalizationId).toBe(null);
   });
 
-  it('forwards weOweEnabled onto each adapted event, preserving both true and false', () => {
-    const adapted = adaptUnitCampaignDataset(
-      rawDataset({
-        events: [rawEvent({ weOweEnabled: true }), rawEvent({ showAndSellId: 'event-2', weOweEnabled: false })],
-      }),
-    );
-
-    expect(adapted.events.map((event) => event.weOweEnabled)).toEqual([true, false]);
-  });
-
   it('preserves the campaign identity and maps the flat lists onto their inputs', () => {
     const adapted = adaptUnitCampaignDataset(flatDataset());
 
@@ -1760,9 +1558,6 @@ describe('adaptUnitCampaignDataset', () => {
       { unitCampaignId: 'uc-1', campaignId: 'campaign-1', profileId: 'profile-1', sellerName: 'Alice', approvedAmountCents: 1200, entries: [{ showAndSellId: 'event-1', finalizationId: 'fin-1', amountCents: 1200, actualMinutes: 60 }] },
       { unitCampaignId: 'uc-1', campaignId: 'campaign-2', profileId: 'profile-2', sellerName: null, approvedAmountCents: 400, entries: [{ showAndSellId: 'event-2', finalizationId: 'fin-2', amountCents: 400, actualMinutes: 20 }] },
     ]);
-
-    expect(adapted.weOweObligations.map((obligation) => obligation.closeReason)).toEqual([null, 'FULFILLED']);
-    expect(adapted.weOweObligations[1].status).toBe('CLOSED');
   });
 
   it('preserves raw.roster and normalizes nullable sellerName to null', () => {
@@ -1807,7 +1602,6 @@ describe('adaptUnitCampaignDataset', () => {
     expect(adapted.inventoryPositions).toEqual([]);
     expect(adapted.scoutCustody).toEqual([]);
     expect(adapted.creditSummaries).toEqual([]);
-    expect(adapted.weOweObligations).toEqual([]);
     expect(adapted.roster).toEqual([]);
   });
 });
@@ -1822,7 +1616,6 @@ describe('reports index', () => {
     expect(api.buildShowAndSellReport).toBeTypeOf('function');
     expect(api.buildSellerReport).toBeTypeOf('function');
     expect(api.buildInventoryAndCouncilReport).toBeTypeOf('function');
-    expect(api.buildWeOweReport).toBeTypeOf('function');
     expect(api.buildScoutCampaignReport).toBeTypeOf('function');
     expect(api.loadAllUnitOrderLines).toBeTypeOf('function');
     expect(api.adaptUnitCampaignDataset).toBeTypeOf('function');

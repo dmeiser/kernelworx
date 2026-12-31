@@ -12,8 +12,8 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (39 Queries +
-  74 Mutations; the three ``@aws_api_key`` public-order operations excluded)
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (38 Queries +
+  72 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
   default-mode field (AppSync resolver-only authorization posture), so auth
@@ -70,11 +70,10 @@ _SWEEP_FULFILLMENT_ID = "fulfillment#live-auth-sweep-dummy"
 # Show & Sell scheduling dummy identifiers (rebuild slice 3B), same rule.
 _SWEEP_SHOW_AND_SELL_ID = "show-and-sell#live-auth-sweep-dummy"
 _SWEEP_SLOT_ID = "slot#live-auth-sweep-dummy"
-# Show & Sell sales/we-owe/finalization dummy identifiers (rebuild slice 4),
+# Show & Sell sales/finalization dummy identifiers (rebuild slice 4),
 # same rule: the auth-mode sweep rejects before argument validation, so these
 # only make the documents schema-complete.
 _SWEEP_SALE_ID = "sale#live-auth-sweep-dummy"
-_SWEEP_WE_OWE_ID = "we-owe#live-auth-sweep-dummy"
 
 # GSI locator convergence bounds: a sharer's profile reads authorize off the
 # eventually consistent profileId-index locator (fetch_profile step 2), so
@@ -83,7 +82,7 @@ _SWEEP_WE_OWE_ID = "we-owe#live-auth-sweep-dummy"
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 39 Queries + 74 Mutations. The three
+# The full Cognito-only surface: 38 Queries + 72 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
@@ -103,15 +102,14 @@ _GSI_POLL_SECONDS = 0.5
 # their required identifiers as top-level arguments, and the nine mutations
 # wrap every field in ``input: XxxInput!`` (with the required ``idempotencyKey``
 # and ``expectedVersion`` guards, and valid AWSDateTime instants for the window
-# arguments). The slice-4 sales/we-owe/finalization documents follow the same
-# rules again: the three queries take their required identifiers as top-level
-# arguments, and the eight mutations wrap every field in ``input: XxxInput!``
-# (with the required ``idempotencyKey`` and version guards, a valid
-# ``WeOweFulfillmentSource`` enum value, and empty-but-typed lists for
-# ``roundingAssignments`` and ``returns`` so schema validation passes before
-# the auth check rejects the call).
+# arguments). The slice-4 sales/finalization documents follow the same
+# rules again: the two queries take their required identifiers as top-level
+# arguments, and the six mutations wrap every field in ``input: XxxInput!``
+# (with the required ``idempotencyKey`` and version guards, and empty-but-typed
+# lists for ``roundingAssignments`` and ``returns`` so schema validation passes
+# before the auth check rejects the call).
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (39) ---
+    # --- Queries (38) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -352,8 +350,8 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
 }""",
         {"campaignId": _SWEEP_CAMPAIGN_ID, "includePast": False},
     ),
-    # --- Show & Sell sales/we-owe/finalization Queries (slice 4) ----------------
-    # The three slice-4 queries take their required identifiers as top-level
+    # --- Show & Sell sales/finalization Queries (slice 4) -----------------------
+    # The two slice-4 queries take their required identifiers as top-level
     # arguments; each selection set names one scalar leaf of its return type
     # so the document is schema-valid before the auth check rejects the call.
     (
@@ -362,13 +360,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
   showAndSellDataset(showAndSellId: $showAndSellId) { unitId }
 }""",
         {"showAndSellId": _SWEEP_SHOW_AND_SELL_ID},
-    ),
-    (
-        "unitCampaignWeOweObligations",
-        """query UnitCampaignWeOweObligations($unitCampaignId: ID!) {
-  unitCampaignWeOweObligations(unitCampaignId: $unitCampaignId) { weOweId }
-}""",
-        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
     ),
     (
         "unitCampaignCreditSummaries",
@@ -403,7 +394,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
 }""",
         {"campaignId": _SWEEP_CAMPAIGN_ID},
     ),
-    # --- Mutations (74) ---
+    # --- Mutations (72) ---
     (
         "updateMyAccount",
         """mutation UpdateMyAccount($input: UpdateMyAccountInput!) {
@@ -1131,13 +1122,12 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             }
         },
     ),
-    # --- Show & Sell sales/we-owe/finalization Mutations (slice 4) --------------
+    # --- Show & Sell sales/finalization Mutations (slice 4) --------------------
     # Same input-object rules as the slice-3B mutations: ``input: XxxInput!``
     # with the required ``idempotencyKey`` and version guards. The slice-4
-    # payloads additionally carry a payment method code, sale lines, a valid
-    # ``WeOweFulfillmentSource`` enum value, and empty-but-typed lists for
-    # ``roundingAssignments`` and ``returns`` so schema validation passes
-    # before the auth check rejects the call.
+    # payloads additionally carry a payment method code, sale lines, and
+    # empty-but-typed lists for ``roundingAssignments`` and ``returns`` so
+    # schema validation passes before the auth check rejects the call.
     (
         "createShowAndSellSale",
         """mutation CreateShowAndSellSale($input: CreateShowAndSellSaleInput!) {
@@ -1147,7 +1137,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             "input": {
                 "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
                 "paymentMethodCode": "CASH",
-                "lineItems": [{"productId": _SWEEP_PRODUCT_ID, "immediateQty": 1, "weOweQty": 0}],
+                "lineItems": [{"productId": _SWEEP_PRODUCT_ID, "immediateQty": 1}],
                 "expectedEventVersion": 1,
                 "idempotencyKey": "live-auth-sweep-create-show-and-sell-sale",
             }
@@ -1163,7 +1153,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
                 "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
                 "saleId": _SWEEP_SALE_ID,
                 "paymentMethodCode": "CASH",
-                "lineItems": [{"productId": _SWEEP_PRODUCT_ID, "immediateQty": 1, "weOweQty": 0}],
+                "lineItems": [{"productId": _SWEEP_PRODUCT_ID, "immediateQty": 1}],
                 "reason": "probe",
                 "expectedSaleVersion": 1,
                 "expectedEventVersion": 1,
@@ -1184,35 +1174,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
                 "expectedSaleVersion": 1,
                 "expectedEventVersion": 1,
                 "idempotencyKey": "live-auth-sweep-void-show-and-sell-sale",
-            }
-        },
-    ),
-    (
-        "setWeOweReservation",
-        """mutation SetWeOweReservation($input: SetWeOweReservationInput!) {
-  setWeOweReservation(input: $input) { __typename }
-}""",
-        {
-            "input": {
-                "weOweId": _SWEEP_WE_OWE_ID,
-                "reservedQty": 1,
-                "expectedVersion": 1,
-                "idempotencyKey": "live-auth-sweep-set-we-owe-reservation",
-            }
-        },
-    ),
-    (
-        "fulfillWeOwe",
-        """mutation FulfillWeOwe($input: FulfillWeOweInput!) {
-  fulfillWeOwe(input: $input) { __typename }
-}""",
-        {
-            "input": {
-                "weOweId": _SWEEP_WE_OWE_ID,
-                "quantity": 1,
-                "source": "COUNCIL_DIRECT",
-                "expectedVersion": 1,
-                "idempotencyKey": "live-auth-sweep-fulfill-we-owe",
             }
         },
     ),

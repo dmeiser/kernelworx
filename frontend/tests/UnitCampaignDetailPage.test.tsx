@@ -8,19 +8,14 @@
  * council-need basis chip, the Open Reports button leading to the clean
  * /campaign-reports/unit/:unitId/:unitCampaignId path, and back navigation),
  * the breadcrumbs, the tabs in workflow-priority order (Stock and Show & Sells
- * lead; Scout Custody is its own tab; We Owe shows only for opted-in
- * campaigns), tab switching, the clean kebab-case path-segment tab persistence
- * (/units/:unitId/campaigns/:unitCampaignId/:tab — the initial tab from the
- * path, the retired 'inventory'/'showSells'/'weOwe' legacy aliases, invalid
- * fallback, legacy ?tab= redirect into the clean canonical path, legacy
- * UC%23 composite bookmark canonicalization onto the bare-UUID path, and tab
- * clicks navigating to the clean replace path with zero query strings), the We Owe tab gating (hidden while no event has
- * opted in and inventory carries no We Owe activity, visible with an opted-in
- * event, an inventory position's We Owe activity — the backstop that holds
- * while the event list loads or fails — or a directly-opened /we-owe path
- * segment), the We Owe section's inventory refetch, the ACTIVE-only
- * roster and the per-product availableQty handed to the custody section,
- * the Show & Sells tab's unit/campaign
+ * lead; Scout Custody is its own tab), tab switching, the clean kebab-case
+ * path-segment tab persistence (/units/:unitId/campaigns/:unitCampaignId/:tab
+ * — the initial tab from the path, the retired 'inventory'/'showSells' legacy
+ * aliases, invalid fallback, legacy ?tab= redirect into the clean canonical
+ * path, legacy UC%23 composite bookmark canonicalization onto the bare-UUID
+ * path, and tab clicks navigating to the clean replace path with zero query
+ * strings), the ACTIVE-only roster and the per-product availableQty handed to
+ * the custody section, the Show & Sells tab's unit/campaign
  * context props (the reconstructed UC# database id),
  * and the inventory refetch triggered by a section's onChanged. The sections
  * are stubbed here; each has its own test file.
@@ -35,13 +30,11 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { UnitCampaignDetailPage } from '../src/pages/UnitCampaignDetailPage';
 import { GET_UNIT } from '../src/lib/unitGraphql';
 import { UNIT_CAMPAIGN_INVENTORY } from '../src/lib/inventoryGraphql';
-import { UNIT_CAMPAIGN_SHOW_AND_SELLS } from '../src/lib/showAndSellGraphql';
 import type {
   GqlUnitCampaign,
   GqlUnitCampaignMembership,
   GqlUnitFieldsFragment,
   GqlUnitCampaignInventoryQuery,
-  GqlShowAndSellFieldsFragment,
 } from '../src/types';
 
 const UNIT_ID = 'unit-1';
@@ -162,26 +155,6 @@ vi.mock('../src/components/showSell/ShowAndSellsSection', () => ({
   ),
 }));
 
-// Stub the We Owe section: it renders the campaign id it is handed and
-// exposes its refetch callback as a "Changed" button so the tab test can
-// fire the page's refetchInventory.
-vi.mock('../src/components/showSell/WeOweSection', () => ({
-  WeOweSection: ({
-    unitCampaignId,
-    onInventoryChanged,
-  }: {
-    unitCampaignId: string;
-    onInventoryChanged: () => void;
-  }) => (
-    <div data-testid="we-owe-section">
-      <span data-testid="we-owe-campaign-id">{unitCampaignId}</span>
-      <button data-testid="we-owe-section-changed" onClick={onInventoryChanged}>
-        Changed
-      </button>
-    </div>
-  ),
-}));
-
 // Stub the Scout Credits section: it renders the campaign id it is handed.
 vi.mock('../src/components/showSell/ScoutCreditsSection', () => ({
   ScoutCreditsSection: ({ unitCampaignId }: { unitCampaignId: string }) => (
@@ -219,7 +192,6 @@ const makePosition = (overrides: Partial<InventoryPositionRow> = {}): InventoryP
   productId: 'prod-1',
   productName: 'Popcorn',
   kernelPhysicalQty: 10,
-  soldInPossessionQty: 0,
   sellableKernelQty: 10,
   assignedOpenQty: 0,
   unassignedKernelQty: 10,
@@ -228,38 +200,10 @@ const makePosition = (overrides: Partial<InventoryPositionRow> = {}): InventoryP
   totalUnitOwnedUndeliveredQty: 10,
   councilOnOrderQty: 0,
   unfulfilledIndividualQty: 0,
-  uncoveredWeOweQty: 0,
   actualCouncilDemandQty: 10,
   physicalStockCouncilNeed: 10,
   afterAssignmentsCouncilNeed: 10,
   version: 1,
-  ...overrides,
-});
-
-/** One Show & Sell event row; overrides replace individual fields. */
-const makeShowAndSellEvent = (
-  overrides: Partial<GqlShowAndSellFieldsFragment> = {},
-): GqlShowAndSellFieldsFragment => ({
-  __typename: 'ShowAndSell',
-  showAndSellId: 'ss-1',
-  unitId: UNIT_ID,
-  unitCampaignId: UNIT_CAMPAIGN_ID,
-  locationName: 'Springfield Armory',
-  address: null,
-  startAt: '2026-06-12T13:00:00.000Z',
-  endAt: '2026-06-12T15:30:00.000Z',
-  status: 'SCHEDULED',
-  effectiveStatus: 'SCHEDULED',
-  splitMethod: 'EQUAL',
-  weOweEnabled: false,
-  slots: [],
-  productIds: ['prod-1'],
-  approvedFinalizationId: null,
-  latestFinalizationId: null,
-  cancellationReason: null,
-  version: 1,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  updatedAt: '2026-01-02T00:00:00.000Z',
   ...overrides,
 });
 
@@ -347,30 +291,15 @@ const getInventoryErrorMock: MockedResponse = {
   error: new Error('inventory query failed'),
 };
 
-/** The event list with no events: the We Owe tab stays hidden. */
-const getShowAndSellsEmptyMock: MockedResponse = {
-  request: { query: UNIT_CAMPAIGN_SHOW_AND_SELLS, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
-  result: { data: { unitCampaignShowAndSells: [] } },
-};
-
-/** The event list with one We Owe-enabled event: the We Owe tab renders. */
-const weOweEnabledShowAndSellsMock: MockedResponse = {
-  request: { query: UNIT_CAMPAIGN_SHOW_AND_SELLS, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
-  result: { data: { unitCampaignShowAndSells: [makeShowAndSellEvent({ weOweEnabled: true })] } },
-};
-
 /**
- * Renders the page. Every render gets the UNIT_CAMPAIGN_SHOW_AND_SELLS mock
- * (an empty event list, so the We Owe tab stays hidden) appended unless the
- * test passes its own event-list mock first — MockLink matches mocks in
- * order, so a test-supplied mock wins. The URL carries the bare campaign UUID
- * segment; the optional tabSegment is the kebab-case :tab path segment, and
- * campaignSegment overrides the campaign segment (the legacy-composite
- * bookmark tests pass the UC%23 form).
+ * Renders the page. The URL carries the bare campaign UUID segment; the
+ * optional tabSegment is the kebab-case :tab path segment, and campaignSegment
+ * overrides the campaign segment (the legacy-composite bookmark tests pass the
+ * UC%23 form).
  */
 function renderPage(mocks: MockedResponse[], tabSegment = '', search = '', campaignSegment = UNIT_CAMPAIGN_UUID) {
   return render(
-    <MockedProvider mocks={[...mocks, getShowAndSellsEmptyMock]}>
+    <MockedProvider mocks={mocks}>
       <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${campaignSegment}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`]}>
         <Routes>
           <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignDetailPage />} />
@@ -501,7 +430,6 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Springfield Troop 123' })).toBeInTheDocument();
 
     // The six tabs in workflow-priority order: Stock and Show & Sells lead.
-    // We Owe is opt-in, so it stays hidden while no event has enabled it.
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual([
       'Stock',
       'Show & Sells',
@@ -510,7 +438,6 @@ describe('UnitCampaignDetailPage', () => {
       'Scout Credits',
       'Movement History',
     ]);
-    expect(screen.queryByRole('tab', { name: /we owe/i })).not.toBeInTheDocument();
 
     // The default Stock tab shows the positions section only: custody moved to
     // its own dedicated tab, and no other section renders underneath.
@@ -519,7 +446,6 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.queryByTestId('movements-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('orders-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('show-sells-section')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('we-owe-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('scout-credits-section')).not.toBeInTheDocument();
   });
 
@@ -546,14 +472,6 @@ describe('UnitCampaignDetailPage', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('show-sells-section')).toBeInTheDocument();
-    });
-  });
-
-  test('the retired camelCase weOwe path segment is accepted as the we-owe alias', async () => {
-    renderPage([getUnitMock, getInventoryMock], 'weOwe');
-
-    await waitFor(() => {
-      expect(screen.getByTestId('we-owe-section')).toBeInTheDocument();
     });
   });
 
@@ -774,110 +692,6 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('show-sells-section-changed'));
-    await waitFor(() => {
-      expect(screen.getByText('After Assignments')).toBeInTheDocument();
-    });
-  });
-
-  test('the We Owe tab appears once a campaign event has opted in', async () => {
-    renderPage([getUnitMock, getInventoryMock, weOweEnabledShowAndSellsMock]);
-
-    await screen.findByTestId('positions-section');
-    await screen.findByRole('tab', { name: /we owe/i });
-
-    // The full seven-tab order returns, with We Owe last.
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual([
-      'Stock',
-      'Show & Sells',
-      'Scout Custody',
-      'Order Fulfillment',
-      'Scout Credits',
-      'Movement History',
-      'We Owe',
-    ]);
-  });
-
-  test('the We Owe tab appears from uncovered We Owe inventory even when the event list is empty', async () => {
-    // Backstop: uncovered We Owe on a position reveals the tab immediately
-    // from the inventory snapshot even though no event has opted in (the
-    // event list stays the empty default mock).
-    const uncoveredWeOweInventoryMock: MockedResponse = {
-      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
-      result: {
-        data: { unitCampaignInventory: makeInventory({ positions: [makePosition({ uncoveredWeOweQty: 2 })] }) },
-      },
-    };
-    renderPage([getUnitMock, uncoveredWeOweInventoryMock]);
-
-    await screen.findByTestId('positions-section');
-    expect(screen.getByRole('tab', { name: /we owe/i })).toBeInTheDocument();
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual([
-      'Stock',
-      'Show & Sells',
-      'Scout Custody',
-      'Order Fulfillment',
-      'Scout Credits',
-      'Movement History',
-      'We Owe',
-    ]);
-  });
-
-  test('the We Owe tab appears from sold-in-possession inventory even when the event list query fails', async () => {
-    // The backstop also covers the event-list failure: the query error never
-    // blocks the page, and the position's sold-in-possession quantity alone
-    // reveals the tab.
-    const soldInPossessionInventoryMock: MockedResponse = {
-      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
-      result: {
-        data: { unitCampaignInventory: makeInventory({ positions: [makePosition({ soldInPossessionQty: 1 })] }) },
-      },
-    };
-    const showAndSellsErrorMock: MockedResponse = {
-      request: { query: UNIT_CAMPAIGN_SHOW_AND_SELLS, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
-      error: new Error('show and sells query failed'),
-    };
-    renderPage([getUnitMock, soldInPossessionInventoryMock, showAndSellsErrorMock]);
-
-    await screen.findByTestId('positions-section');
-    expect(screen.getByRole('tab', { name: /we owe/i })).toBeInTheDocument();
-    expect(screen.queryByText(/Failed to load campaign inventory/)).not.toBeInTheDocument();
-  });
-
-  test('the We Owe tab appears when the /we-owe path segment is opened directly, even without an opted-in event', async () => {
-    renderPage([getUnitMock, getInventoryMock], 'we-owe');
-
-    await waitFor(() => {
-      expect(screen.getByTestId('we-owe-section')).toBeInTheDocument();
-    });
-    expect(screen.getByRole('tab', { name: /we owe/i })).toBeInTheDocument();
-  });
-
-  test('the We Owe tab renders the section and its change refetches the inventory', async () => {
-    const user = userEvent.setup();
-    // MockLink consumes each mock once: the third serves the event list with
-    // an opted-in event (so the We Owe tab renders), and the fourth serves the
-    // refetch triggered by the section's onInventoryChanged.
-    const refetchInventoryMock: MockedResponse = {
-      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
-      result: { data: { unitCampaignInventory: makeInventory({ councilNeedBasis: 'AFTER_ASSIGNMENTS' }) } },
-    };
-
-    renderPage([getUnitMock, getInventoryMock, weOweEnabledShowAndSellsMock, refetchInventoryMock]);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId('we-owe-section')).not.toBeInTheDocument();
-
-    await user.click(await screen.findByRole('tab', { name: /we owe/i }));
-    await waitFor(() => {
-      expect(screen.getByTestId('we-owe-section')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('we-owe-campaign-id')).toHaveTextContent(UNIT_CAMPAIGN_ID);
-    expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
-
-    await user.click(screen.getByTestId('we-owe-section-changed'));
-
     await waitFor(() => {
       expect(screen.getByText('After Assignments')).toBeInTheDocument();
     });

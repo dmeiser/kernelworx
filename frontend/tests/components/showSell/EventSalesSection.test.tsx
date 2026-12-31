@@ -1,19 +1,19 @@
 /**
  * Tests for EventSalesSection (Show & Sell, slice 5).
  *
- * Covers the sales-desk header (heading, the We Owe Enabled chip, the
- * Printable Sheets button only when the callback is supplied), the SCHEDULED
+ * Covers the sales-desk header (heading, the Printable Sheets button only
+ * when the callback is supplied), the SCHEDULED
  * info notice and the FINALIZED/CANCELLED locked warnings with the disabled
  * desk, the sale rows (buyer with the Walk-up fallback, the Rev N chip, the
- * Voided chip, payment/time/total line, product-line labels with the owed
- * suffix, and Correct/Void only on ACTIVE sales of an open event), the ENDED
+ * Voided chip, payment/time/total line, product-line labels, and
+ * Correct/Void only on ACTIVE sales of an open event), the ENDED
  * and REOPENED open statuses, the record dialog (PAY-05 hint, payment
- * selector with built-ins and active customs only, allocation remaining hint,
- * we-owe-disabled notice), the validation gates (invalid quantities across
- * every parse branch, the empty batch, the nameless we-owe buyer, blank Other
+ * selector with built-ins and active customs only, allocation remaining
+ * hint), the validation gates (invalid quantities across
+ * every parse branch, the empty batch, blank Other
  * details), the create/correct/void mutation inputs with their versions and
  * the idempotency key, the correction prefill (including a deactivated
- * snapshot method and the we-owe zeroing on a disabled event), the blank
+ * snapshot method), the blank
  * correction/void reasons, the mutation-error alerts keeping the dialogs
  * open, and Cancel closing without writing.
  *
@@ -146,7 +146,6 @@ const makeSaleLine = (overrides: Partial<SaleRow['lineItems'][number]> = {}): Sa
   productNameSnapshot: 'Cookie',
   unitPriceCentsSnapshot: 500,
   immediateQty: 2,
-  weOweQty: 0,
   subtotalCents: 1000,
   ...overrides,
 });
@@ -195,7 +194,6 @@ const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
   status: 'ACTIVE',
   effectiveStatus: 'ACTIVE',
   splitMethod: 'EQUAL',
-  weOweEnabled: true,
   productIds: ['prod-1', 'prod-2'],
   approvedFinalizationId: null,
   latestFinalizationId: null,
@@ -505,8 +503,7 @@ describe('EventSalesSection', () => {
               productId: 'prod-2',
               productNameSnapshot: 'Muffin',
               unitPriceCentsSnapshot: 300,
-              immediateQty: 2,
-              weOweQty: 1,
+              immediateQty: 3,
               subtotalCents: 900,
             }),
           ],
@@ -530,18 +527,17 @@ describe('EventSalesSection', () => {
     expect(screen.getByText('Rev 2')).toBeInTheDocument();
     expect(screen.getByText('Voided')).toBeInTheDocument();
 
-    // The payment/time/total line and the product-line labels with the owed suffix.
+    // The payment/time/total line and the product-line labels.
     expect(screen.getByText(/· Cash · \$10\.00/)).toBeInTheDocument();
     expect(screen.getByText(/· Venmo · \$9\.00/)).toBeInTheDocument();
     expect(screen.getByText(/· Cash · \$5\.00/)).toBeInTheDocument();
     expect(screen.getByText('Cookie × 2')).toBeInTheDocument();
-    expect(screen.getByText('Muffin × 3 · 1 owed')).toBeInTheDocument();
+    expect(screen.getByText('Muffin × 3')).toBeInTheDocument();
     expect(screen.getByText('Cookie × 1')).toBeInTheDocument();
 
     // Only the ACTIVE sales of an open event offer Correct/Void.
     expect(screen.getAllByRole('button', { name: /^Correct$/ })).toHaveLength(2);
     expect(screen.getAllByRole('button', { name: /^Void$/ })).toHaveLength(2);
-    expect(screen.getByText('We Owe Enabled')).toBeInTheDocument();
   });
 
   test('offers Printable Sheets only when the callback is supplied', async () => {
@@ -582,7 +578,7 @@ describe('EventSalesSection', () => {
       buyerName: null,
       buyerPhone: '555-0100',
       buyerEmail: 'buyer@example.com',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
     });
@@ -593,7 +589,7 @@ describe('EventSalesSection', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  test('records an Other payment with details and a we-owe buyer name', async () => {
+  test('records an Other payment with details and a buyer name', async () => {
     const user = userEvent.setup();
     const { onChanged } = renderSection({}, [createSaleMock()]);
 
@@ -605,7 +601,6 @@ describe('EventSalesSection', () => {
     fillField(dialog, 'Other Payment Details', 'Venmo 10 + cash 5');
     fillField(dialog, 'Buyer Name', 'Walk-in Dave');
     fillField(dialog, 'Immediate Qty for Cookie', '1');
-    fillField(dialog, 'We Owe Qty for Muffin', '1');
     await submitDialog(user, dialog, 'Save Sale');
 
     await waitFor(() => {
@@ -617,10 +612,7 @@ describe('EventSalesSection', () => {
       buyerName: 'Walk-in Dave',
       buyerPhone: null,
       buyerEmail: null,
-      lineItems: [
-        { productId: 'prod-1', immediateQty: 1, weOweQty: 0 },
-        { productId: 'prod-2', immediateQty: 0, weOweQty: 1 },
-      ],
+      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
     });
@@ -662,7 +654,7 @@ describe('EventSalesSection', () => {
     expect(capturedCreateInput).toBeUndefined();
   });
 
-  test('refuses the empty batch, the nameless we-owe buyer, and blank Other details', async () => {
+  test('refuses the empty batch and blank Other details', async () => {
     const user = userEvent.setup();
     renderSection({}, []);
 
@@ -675,16 +667,9 @@ describe('EventSalesSection', () => {
     });
     await dismissDialogAlert(user, dialog);
 
-    // A we-owe line without a buyer name is refused.
-    fillField(dialog, 'We Owe Qty for Cookie', '1');
-    await submitDialog(user, dialog, 'Save Sale');
-    await waitFor(() => {
-      expect(screen.getByText('Buyer Name is required when the sale carries We Owe quantity.')).toBeInTheDocument();
-    });
-    await dismissDialogAlert(user, dialog);
-
-    // Other without details is refused (the buyer name now satisfies the we-owe rule).
-    fillField(dialog, 'Buyer Name', 'Dave');
+    // Other without details is refused (a non-empty batch so the details
+    // gate is the one that fires).
+    fillField(dialog, 'Immediate Qty for Cookie', '1');
     await selectPayment(user, dialog, 'Other');
     await submitDialog(user, dialog, 'Save Sale');
     await waitFor(() => {
@@ -709,34 +694,6 @@ describe('EventSalesSection', () => {
     expect(screen.getByRole('heading', { name: 'Record Sale' })).toBeInTheDocument();
     await dismissDialogAlert(user, dialog);
     expect(capturedCreateInput).toBeUndefined();
-  });
-
-  test('a we-owe-disabled event shows the notice and hides the we-owe inputs', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection(
-      { event: makeEvent({ weOweEnabled: false }) },
-      [createSaleMock()],
-    );
-
-    // The header carries no We Owe Enabled chip.
-    expect(screen.queryByText('We Owe Enabled')).not.toBeInTheDocument();
-
-    const dialog = await openRecordDialog(user);
-    expect(screen.getByText('We Owe is disabled for this Show & Sell')).toBeInTheDocument();
-    expect(within(dialog).queryByLabelText('We Owe Qty for Cookie')).not.toBeInTheDocument();
-
-    fillField(dialog, 'Immediate Qty for Cookie', '1');
-    await submitDialog(user, dialog, 'Save Sale');
-
-    await waitFor(() => {
-      expect(capturedCreateInput).toBeDefined();
-    });
-    expect(capturedCreateInput).toMatchObject({
-      lineItems: [{ productId: 'prod-1', immediateQty: 1, weOweQty: 0 }],
-    });
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
   });
 
   test('the payment selector offers the built-ins and active customs only', async () => {
@@ -766,7 +723,6 @@ describe('EventSalesSection', () => {
     expect(within(dialog).getByLabelText('Buyer Name')).toHaveValue('Ada Buyer');
     expect(within(dialog).getByLabelText('Buyer Phone (optional)')).toHaveValue('');
     expect(within(dialog).getByLabelText('Immediate Qty for Cookie')).toHaveValue('2');
-    expect(within(dialog).getByLabelText('We Owe Qty for Cookie')).toHaveValue('0');
     expect(within(dialog).getByLabelText('Correction Reason')).toBeInTheDocument();
 
     fillField(dialog, 'Correction Reason', 'Wrong quantity');
@@ -783,7 +739,7 @@ describe('EventSalesSection', () => {
       buyerName: 'Ada Buyer',
       buyerPhone: null,
       buyerEmail: null,
-      lineItems: [{ productId: 'prod-1', immediateQty: 2, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
       reason: 'Wrong quantity',
       expectedEventVersion: 3,
       expectedSaleVersion: 7,
@@ -847,49 +803,6 @@ describe('EventSalesSection', () => {
       paymentMethodCode: 'pm-oldpay',
       reason: 'Method was deactivated',
       expectedSaleVersion: 7,
-    });
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  test('the correct dialog zeroes we-owe quantities on a we-owe-disabled event', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection(
-      {
-        event: makeEvent({ weOweEnabled: false }),
-        sales: [
-          makeSale({
-            lineItems: [
-              makeSaleLine({
-                lineItemId: 'line-2',
-                productId: 'prod-2',
-                productNameSnapshot: 'Muffin',
-                immediateQty: 1,
-                weOweQty: 2,
-                subtotalCents: 300,
-              }),
-            ],
-            totalCents: 300,
-          }),
-        ],
-      },
-      [correctSaleMock()],
-    );
-
-    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
-    const dialog = await screen.findByRole('dialog');
-
-    expect(within(dialog).queryByLabelText('We Owe Qty for Muffin')).not.toBeInTheDocument();
-    fillField(dialog, 'Correction Reason', 'We owe no longer applies');
-    await submitDialog(user, dialog, 'Save Correction');
-
-    await waitFor(() => {
-      expect(capturedCorrectInput).toBeDefined();
-    });
-    expect(capturedCorrectInput).toMatchObject({
-      lineItems: [{ productId: 'prod-2', immediateQty: 1, weOweQty: 0 }],
-      reason: 'We owe no longer applies',
     });
     await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(1);
@@ -979,11 +892,10 @@ describe('EventSalesSection', () => {
     expect(capturedCreateInput).toBeUndefined();
   });
 
-  test('warns when correcting stored we-owe on a disabled event, blocks missing products, and shows otherDetails', async () => {
+  test('blocks correcting a sale with products missing from the catalog, and shows otherDetails', async () => {
     const user = userEvent.setup();
     renderSection(
       {
-        event: makeEvent({ weOweEnabled: false }),
         sales: [
           makeSale({
             paymentMethodSnapshot: {
@@ -994,11 +906,10 @@ describe('EventSalesSection', () => {
             },
             lineItems: [
               makeSaleLine({
-                lineItemId: 'line-we-owe',
+                lineItemId: 'line-missing',
                 productId: 'prod-missing',
                 productNameSnapshot: 'Archived Popcorn',
                 immediateQty: 1,
-                weOweQty: 2,
                 subtotalCents: 300,
               }),
             ],
@@ -1013,11 +924,6 @@ describe('EventSalesSection', () => {
 
     await user.click(screen.getByRole('button', { name: /^Correct$/ }));
     const dialog = await screen.findByRole('dialog');
-    expect(
-      within(dialog).getByText(
-        /We Owe is disabled for this Show & Sell\. Saving this correction will set stored We Owe quantities to 0\./,
-      ),
-    ).toBeInTheDocument();
     expect(
       within(dialog).getByText(/Cannot correct this sale because these products are missing from the catalog: Archived Popcorn\./),
     ).toBeInTheDocument();
@@ -1106,15 +1012,15 @@ describe('EventSalesSection quick entry', () => {
       paymentMethodCode: 'CASH',
       otherDetails: null,
       lineItems: [
-        { productId: 'prod-1', immediateQty: 2, weOweQty: 0 },
-        { productId: 'prod-2', immediateQty: 1, weOweQty: 0 },
+        { productId: 'prod-1', immediateQty: 2 },
+        { productId: 'prod-2', immediateQty: 1 },
       ],
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
     });
     expect(capturedCreateInputs[1]).toMatchObject({
       paymentMethodCode: 'pm-venmo',
-      lineItems: [{ productId: 'prod-1', immediateQty: 1, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
       expectedEventVersion: 4,
     });
     await waitFor(() => {
@@ -1146,7 +1052,7 @@ describe('EventSalesSection quick entry', () => {
     expect(capturedCreateInputs[0]).toMatchObject({
       paymentMethodCode: 'OTHER',
       otherDetails: 'Venmo $5',
-      lineItems: [{ productId: 'prod-1', immediateQty: 1, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
       expectedEventVersion: 3,
     });
     await waitFor(() => {
@@ -1198,13 +1104,13 @@ describe('EventSalesSection quick entry', () => {
     expect(capturedCreateInputs[0]).toMatchObject({
       showAndSellId: 'ss-1',
       paymentMethodCode: 'CASH',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
     });
     expect(capturedCreateInputs[1]).toMatchObject({
       paymentMethodCode: 'pm-venmo',
-      lineItems: [{ productId: 'prod-2', immediateQty: 1, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-2', immediateQty: 1 }],
       expectedEventVersion: 4,
     });
     await waitFor(() => {
@@ -1253,7 +1159,7 @@ describe('EventSalesSection quick entry', () => {
     });
     expect(capturedCreateInputs[1]).toMatchObject({
       paymentMethodCode: 'pm-venmo',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
     });
     await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(2);
@@ -1340,12 +1246,12 @@ describe('EventSalesSection quick entry', () => {
     });
     expect(capturedCreateInputs[0]).toMatchObject({
       paymentMethodCode: 'CASH',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
       expectedEventVersion: 3,
     });
     expect(capturedCreateInputs[1]).toMatchObject({
       paymentMethodCode: 'CASH',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
       expectedEventVersion: 4,
     });
     // Identical payloads in distinct draft groups (row ids) get distinct keys.
@@ -1440,7 +1346,7 @@ describe('EventSalesSection quick entry', () => {
     });
     expect(capturedCreateInputs[2]).toMatchObject({
       paymentMethodCode: 'pm-venmo',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
       expectedEventVersion: 4,
       idempotencyKey: 'test-idempotency-key-2',
     });
@@ -1862,7 +1768,7 @@ describe('EventSalesSection quick entry', () => {
     expect(capturedCreateInputs[0]).toMatchObject({
       paymentMethodCode: 'OTHER',
       otherDetails: 'split tender',
-      lineItems: [{ productId: 'prod-1', immediateQty: 1, weOweQty: 0 }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
       expectedEventVersion: 3,
     });
     await waitFor(() => {

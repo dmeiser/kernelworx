@@ -722,9 +722,9 @@ resource "aws_appsync_resolver" "scout_campaign_opportunities" {
   code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
-# === SHOW & SELL SALES, WE-OWE & FINALIZATION QUERIES (slice 4) ===
+# === SHOW & SELL SALES & FINALIZATION QUERIES (slice 4) ===
 
-# All 3 slice-4 queries are Cognito-only UNIT resolvers on the
+# All 2 slice-4 queries are Cognito-only UNIT resolvers on the
 # show-and-sell-operations Lambda datasource: the handler dispatches on
 # info.fieldName and enforces the unit access-grant checks itself (schema-level
 # directives do not authorize). lambda_unit_resolver.js forwards the whole
@@ -735,20 +735,6 @@ resource "aws_appsync_resolver" "show_and_sell_dataset" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellDataset"
-  data_source = aws_appsync_datasource.show_and_sell_operations.name
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
-}
-
-resource "aws_appsync_resolver" "unit_campaign_we_owe_obligations" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Query"
-  field       = "unitCampaignWeOweObligations"
   data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {

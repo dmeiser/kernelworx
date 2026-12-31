@@ -98,7 +98,7 @@ _FORBIDDEN_ORDER_KEYS = frozenset(
 
 # Every key the participant-safe scout dataset must never carry, at any depth:
 # actor ids, finalization ids, buyer PII, cash/pool numerics, ledger quantities,
-# and the admin-only sales/signups/finalizations/we-owe lists.
+# and the admin-only sales/signups/finalizations lists.
 _FORBIDDEN_SCOUT_KEYS = frozenset(
     {
         "actorAccountId",
@@ -128,14 +128,12 @@ _FORBIDDEN_SCOUT_KEYS = frozenset(
         "actualCashCents",
         "discrepancyCents",
         "kernelPhysicalQty",
-        "soldInPossessionQty",
         "sellableKernelQty",
         "assignedOpenQty",
         "unassignedKernelQty",
         "councilOnOrderQty",
         "roundingDraft",
         "sales",
-        "weOweObligations",
         "finalizations",
         "signups",
     }
@@ -225,7 +223,6 @@ _RECEIPT = """mutation RecordInventoryReceipt($input: RecordInventoryReceiptInpu
   recordInventoryReceipt(input: $input) {
     productId
     kernelPhysicalQty
-    soldInPossessionQty
     sellableKernelQty
     unassignedKernelQty
   }
@@ -294,7 +291,6 @@ _CREATE_SALE = """mutation CreateShowAndSellSale($input: CreateShowAndSellSaleIn
     lineItems {
       productId
       immediateQty
-      weOweQty
       subtotalCents
     }
     totalCents
@@ -388,7 +384,6 @@ _UNIT_DATASET = """query UnitCampaignDataset($unitCampaignId: ID!) {
     inventoryPositions {
       productId
       kernelPhysicalQty
-      soldInPossessionQty
       sellableKernelQty
       assignedOpenQty
       unassignedKernelQty
@@ -452,9 +447,6 @@ _UNIT_DATASET = """query UnitCampaignDataset($unitCampaignId: ID!) {
         actualMinutes
         totalCreditCents
       }
-    }
-    weOweObligations {
-      weOweId
     }
     creditSummaries {
       profileId
@@ -1170,7 +1162,6 @@ def _create_event(
                     "startAt": start_at,
                     "endAt": end_at,
                     "splitMethod": "EQUAL",
-                    "weOweEnabled": False,
                     "idempotencyKey": _idem(),
                 }
             },
@@ -1236,20 +1227,17 @@ def _sale(
     event_id: str,
     *,
     payment_method_code: str,
-    line_items: list[tuple[str, int, int]],
+    line_items: list[tuple[str, int]],
     buyer_name: str | None = None,
     buyer_phone: str | None = None,
     buyer_email: str | None = None,
     other_details: str | None = None,
 ) -> dict[str, Any]:
-    """Create one sale; line_items are (productId, immediateQty, weOweQty) rows."""
+    """Create one sale; line_items are (productId, immediateQty) rows."""
     payload: dict[str, Any] = {
         "showAndSellId": event_id,
         "paymentMethodCode": payment_method_code,
-        "lineItems": [
-            {"productId": product_id, "immediateQty": immediate, "weOweQty": owed}
-            for product_id, immediate, owed in line_items
-        ],
+        "lineItems": [{"productId": product_id, "immediateQty": immediate} for product_id, immediate in line_items],
         "expectedEventVersion": _event_version(client, event_id),
         "idempotencyKey": _idem(),
     }
@@ -1461,7 +1449,7 @@ def test_unit_campaign_dataset_and_order_lines_isolation_and_redaction(
             owner,
             event_id,
             payment_method_code="CASH",
-            line_items=[(caramel_id, 2, 0)],
+            line_items=[(caramel_id, 2)],
             buyer_name="Isolation Buyer One",
             buyer_phone="555-0101",
             buyer_email="buyer.one@example.com",
@@ -1521,7 +1509,6 @@ def test_unit_campaign_dataset_and_order_lines_isolation_and_redaction(
         positions = {row["productId"]: row for row in dataset["inventoryPositions"]}
         caramel = positions[caramel_id]
         assert caramel["kernelPhysicalQty"] == 5
-        assert caramel["soldInPossessionQty"] == 0
         assert caramel["sellableKernelQty"] == 5
         assert caramel["assignedOpenQty"] == 0
         assert caramel["unassignedKernelQty"] == 5
@@ -1536,8 +1523,8 @@ def test_unit_campaign_dataset_and_order_lines_isolation_and_redaction(
         assert custody[0]["withScoutQty"] == 3
 
         # The event ledger: one finalized event, its RELEASED allocation, the
-        # confirmed signup, the cash sale (buyer PII stays admin-visible), no
-        # we-owe obligations, the approved finalization, and the credit summary.
+        # confirmed signup, the cash sale (buyer PII stays admin-visible), the
+        # approved finalization, and the credit summary.
         assert len(dataset["events"]) == 1
         assert dataset["events"][0]["showAndSellId"] == event_id
         assert dataset["events"][0]["status"] == "FINALIZED"
@@ -1560,7 +1547,6 @@ def test_unit_campaign_dataset_and_order_lines_isolation_and_redaction(
         assert dataset["sales"][0]["buyerEmail"] == "buyer.one@example.com"
         assert dataset["sales"][0]["paymentMethodSnapshot"]["methodCode"] == "CASH"
         assert dataset["sales"][0]["totalCents"] == 6000
-        assert dataset["weOweObligations"] == []
         assert len(dataset["finalizations"]) == 1
         assert dataset["finalizations"][0]["status"] == "APPROVED"
         assert dataset["finalizations"][0]["wholePoolCents"] == 6000
@@ -1733,7 +1719,7 @@ def test_scout_campaign_dataset_authz_and_strict_participant_projection(
             owner,
             event_f_id,
             payment_method_code="CASH",
-            line_items=[(butter_id, 2, 0)],
+            line_items=[(butter_id, 2)],
             buyer_name="Cash Buyer",
             buyer_phone="555-0200",
             buyer_email="cash.buyer@example.com",
@@ -1743,7 +1729,7 @@ def test_scout_campaign_dataset_authz_and_strict_participant_projection(
             owner,
             event_f_id,
             payment_method_code="OTHER",
-            line_items=[(butter_id, 1, 0)],
+            line_items=[(butter_id, 1)],
             buyer_name="Check Buyer",
             other_details="Check #5678",
         )

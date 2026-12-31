@@ -136,12 +136,6 @@ enum InventoryMovementType {
   EVENT_SALE_VOID
   """A return's stock variance recorded against the sale."""
   EVENT_RETURN_VARIANCE
-  """Stock reserved for the unit's outstanding we-owe obligations."""
-  WE_OWE_RESERVE
-  """A we-owe reserve released back to stock."""
-  WE_OWE_RELEASE
-  """A we-owe obligation fulfilled from its reserve."""
-  WE_OWE_FULFILL
 }
 
 """The lifecycle state of a Show & Sell event."""
@@ -184,30 +178,6 @@ enum ShowAndSellSaleStatus {
   ACTIVE
   """The sale was voided and no longer counts toward the event's totals."""
   VOIDED
-}
-
-"""Whether a we-owe obligation still expects stock to be delivered."""
-enum WeOweStatus {
-  """The obligation is open: some quantity remains to be fulfilled or cancelled."""
-  OPEN
-  """The obligation is closed: every quantity was fulfilled or cancelled."""
-  CLOSED
-}
-
-"""Why a we-owe obligation was closed."""
-enum WeOweCloseReason {
-  """The obligation's remaining quantity was fulfilled."""
-  FULFILLED
-  """The obligation's remaining quantity was cancelled."""
-  CANCELLED
-}
-
-"""Where a we-owe fulfillment's stock came from."""
-enum WeOweFulfillmentSource {
-  """Stock reserved from the unit campaign's kernel stock for the obligation."""
-  RESERVED_KERNEL
-  """Stock sourced directly from the council on order."""
-  COUNCIL_DIRECT
 }
 
 """The outcome of a Show & Sell finalization."""
@@ -920,9 +890,7 @@ type InventoryPosition {
   productName: String!
   """Physical stock the unit has on hand (kernel stock)."""
   kernelPhysicalQty: Int!
-  """Kernel stock reserved for the unit's outstanding we-owe obligations (sold in possession)."""
-  soldInPossessionQty: Int!
-  """Kernel physical stock sellable for assignments: kernelPhysicalQty - soldInPossessionQty."""
+  """Kernel physical stock sellable for assignments; equals kernelPhysicalQty."""
   sellableKernelQty: Int!
   """Stock assigned to seller campaigns and not yet sold."""
   assignedOpenQty: Int!
@@ -938,8 +906,6 @@ type InventoryPosition {
   councilOnOrderQty: Int!
   """Individual (non-council) demand not yet fulfilled."""
   unfulfilledIndividualQty: Int!
-  """We-owe obligations not yet covered by reserved stock."""
-  uncoveredWeOweQty: Int!
   """The council demand the position actually implies."""
   actualCouncilDemandQty: Int!
   """Council stock needed under the PHYSICAL_STOCK basis."""
@@ -1000,8 +966,6 @@ type InventoryMovement {
   movementType: InventoryMovementType!
   """Change to the kernel physical stock (signed)."""
   physicalDelta: Int!
-  """Change to sold-in-possession stock (signed)."""
-  soldInPossessionDelta: Int!
   """Change to the council on-order quantity (signed)."""
   councilOnOrderDelta: Int!
   """Change to scout custody stock (signed)."""
@@ -1116,7 +1080,7 @@ type ShowAndSellSlot {
   version: Int!
 }
 
-"""A Show & Sell event hosted by a unit campaign: a scheduled selling window with inventory allocations, slots, and scout signups. `effectiveStatus` derives the stored `status` from the event's time window; `splitMethod` and `weOweEnabled` mirror the unit campaign's settings."""
+"""A Show & Sell event hosted by a unit campaign: a scheduled selling window with inventory allocations, slots, and scout signups. `effectiveStatus` derives the stored `status` from the event's time window."""
 type ShowAndSell {
   """The event's ID."""
   showAndSellId: ID!
@@ -1138,8 +1102,6 @@ type ShowAndSell {
   effectiveStatus: ShowAndSellStatus!
   """How the event's sales are divided among the scouts who signed up."""
   splitMethod: SplitMethod!
-  """Whether the event reserves stock for outstanding we-owe obligations."""
-  weOweEnabled: Boolean!
   """The event's persisted draft rounding assignments (per-profile cent splits for the finalization), sorted by profileId."""
   roundingDraft: [RoundingAssignment!]!
   """The event's time slots."""
@@ -1298,8 +1260,6 @@ type ShowAndSellOpportunity {
   slots: [ShowAndSellSlot!]!
   """The caller's own signups for the event."""
   mySignups: [ParticipantSignup!]!
-  """Whether this event allows We Owe sales (used to format the booth sales sheet)."""
-  weOweEnabled: Boolean!
   """The unit campaign's catalog products (name and price) for the booth sales sheet."""
   catalogProducts: [CatalogProductSummary!]!
   """The hosting unit's active payment methods for the booth sales sheet and QR sign."""
@@ -1319,7 +1279,7 @@ type ShowAndSellScheduleDetail {
 }
 
 # ============================================================================
-# Show & Sell Sales, We-Owe, and Finalization Types (slice 4; Cognito-only)
+# Show & Sell Sales and Finalization Types (slice 4; Cognito-only)
 # ============================================================================
 
 """One scout's share of an event's rounding cents: a persisted draft assignment that finalization applies to the split."""
@@ -1340,7 +1300,7 @@ type PaymentMethodSnapshot {
   otherDetails: String
 }
 
-"""One product line of a Show & Sell sale: the product, its price at sale time, and the quantities sold immediately versus owed."""
+"""One product line of a Show & Sell sale: the product, its price at sale time, and the quantity sold."""
 type ShowAndSellSaleLine {
   """The line item's ID."""
   lineItemId: ID!
@@ -1352,8 +1312,6 @@ type ShowAndSellSaleLine {
   unitPriceCentsSnapshot: Int!
   """The quantity sold and paid immediately."""
   immediateQty: Int!
-  """The quantity sold on we-owe (to be fulfilled later)."""
-  weOweQty: Int!
   """The line's subtotal in cents."""
   subtotalCents: Int!
 }
@@ -1426,88 +1384,6 @@ type ShowAndSellSale {
   createdAt: AWSDateTime!
   """The instant the sale was last modified."""
   updatedAt: AWSDateTime!
-}
-
-"""One fulfillment of a we-owe obligation: stock delivered against the obligation, from the event's reserve or directly from the council."""
-type WeOweFulfillment {
-  """The fulfillment's ID."""
-  fulfillmentId: ID!
-  """The quantity fulfilled by this entry."""
-  quantity: Int!
-  """Where the fulfilled stock came from."""
-  source: WeOweFulfillmentSource!
-  """The inventory movement the fulfillment wrote, or null."""
-  movementId: ID
-  """The instant the stock was delivered."""
-  occurredAt: AWSDateTime!
-  """The account that recorded the fulfillment."""
-  actorAccountId: ID!
-  """A free-text note about the fulfillment, or null."""
-  note: String
-}
-
-"""A we-owe obligation: stock a buyer was promised at a Show & Sell sale but has not yet received. Quantities track the original sale line against the fulfilled and cancelled entries."""
-type WeOweObligation {
-  """The obligation's ID."""
-  weOweId: ID!
-  """The unit that owes the stock."""
-  unitId: ID!
-  """The unit campaign hosting the sale."""
-  unitCampaignId: ID!
-  """The Show & Sell event the obligation came from."""
-  showAndSellId: ID!
-  """Where the sale took place (for example "Community center")."""
-  locationName: String!
-  """The sale that created the obligation."""
-  saleId: ID!
-  """The sale line item that created the obligation."""
-  lineItemId: ID!
-  """The owed product's ID."""
-  productId: ID!
-  """The product's display name at sale time."""
-  productNameSnapshot: String!
-  """The product's unit price in cents at sale time."""
-  unitPriceCentsSnapshot: Int!
-  """The buyer's name."""
-  buyerName: String!
-  """The buyer's phone number, or null."""
-  buyerPhone: String
-  """The buyer's email address, or null."""
-  buyerEmail: String
-  """The quantity the sale line owes in total."""
-  originalQty: Int!
-  """The quantity fulfilled so far."""
-  fulfilledQty: Int!
-  """The quantity cancelled so far."""
-  cancelledQty: Int!
-  """The quantity still to be fulfilled or cancelled."""
-  remainingQty: Int!
-  """The quantity reserved from kernel stock for the obligation."""
-  reservedQty: Int!
-  """The quantity not covered by a reservation (remaining minus reserved)."""
-  uncoveredQty: Int!
-  """The obligation's total value in cents."""
-  totalValueCents: Int!
-  """Whether the obligation is still open or closed."""
-  status: WeOweStatus!
-  """Why the obligation was closed, or null while it is open."""
-  closeReason: WeOweCloseReason
-  """Every fulfillment recorded against the obligation."""
-  fulfillments: [WeOweFulfillment!]!
-  """The obligation's version; concurrent writers cannot lose an update."""
-  version: Int!
-  """The instant the obligation was created."""
-  createdAt: AWSDateTime!
-  """The instant the obligation was last modified."""
-  updatedAt: AWSDateTime!
-}
-
-"""The result of a we-owe mutation: the updated obligation and the inventory position its stock movement touched."""
-type WeOweMutationResult {
-  """The obligation after the mutation."""
-  obligation: WeOweObligation!
-  """The inventory position the mutation's stock movement touched."""
-  position: InventoryPosition!
 }
 
 """The cash summary of a finalization: the calculated expected cash, any manual adjustment, the counted actual cash, and the discrepancy between them."""
@@ -1632,8 +1508,6 @@ type ShowAndSellFinalizationPreview {
   expectedReturns: [FinalizationExpectedReturn!]!
   """Every scout's credit preview: base share, rounding, and total."""
   scoutPreviews: [FinalizationScoutCredit!]!
-  """The number of the event's we-owe obligations still open."""
-  openWeOweCount: Int!
   """Whether the event can be finalized now."""
   canFinalize: Boolean!
   """Reasons finalization is blocked; empty when canFinalize is true."""
@@ -1720,7 +1594,7 @@ type UnitPaymentMethodSummary {
   hasQrCode: Boolean!
 }
 
-"""The unit admin's full dataset for one Show & Sell event: the event, its allocations and signups, every sale, the we-owe obligations, the finalization preview, and the finalization history."""
+"""The unit admin's full dataset for one Show & Sell event: the event, its allocations and signups, every sale, the finalization preview, and the finalization history."""
 type ShowAndSellDataset {
   """The hosting unit's ID."""
   unitId: ID!
@@ -1748,8 +1622,6 @@ type ShowAndSellDataset {
   signups: [ShowAndSellSignup!]!
   """Every sale recorded at the event."""
   sales: [ShowAndSellSale!]!
-  """Every we-owe obligation the event's sales created."""
-  weOweObligations: [WeOweObligation!]!
   """A dry-run preview of finalizing the event."""
   finalizationPreview: ShowAndSellFinalizationPreview!
   """Every finalization recorded for the event."""
@@ -1784,7 +1656,7 @@ type UnitCampaignRosterMember {
   version: Int!
 }
 
-"""The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries, all as of one snapshot instant."""
+"""The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, and credit summaries, all as of one snapshot instant."""
 type UnitCampaignDataset {
   """The unit's ID."""
   unitId: ID!
@@ -1834,8 +1706,6 @@ type UnitCampaignDataset {
   sales: [ShowAndSellSale!]!
   """Every finalization recorded for the campaign's events."""
   finalizations: [ShowAndSellFinalization!]!
-  """Every we-owe obligation the campaign's sales created."""
-  weOweObligations: [WeOweObligation!]!
   """Every scout's credit summary credited through the campaign's events."""
   creditSummaries: [ScoutCampaignCreditSummary!]!
   """The instant the dataset was assembled; every list is a snapshot as of this time."""
@@ -2645,13 +2515,11 @@ input CreateShowAndSellInput {
   endAt: AWSDateTime!
   """How the event's sales are divided; omitted means the hosting unit's splitDefault."""
   splitMethod: SplitMethod
-  """Whether the event reserves stock for we-owe obligations; omitted means false."""
-  weOweEnabled: Boolean
   """A client-chosen key that makes the creation idempotent across retries."""
   idempotencyKey: String!
 }
 
-"""Input for updateShowAndSell. Edits a Show & Sell event that is not FINALIZED or CANCELLED. Non-window edits (location name, address, split method, we-owe flag) are allowed on any unlocked status. Rescheduling requires startAt and endAt together and is refused with a CONFLICT when: the event is REOPENED or still carries a finalization id (re-finalize it before moving its window); it has active (non-voided) sales or open We Owe obligations; or it moves into the future while a scout carries confirmed work (logged minutes or a confirmedAt stamp), because the confirmed work anchors the event's current window. When a reschedule proceeds: every slot shifts onto the new window preserving its local wall-clock times by shifting from the slot's OWN local date (a shift landing the slot's end at or before its start -- a DST fall-back collapse -- is CONFLICT; a wall time the zone does not carry on the new date is INVALID_INPUT; shifted slots bump their version while unchanged slots keep it); a slot falling outside the updated window, a scout double-booked across moved slots, and a moved slot whose new window is narrower than a confirmed signup's logged minutes each refuse the reschedule with CONFLICT; and the event's open stock allocations are rewritten onto the new window in the same transaction with each product's balance version linearized by a delta-0 CAS -- an allocation window pushing concurrent assignments past the sellable kernel stock is CONFLICT (sequential over-assignment only warns)."""
+"""Input for updateShowAndSell. Edits a Show & Sell event that is not FINALIZED or CANCELLED. Non-window edits (location name, address, split method) are allowed on any unlocked status. Rescheduling requires startAt and endAt together and is refused with a CONFLICT when: the event is REOPENED or still carries a finalization id (re-finalize it before moving its window); it has active (non-voided) sales; or it moves into the future while a scout carries confirmed work (logged minutes or a confirmedAt stamp), because the confirmed work anchors the event's current window. When a reschedule proceeds: every slot shifts onto the new window preserving its local wall-clock times by shifting from the slot's OWN local date (a shift landing the slot's end at or before its start -- a DST fall-back collapse -- is CONFLICT; a wall time the zone does not carry on the new date is INVALID_INPUT; shifted slots bump their version while unchanged slots keep it); a slot falling outside the updated window, a scout double-booked across moved slots, and a moved slot whose new window is narrower than a confirmed signup's logged minutes each refuse the reschedule with CONFLICT; and the event's open stock allocations are rewritten onto the new window in the same transaction with each product's balance version linearized by a delta-0 CAS -- an allocation window pushing concurrent assignments past the sellable kernel stock is CONFLICT (sequential over-assignment only warns)."""
 input UpdateShowAndSellInput {
   """The event to update."""
   showAndSellId: ID!
@@ -2665,15 +2533,13 @@ input UpdateShowAndSellInput {
   endAt: AWSDateTime
   """The event's new split method, when changing it."""
   splitMethod: SplitMethod
-  """Whether the event now reserves stock for we-owe obligations, when changing it."""
-  weOweEnabled: Boolean
   """The event version the caller read; the write is refused when it is stale."""
   expectedVersion: Int!
   """A client-chosen key that makes the update idempotent across retries."""
   idempotencyKey: String!
 }
 
-"""Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Cancellation unwinds only the event's own stock and commitment state, so an event with active (non-voided) sales, open We Owe obligations, or stock return variance from a prior suspended finalization is refused with a CONFLICT: void the mistaken sales or finalize to settle real sales, fulfill or void the open obligations, and re-finalize a reopened event before cancelling it."""
+"""Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Cancellation unwinds only the event's own stock and commitment state, so an event with active (non-voided) sales or stock return variance from a prior suspended finalization is refused with a CONFLICT: void the mistaken sales or finalize to settle real sales, and re-finalize a reopened event before cancelling it."""
 input CancelShowAndSellInput {
   """The event to cancel."""
   showAndSellId: ID!
@@ -2814,7 +2680,7 @@ input ConfirmShowAndSellWorkInput {
 }
 
 # ============================================================================
-# Show & Sell Sales, We-Owe, and Finalization Inputs (slice 4; Cognito-only)
+# Show & Sell Sales and Finalization Inputs (slice 4; Cognito-only)
 # ============================================================================
 
 # Every top-level mutation input carries a required idempotencyKey so a
@@ -2823,14 +2689,12 @@ input ConfirmShowAndSellWorkInput {
 # writes. Nested element inputs (sale lines, rounding assignments, return
 # lines) do not carry their own key.
 
-"""One product line in a sale input: which product, and how much is sold immediately versus owed."""
+"""One product line in a sale input: which product, and how much is sold."""
 input ShowAndSellSaleLineInput {
   """The product to sell."""
   productId: ID!
   """The quantity sold and paid immediately."""
   immediateQty: Int!
-  """The quantity sold on we-owe (to be fulfilled later)."""
-  weOweQty: Int!
 }
 
 """Input for createShowAndSellSale. Records a sale at a Show & Sell event."""
@@ -2900,34 +2764,6 @@ input VoidShowAndSellSaleInput {
   """The event version the caller read; the write is refused when it is stale."""
   expectedEventVersion: Int!
   """A client-chosen key that makes the voiding idempotent across retries."""
-  idempotencyKey: String!
-}
-
-"""Input for setWeOweReservation. Sets the kernel stock reserved for a we-owe obligation."""
-input SetWeOweReservationInput {
-  """The obligation whose reservation is set."""
-  weOweId: ID!
-  """The quantity of kernel stock to reserve for the obligation."""
-  reservedQty: Int!
-  """The obligation version the caller read; the write is refused when it is stale."""
-  expectedVersion: Int!
-  """A client-chosen key that makes the reservation idempotent across retries."""
-  idempotencyKey: String!
-}
-
-"""Input for fulfillWeOwe. Delivers stock against a we-owe obligation, from the event's reserve or directly from the council."""
-input FulfillWeOweInput {
-  """The obligation being fulfilled."""
-  weOweId: ID!
-  """The quantity to fulfill."""
-  quantity: Int!
-  """Where the fulfilled stock comes from."""
-  source: WeOweFulfillmentSource!
-  """A free-text note about the fulfillment, or null."""
-  note: String
-  """The obligation version the caller read; the write is refused when it is stale."""
-  expectedVersion: Int!
-  """A client-chosen key that makes the fulfillment idempotent across retries."""
   idempotencyKey: String!
 }
 
@@ -3194,21 +3030,14 @@ type Query {
     includePast: Boolean
   ): [ShowAndSellOpportunity!]!
 
-  # Show & Sell sales, we-owe, and finalization queries (slice 4; Cognito-only)
-  """The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, we-owe obligations, finalization preview, and finalization history. Pass finalizationVersion to select one finalization."""
+  # Show & Sell sales and finalization queries (slice 4; Cognito-only)
+  """The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, finalization preview, and finalization history. Pass finalizationVersion to select one finalization."""
   showAndSellDataset(
     """The event's ID."""
     showAndSellId: ID!,
     """The finalization version to select; omit to leave selectedFinalization null."""
     finalizationVersion: Int
   ): ShowAndSellDataset!
-  """Every we-owe obligation on a unit campaign, optionally filtered by status."""
-  unitCampaignWeOweObligations(
-    """The unit campaign's ID."""
-    unitCampaignId: ID!,
-    """Restrict to obligations in one status; omit to return every obligation."""
-    status: WeOweStatus
-  ): [WeOweObligation!]!
   """Every scout's credit summary on a seller campaign credited through the unit campaign's Show & Sell events."""
   unitCampaignCreditSummaries(
     """The unit campaign's ID."""
@@ -3216,7 +3045,7 @@ type Query {
   ): [ScoutCampaignCreditSummary!]!
 
   # Unit campaign & scout campaign reporting datasets (slice 6A; Cognito-only)
-  """The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries."""
+  """The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, and credit summaries."""
   unitCampaignDataset(
     """The unit campaign's ID."""
     unitCampaignId: ID!
@@ -3567,7 +3396,7 @@ type Mutation {
     """The event's unit campaign, location, window, and idempotency key."""
     input: CreateShowAndSellInput!
   ): ShowAndSell!
-  """Edit a Show & Sell event that is not FINALIZED or CANCELLED: its location, window (reschedule), split method, or we-owe flag. Rescheduling is refused with a CONFLICT for an event with finalization history, active sales, open We Owe obligations, or confirmed scout work when the move lands in the future; non-window edits stay open on every unlocked status. Returns the updated event."""
+  """Edit a Show & Sell event that is not FINALIZED or CANCELLED: its location, window (reschedule), or split method. Rescheduling is refused with a CONFLICT for an event with finalization history, active sales, or confirmed scout work when the move lands in the future; non-window edits stay open on every unlocked status. Returns the updated event."""
   updateShowAndSell(
     """The event ID, expected version, fields to update (including the optional reschedule window), and idempotency key."""
     input: UpdateShowAndSellInput!
@@ -3613,7 +3442,7 @@ type Mutation {
     input: ConfirmShowAndSellWorkInput!
   ): [ShowAndSellSignup!]!
 
-  # Show & Sell sales, we-owe, and finalization mutations (slice 4; Cognito-only)
+  # Show & Sell sales and finalization mutations (slice 4; Cognito-only)
   """Record a sale at a Show & Sell event. Returns the created sale."""
   createShowAndSellSale(
     """The event, buyer, payment method, product lines, expected event version, and idempotency key."""
@@ -3629,16 +3458,6 @@ type Mutation {
     """The event, sale, reason, expected versions, and idempotency key."""
     input: VoidShowAndSellSaleInput!
   ): ShowAndSellSale!
-  """Set the kernel stock reserved for a we-owe obligation. Returns the updated obligation and the touched position."""
-  setWeOweReservation(
-    """The obligation, reserved quantity, expected version, and idempotency key."""
-    input: SetWeOweReservationInput!
-  ): WeOweMutationResult!
-  """Deliver stock against a we-owe obligation. Returns the updated obligation and the touched position."""
-  fulfillWeOwe(
-    """The obligation, quantity, source, note, expected version, and idempotency key."""
-    input: FulfillWeOweInput!
-  ): WeOweMutationResult!
   """Persist the event's draft rounding assignments before finalization. Returns the updated event."""
   updateShowAndSellRoundingDraft(
     """The event, rounding assignments, expected version, and idempotency key."""

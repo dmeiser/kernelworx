@@ -7,10 +7,10 @@
  * the primary council need — the unit's basis reading via
  * getCouncilNeedsSummary) plus the three ledger-write action icon buttons,
  * and — behind a "Show all columns" toggle — every §4.1 metric column of the
- * position (Kernel Physical, Sold in Possession, Sellable, Assigned,
- * Unassigned, Assignment Overage, With Scout, Total Unit-Owned, Council On
- * Order, Unfulfilled Demand, and BOTH council needs: the unit's basis reading
- * is the primary highlight, the other reading stays visible as the secondary).
+ * position (Kernel Physical, Sellable, Assigned, Unassigned, Assignment
+ * Overage, With Scout, Total Unit-Owned, Council On Order, Unfulfilled
+ * Demand, and BOTH council needs: the unit's basis reading is the primary
+ * highlight, the other reading stays visible as the secondary).
  * The three ledger writes each open as a clean dialog that validates cleanly,
  * reuses one idempotency key per dialog open/payload, surfaces mutation errors
  * inside the dialog via an Alert, and calls onChanged on success:
@@ -441,7 +441,6 @@ const BatchReceiptDialog: React.FC<BatchReceiptDialogProps> = ({
 /** The §4.1 metric cells one detailed position row carries, council needs included. */
 const POSITION_METRIC_COLUMNS = [
   'Kernel Physical',
-  'Sold in Possession',
   'Sellable',
   'Assigned',
   'Unassigned',
@@ -539,7 +538,6 @@ const DetailedPositionRow: React.FC<PositionRowProps> = ({ position, councilNeed
     <TableRow key={position.productId}>
       <TableCell style={STICKY_PRODUCT_BODY_STYLE}>{position.productName}</TableCell>
       <TableCell align="right">{position.kernelPhysicalQty}</TableCell>
-      <TableCell align="right">{position.soldInPossessionQty}</TableCell>
       <TableCell align="right">{position.sellableKernelQty}</TableCell>
       <TableCell align="right">{position.assignedOpenQty}</TableCell>
       <TableCell align="right">{position.unassignedKernelQty}</TableCell>

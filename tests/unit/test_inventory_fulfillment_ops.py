@@ -133,7 +133,7 @@ def _seed_profile() -> None:
     tables.profiles.put_item(Item={"ownerAccountId": DB_CALLER, "profileId": PROFILE_ID, "sellerName": SELLER_NAME})
 
 
-def _seed_balance(qty: int = 10, sold: int = 0, version: int = 1, product: str = PRODUCT) -> None:
+def _seed_balance(qty: int = 10, version: int = 1, product: str = PRODUCT) -> None:
     """Seed one kernel balance row."""
     tables.unit_campaign_ledger.put_item(
         Item={
@@ -141,7 +141,6 @@ def _seed_balance(qty: int = 10, sold: int = 0, version: int = 1, product: str =
             "sk": f"BAL#{product}",
             "productId": product,
             "kernelPhysicalQty": qty,
-            "soldInPossessionQty": sold,
             "councilOnOrderQty": 0,
             "version": version,
             "updatedAt": SEED_TS,
@@ -308,7 +307,7 @@ class TestReturnStockFromScout:
         _seed_unit_stack()
         _seed_catalog()
         _seed_profile()
-        _seed_balance(qty=10, sold=0, version=3)
+        _seed_balance(qty=10, version=3)
         _seed_custody(qty=5, version=2)
         result = ops.return_stock_from_scout(
             _return_args(
@@ -351,7 +350,6 @@ class TestReturnStockFromScout:
         m = mov[0]
         assert m["physicalDelta"] == 2
         assert m["custodyDelta"] == -2
-        assert m["soldInPossessionDelta"] == 0
         assert m["councilOnOrderDelta"] == 0
         assert m["profileId"] == PROFILE_ID
         assert m["reason"] == "Scout is selling elsewhere"
@@ -419,7 +417,7 @@ class TestReturnStockFromScout:
         _seed_unit_stack()
         _seed_catalog()
         _seed_profile()
-        _seed_balance(qty=10, sold=0, version=3)
+        _seed_balance(qty=10, version=3)
         _seed_custody(qty=5, version=2)
         _seed_balance(qty=20, version=5, product=PRODUCT2)
         _seed_custody(qty=1, version=7, product=PRODUCT2)
@@ -490,7 +488,7 @@ class TestReturnStockFromScout:
         )
         _seed_catalog()
         _seed_profile()
-        _seed_balance(qty=10, sold=0, version=3)
+        _seed_balance(qty=10, version=3)
         _seed_custody(qty=5, version=2)
         result = ops.return_stock_from_scout(_return_args(items=[{"productId": PRODUCT, "quantity": 2}]), SUB)
         assert result["custodyBalances"][0]["withScoutQty"] == 3
@@ -528,7 +526,7 @@ class TestReturnStockFromScout:
         _seed_catalog()  # seeds PRODUCT + PRODUCT2 only
         _seed_profile()
         orphan = "PROD#widget-3"  # holds custody but is absent from the catalog
-        _seed_balance(qty=10, sold=0, version=3, product=orphan)
+        _seed_balance(qty=10, version=3, product=orphan)
         _seed_custody(qty=5, version=2, product=orphan)
         result = ops.return_stock_from_scout(_return_args(items=[{"productId": orphan, "quantity": 2}]), SUB)
         assert result["positions"][0]["productName"] == orphan
@@ -577,7 +575,7 @@ class TestFulfillIndividualOrderLine:
         _seed_unit_stack()
         _seed_catalog()
         _seed_profile()
-        _seed_balance(qty=10, sold=0, version=5)
+        _seed_balance(qty=10, version=5)
         _seed_order(
             line_items=[{"lineItemId": "L1", "productId": PRODUCT, "quantity": 2, "fulfilledQuantity": 0}],
             fulfillment_version=0,
@@ -611,7 +609,6 @@ class TestFulfillIndividualOrderLine:
         assert len(mov) == 1
         m = mov[0]
         assert m["physicalDelta"] == -2
-        assert m["soldInPossessionDelta"] == 0
         assert m["councilOnOrderDelta"] == 0
         assert m["custodyDelta"] == 0
         assert m["orderId"] == ORDER_ID
@@ -641,27 +638,26 @@ class TestFulfillIndividualOrderLine:
         assert _ledger_row(f"BAL#{PRODUCT}")["kernelPhysicalQty"] == 9
         assert _movements("ORDER_KERNEL_FULFILLMENT")[0]["physicalDelta"] == -1
 
-    def test_fulfillment_respects_sold_in_possession_floor(self, dynamodb_table: Any) -> None:
-        """A draw may consume down to the sold floor, never below it."""
+    def test_fulfillment_can_consume_to_zero(self, dynamodb_table: Any) -> None:
+        """A draw may consume the entire unassigned balance, landing at zero."""
         _seed_unit_stack()
         _seed_catalog()
         _seed_profile()
-        _seed_balance(qty=10, sold=4, version=1)
+        _seed_balance(qty=10, version=1)
         _seed_order(
-            line_items=[{"lineItemId": "L1", "productId": PRODUCT, "quantity": 8, "fulfilledQuantity": 0}],
+            line_items=[{"lineItemId": "L1", "productId": PRODUCT, "quantity": 10, "fulfilledQuantity": 0}],
             fulfillment_version=0,
         )
-        result = ops.fulfill_individual_order_line(_fulfill_args(quantity=6), SUB)
-        assert result["lineItems"][0]["fulfilledQuantity"] == 6
+        result = ops.fulfill_individual_order_line(_fulfill_args(quantity=10), SUB)
+        assert result["lineItems"][0]["fulfilledQuantity"] == 10
         bal = _ledger_row(f"BAL#{PRODUCT}")
-        assert bal["kernelPhysicalQty"] == 4  # exactly at the floor
-        assert bal["soldInPossessionQty"] == 4
+        assert bal["kernelPhysicalQty"] == 0  # exactly at the zero floor
 
     def test_kernel_draw_beyond_unassigned_conflicts(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
         _seed_catalog()
         _seed_profile()
-        _seed_balance(qty=10, sold=4, version=1)  # unassigned = 6
+        _seed_balance(qty=6, version=1)  # unassigned = 6
         _seed_order(
             line_items=[{"lineItemId": "L1", "productId": PRODUCT, "quantity": 8, "fulfilledQuantity": 0}],
             fulfillment_version=0,
@@ -671,7 +667,7 @@ class TestFulfillIndividualOrderLine:
             lambda: ops.fulfill_individual_order_line(_fulfill_args(quantity=7), SUB),
         )
         assert "exceeds the unassigned kernel balance" in error.message
-        assert _ledger_row(f"BAL#{PRODUCT}")["kernelPhysicalQty"] == 10
+        assert _ledger_row(f"BAL#{PRODUCT}")["kernelPhysicalQty"] == 6
         assert _ledger_row(f"BAL#{PRODUCT}")["version"] == 1
         assert _movements() == []
         row = _order_row()
@@ -701,7 +697,6 @@ class TestFulfillIndividualOrderLine:
         assert len(mov) == 1
         m = mov[0]
         assert m["physicalDelta"] == 0
-        assert m["soldInPossessionDelta"] == 0
         assert m["councilOnOrderDelta"] == 0
         assert m["custodyDelta"] == 0
         assert m["productId"] == PRODUCT2
@@ -923,13 +918,11 @@ class TestReverseIndividualOrderFulfillment:
         bal = _ledger_row(f"BAL#{PRODUCT}")
         assert bal["kernelPhysicalQty"] == 10
         assert bal["version"] == 6
-        assert bal["soldInPossessionQty"] == 0
         # The movement row carries the reversal's shape and the reason.
         mov = _movements("ORDER_FULFILLMENT_REVERSAL")
         assert len(mov) == 1
         m = mov[0]
         assert m["physicalDelta"] == 2
-        assert m["soldInPossessionDelta"] == 0
         assert m["councilOnOrderDelta"] == 0
         assert m["custodyDelta"] == 0
         assert m["reason"] == "Wrong bag issued"
@@ -973,7 +966,6 @@ class TestReverseIndividualOrderFulfillment:
         assert len(mov) == 1
         m = mov[0]
         assert m["physicalDelta"] == 0
-        assert m["soldInPossessionDelta"] == 0
         assert m["councilOnOrderDelta"] == 0
         assert m["custodyDelta"] == 2
         assert m["profileId"] == PROFILE_ID
@@ -1046,7 +1038,6 @@ class TestReverseIndividualOrderFulfillment:
         assert len(mov) == 1
         m = mov[0]
         assert m["physicalDelta"] == 0
-        assert m["soldInPossessionDelta"] == 0
         assert m["councilOnOrderDelta"] == 0
         assert m["custodyDelta"] == 0
         assert "profileId" not in m

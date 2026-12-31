@@ -1,5 +1,5 @@
 /**
- * UnitReportsPanel - the unit admin's four Slice 6A report tabs.
+ * UnitReportsPanel - the unit admin's three Slice 6A report tabs.
  *
  * Every tab builds its report from the ONE unit-campaign snapshot the panel
  * receives (plus the fully paginated order-line list for the seller tab), so
@@ -17,11 +17,6 @@
  * - Inventory & Council Needs: every product position with BOTH council-need
  *   readings visible (SS-SM-10); the unit's basis annotates the primary need
  *   column with "(Primary)" instead of hiding the other reading.
- * - We Owe: obligations filtered by status, deliberately WITHOUT due date,
- *   assignee, or aging fields, which the schema does not track. We Owe is
- *   opt-in: the tab renders only when any event carries ``weOweEnabled`` or
- *   the dataset already has obligations, and a We Owe request that outlives
- *   its dataset falls back to the first tab.
  */
 
 import React, { useState } from 'react';
@@ -30,7 +25,6 @@ import {
   Box,
   Button,
   Chip,
-  MenuItem,
   Paper,
   Stack,
   Tab,
@@ -41,7 +35,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Typography,
 } from '@mui/material';
 import { formatCents } from '../../lib/money';
@@ -49,7 +42,6 @@ import { downloadTableCsv, downloadWorkbookXlsx, type WorkbookSheetInput } from 
 import { buildShowAndSellReport } from '../../lib/reports/buildShowAndSellReport';
 import { buildSellerReport } from '../../lib/reports/buildSellerReport';
 import { buildInventoryAndCouncilReport } from '../../lib/reports/buildInventoryAndCouncilReport';
-import { buildWeOweReport } from '../../lib/reports/buildWeOweReport';
 import type {
   CouncilNeedBasis,
   InventoryProductRow,
@@ -58,12 +50,10 @@ import type {
   ShowAndSellEventReportRow,
   UnitCampaignDatasetInput,
   UnitCampaignOrderLineInput,
-  WeOweReportFilter,
-  WeOweReportRow,
 } from '../../lib/reports';
 
-/** The report tabs, in the order the Tabs bar shows them (We Owe renders only for opted-in campaigns). */
-export type UnitReportTabValue = 'show-sell' | 'seller' | 'inventory' | 'we-owe';
+/** The report tabs, in the order the Tabs bar shows them. */
+export type UnitReportTabValue = 'show-sell' | 'seller' | 'inventory';
 
 interface UnitReportsPanelProps {
   dataset: UnitCampaignDatasetInput;
@@ -371,7 +361,6 @@ const INVENTORY_DISPLAY_HEADERS = [
   'Total Unit-Owned',
   'On Order',
   'Unfulfilled Demand',
-  'Uncovered We Owe',
   'Actual Demand',
 ];
 
@@ -398,7 +387,6 @@ function inventoryDisplayRows(products: InventoryProductRow[]): (string | number
     product.totalUnitOwnedUndeliveredQty,
     product.councilOnOrderQty,
     product.unfulfilledIndividualQty,
-    product.uncoveredWeOweQty,
     product.actualCouncilDemandQty,
     product.physicalStockCouncilNeed,
     product.afterAssignmentsCouncilNeed,
@@ -464,102 +452,6 @@ const InventoryReportTab: React.FC<InventoryReportTabProps> = ({ dataset, onDown
   );
 };
 
-const WE_OWE_DISPLAY_HEADERS = [
-  'Buyer',
-  'Event',
-  'Product',
-  'Original',
-  'Fulfilled',
-  'Remaining',
-  'Reserved',
-  'Uncovered',
-  'Total Value',
-  'Status',
-];
-
-/** The we-owe filter options with their display labels. */
-const WE_OWE_FILTER_OPTIONS: Array<{ value: WeOweReportFilter; label: string }> = [
-  { value: 'ALL', label: 'All' },
-  { value: 'OPEN', label: 'Open' },
-  { value: 'CLOSED', label: 'Closed' },
-];
-
-/** One obligation's display row; the value cell renders through `formatCents`. */
-function weOweDisplayRows(rows: WeOweReportRow[]): (string | number)[][] {
-  return rows.map((row) => [
-    row.buyerName,
-    row.locationName,
-    row.productName,
-    row.originalQty,
-    row.fulfilledQty,
-    row.remainingQty,
-    row.reservedQty,
-    row.uncoveredQty,
-    formatCents(row.totalValueCents),
-    row.status,
-  ]);
-}
-
-interface WeOweReportTabProps {
-  dataset: UnitCampaignDatasetInput;
-  onDownloadXlsx: WorkbookDownloadHandler;
-}
-
-/** Tab 3: we owe - the status filter, summary chips, the obligations table, exports. */
-const WeOweReportTab: React.FC<WeOweReportTabProps> = ({ dataset, onDownloadXlsx }) => {
-  const [filter, setFilter] = useState<WeOweReportFilter>('ALL');
-  const report = buildWeOweReport(dataset, filter);
-  const stem = exportFileStem(dataset.campaignName, dataset.campaignYear);
-
-  return (
-    <Stack spacing={2}>
-      <TextField
-        select
-        label="We Owe Status"
-        size="small"
-        value={filter}
-        onChange={(event) => setFilter(event.target.value as WeOweReportFilter)}
-      >
-        {WE_OWE_FILTER_OPTIONS.map((option) => (
-          <MenuItem key={option.value} value={option.value}>
-            {option.label}
-          </MenuItem>
-        ))}
-      </TextField>
-      <Stack direction="row" spacing={2} flexWrap="wrap">
-        <Chip label={`Open: ${report.totals.openCount}`} variant="outlined" />
-        <Chip label={`Closed: ${report.totals.closedCount}`} variant="outlined" />
-        <Chip label={`Total Remaining: ${report.totals.totalRemainingQty}`} variant="outlined" />
-        <Chip label={`Total Uncovered: ${report.totals.totalUncoveredQty}`} variant="outlined" />
-        <Chip label={`Total Value: ${formatCents(report.totals.totalValueCents)}`} variant="outlined" />
-      </Stack>
-      <DisplayTable
-        title="We owe obligations"
-        headers={WE_OWE_DISPLAY_HEADERS}
-        rows={weOweDisplayRows(report.rows)}
-        emptyMessage="No We Owe obligations matching this filter."
-        ariaLabel="We owe obligations"
-      />
-      <Stack direction="row" spacing={2} flexWrap="wrap">
-        <Button
-          variant="outlined"
-          data-testid="download-we-owe-csv"
-          onClick={() => downloadTableCsv(report.table.headers, report.table.rows, `${stem}-we-owe.csv`)}
-        >
-          Download CSV
-        </Button>
-        <Button
-          variant="outlined"
-          data-testid="download-we-owe-xlsx"
-          onClick={() => onDownloadXlsx(report.sheets, `${stem}-we-owe.xlsx`)}
-        >
-          Download XLSX
-        </Button>
-      </Stack>
-    </Stack>
-  );
-};
-
 /** Renders the active tab's panel (kept outside the component to keep cyclomatic complexity low). */
 function renderActiveTabContent(
   tab: UnitReportTabValue,
@@ -572,28 +464,12 @@ function renderActiveTabContent(
       return <SellerReportTab dataset={dataset} orderLines={orderLines} onDownloadXlsx={onDownloadXlsx} />;
     case 'inventory':
       return <InventoryReportTab dataset={dataset} onDownloadXlsx={onDownloadXlsx} />;
-    case 'we-owe':
-      return <WeOweReportTab dataset={dataset} onDownloadXlsx={onDownloadXlsx} />;
     default:
       return <ShowSellReportTab dataset={dataset} onDownloadXlsx={onDownloadXlsx} />;
   }
 }
 
-/** True when the campaign opted into We Owe on any event or already carries obligations. */
-function hasWeOweOptIn(dataset: UnitCampaignDatasetInput): boolean {
-  return dataset.weOweObligations.length > 0 || dataset.events.some((event) => Boolean(event.weOweEnabled));
-}
-
-/**
- * The tab to render: a We Owe request the dataset no longer supports (the
- * campaign was switched mid-session and neither opted in nor carries
- * obligations) falls back to the first tab instead of rendering an empty panel.
- */
-function resolveUnitReportTab(requestedTab: UnitReportTabValue, hasWeOwe: boolean): UnitReportTabValue {
-  return requestedTab === 'we-owe' && !hasWeOwe ? 'show-sell' : requestedTab;
-}
-
-/** The unit report tabs over one shared campaign snapshot; We Owe renders only when the campaign opted in. */
+/** The unit report tabs over one shared campaign snapshot. */
 export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({
   dataset,
   orderLines,
@@ -603,8 +479,7 @@ export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({
   onTabChange,
 }) => {
   const [internalTab, setInternalTab] = useState<UnitReportTabValue>('show-sell');
-  const hasWeOwe = hasWeOweOptIn(dataset);
-  const tab = resolveUnitReportTab(activeTab ?? internalTab, hasWeOwe);
+  const tab = activeTab ?? internalTab;
   const { exportError, clearExportError, downloadWorkbook } = useWorkbookDownload();
 
   const handleTabChange = (_event: React.SyntheticEvent, newValue: string) => {
@@ -630,7 +505,6 @@ export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({
           <Tab label="Show & Sell" value="show-sell" data-testid="unit-report-tab-show-sell" />
           <Tab label="Seller Report" value="seller" data-testid="unit-report-tab-seller" />
           <Tab label="Inventory & Council Needs" value="inventory" data-testid="unit-report-tab-inventory" />
-          {hasWeOwe && <Tab label="We Owe" value="we-owe" data-testid="unit-report-tab-we-owe" />}
         </Tabs>
       </Box>
       {renderActiveTabContent(tab, dataset, orderLines, downloadWorkbook)}

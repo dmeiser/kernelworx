@@ -24,7 +24,6 @@ export const INVENTORY_POSITION_FRAGMENT = gql`
     productId
     productName
     kernelPhysicalQty
-    soldInPossessionQty
     sellableKernelQty
     assignedOpenQty
     unassignedKernelQty
@@ -33,7 +32,6 @@ export const INVENTORY_POSITION_FRAGMENT = gql`
     totalUnitOwnedUndeliveredQty
     councilOnOrderQty
     unfulfilledIndividualQty
-    uncoveredWeOweQty
     actualCouncilDemandQty
     physicalStockCouncilNeed
     afterAssignmentsCouncilNeed
@@ -65,7 +63,6 @@ export const INVENTORY_MOVEMENT_FRAGMENT = gql`
     productId
     movementType
     physicalDelta
-    soldInPossessionDelta
     councilOnOrderDelta
     custodyDelta
     profileId

@@ -268,11 +268,11 @@ const groupCells = (cells: DeskPositiveCell[]): Map<string, DeskParsedGroup> => 
   return groups;
 };
 
-/** One group's units as sale line items, in catalog product order; we-owe is always 0 here. */
+/** One group's units as sale line items, in catalog product order. */
 const toLineItems = (byProduct: Map<string, number>, products: DeskProduct[]): GqlShowAndSellSaleLineInput[] =>
   products.flatMap((product) => {
     const qty = byProduct.get(product.productId);
-    return qty !== undefined && qty > 0 ? [{ productId: product.productId, immediateQty: qty, weOweQty: 0 }] : [];
+    return qty !== undefined && qty > 0 ? [{ productId: product.productId, immediateQty: qty }] : [];
   });
 
 /** Builds one planned sale per group, resolving each entry's Other details via `detailsFor`. */

@@ -27,14 +27,12 @@
  * sale-entry dialog: a
  * payment-method selector (the built-in Cash/Check/Other vocabulary plus
  * the unit's active custom methods), the PAY-05 split-payment hint, buyer
- * name/phone/email fields, and one "Immediate Qty for <productName>" /
- * "We Owe Qty for <productName>" pair per catalog product (the We Owe
- * inputs and the product's open-allocation remaining hint ride along; a
- * We-Owe-disabled event shows the disabled notice instead). Saving
- * validates every draft as a whole number within 0..1,000,000, requires a
- * non-empty batch where each submitted line carries at least one unit,
- * requires Buyer Name exactly when a line owes goods, and requires
- * non-blank Other Payment Details for the Other method - then invokes
+ * name/phone/email fields (all optional), and one "Immediate Qty for
+ * <productName>" input per catalog product (the product's open-allocation
+ * remaining hint rides along). Saving
+ * validates every draft as a whole number within 0..1,000,000 and requires a
+ * non-empty batch where each submitted line carries at least one unit, and
+ * requires non-blank Other Payment Details for the Other method - then invokes
  * CREATE_SHOW_AND_SELL_SALE with `expectedEventVersion: event.version`
  * and a fresh `createIdempotencyKey()`.
  *
@@ -149,7 +147,6 @@ const paymentOptionsFor = (
 /** The quantity drafts of one product line: raw text for each input. */
 interface LineDraft {
   immediateRaw: string;
-  weOweRaw: string;
 }
 
 /** The buyer and payment fields of the sale form. */
@@ -195,7 +192,7 @@ const parseSaleQuantity = (raw: string): number | null => {
 const findInvalidQuantityProduct = (products: ProductRow[], drafts: Record<string, LineDraft>): string | null => {
   for (const product of products) {
     const draft = drafts[product.productId];
-    if (parseSaleQuantity(draft.immediateRaw) === null || parseSaleQuantity(draft.weOweRaw) === null) {
+    if (parseSaleQuantity(draft.immediateRaw) === null) {
       return product.productName;
     }
   }
@@ -211,10 +208,7 @@ const buildSaleLineItems = (products: ProductRow[], drafts: Record<string, LineD
   products.flatMap((product) => {
     const draft = drafts[product.productId];
     const immediate = parseSaleQuantity(draft.immediateRaw) as number;
-    const weOwe = parseSaleQuantity(draft.weOweRaw) as number;
-    return immediate + weOwe > 0
-      ? [{ productId: product.productId, immediateQty: immediate, weOweQty: weOwe }]
-      : [];
+    return immediate > 0 ? [{ productId: product.productId, immediateQty: immediate }] : [];
   });
 
 /** The Other payment details to submit: trimmed text for Other, null everywhere else. */
@@ -223,14 +217,6 @@ const resolveOtherDetails = (code: string, raw: string): string | null => {
     return null;
   }
   return trimOrNull(raw);
-};
-
-/** The buyer-field rejection: a nameless buyer cannot be owed goods. */
-const validateBuyerFields = (form: SaleFormValues, lineItems: GqlShowAndSellSaleLineInput[]): string | null => {
-  const carriesWeOwe = lineItems.some((line) => line.weOweQty > 0);
-  return carriesWeOwe && form.buyerName.trim() === ''
-    ? 'Buyer Name is required when the sale carries We Owe quantity.'
-    : null;
 };
 
 /** True while a record/correct/void dialog write is in flight. */
@@ -264,7 +250,7 @@ const resolveReason = (reason: string): string => trimOrNull(reason) ?? '';
 /** The validated sale form's submission, or the first rejection reason. */
 type SaleValidation = { ok: true; submission: SaleSubmission } | { ok: false; error: string };
 
-/** Validates the sale form: quantities, a non-empty batch, the buyer name, and Other's details. */
+/** Validates the sale form: quantities, a non-empty batch, and Other's details. */
 const validateSaleForm = (
   products: ProductRow[],
   drafts: Record<string, LineDraft>,
@@ -280,10 +266,6 @@ const validateSaleForm = (
   const lineItems = buildSaleLineItems(products, drafts);
   if (lineItems.length === 0) {
     return { ok: false, error: 'Enter a quantity of at least 1 for at least one product.' };
-  }
-  const buyerError = validateBuyerFields(form, lineItems);
-  if (buyerError !== null) {
-    return { ok: false, error: buyerError };
   }
   const detailsError = validateOtherDetails(form);
   if (detailsError !== null) {
@@ -328,37 +310,33 @@ const saleFormValues = (sale: SaleRow): SaleFormValues => ({
 const blankLineDrafts = (products: ProductRow[]): Record<string, LineDraft> => {
   const drafts: Record<string, LineDraft> = {};
   for (const product of products) {
-    drafts[product.productId] = { immediateRaw: '0', weOweRaw: '0' };
+    drafts[product.productId] = { immediateRaw: '0' };
   }
   return drafts;
 };
 
 /** One product's drafts inside a sale being corrected. */
-const correctionDraftFor = (line: SaleRow['lineItems'][number] | undefined, weOweEnabled: boolean): LineDraft => {
+const correctionDraftFor = (line: SaleRow['lineItems'][number] | undefined): LineDraft => {
   if (line === undefined) {
-    return { immediateRaw: '0', weOweRaw: '0' };
+    return { immediateRaw: '0' };
   }
   return {
     immediateRaw: String(line.immediateQty),
-    weOweRaw: weOweEnabled ? String(line.weOweQty) : '0',
   };
 };
 
 /**
  * The quantity drafts a correction starts with: the sale's recorded
- * quantities, with We Owe zeroed when the event no longer has We Owe
- * enabled - a disabled event refuses We Owe quantity, so a correction
- * cannot carry it.
+ * quantities, per product.
  */
 const saleLineDrafts = (
   products: ProductRow[],
   sale: SaleRow,
-  weOweEnabled: boolean,
 ): Record<string, LineDraft> => {
   const drafts: Record<string, LineDraft> = {};
   for (const product of products) {
     const line = sale.lineItems.find((item) => item.productId === product.productId);
-    drafts[product.productId] = correctionDraftFor(line, weOweEnabled);
+    drafts[product.productId] = correctionDraftFor(line);
   }
   return drafts;
 };
@@ -375,11 +353,10 @@ const saleFormInitial = (
   sale: SaleRow | null,
   products: ProductRow[],
   methods: PaymentMethodRow[],
-  weOweEnabled: boolean,
 ): SaleFormInitial => ({
   paymentOptions: paymentOptionsFor(methods, sale === null ? null : sale.paymentMethodSnapshot),
   form: sale === null ? blankSaleForm() : saleFormValues(sale),
-  drafts: sale === null ? blankLineDrafts(products) : saleLineDrafts(products, sale, weOweEnabled),
+  drafts: sale === null ? blankLineDrafts(products) : saleLineDrafts(products, sale),
 });
 
 /** The event's open stock allocation for one product, if it has one. */
@@ -397,12 +374,9 @@ const formatInTimezone = (iso: string, timeZone: string): string =>
     minute: '2-digit',
   }).format(new Date(iso));
 
-/** One sale line's display: the product, its total quantity, and its owed share. */
-const saleLineLabel = (line: SaleRow['lineItems'][number]): string => {
-  const quantity = line.immediateQty + line.weOweQty;
-  const owed = line.weOweQty > 0 ? ` · ${line.weOweQty} owed` : '';
-  return `${line.productNameSnapshot} × ${quantity}${owed}`;
-};
+/** One sale line's display: the product and its quantity. */
+const saleLineLabel = (line: SaleRow['lineItems'][number]): string =>
+  `${line.productNameSnapshot} × ${line.immediateQty}`;
 
 interface PaymentFieldsProps {
   options: PaymentOption[];
@@ -445,7 +419,7 @@ interface BuyerFieldsProps {
   onFormChange: (key: keyof SaleFormValues, value: string) => void;
 }
 
-/** The buyer name, phone, and email fields; the name is required only for We Owe sales. */
+/** The buyer name, phone, and email fields; all optional. */
 const BuyerFields: React.FC<BuyerFieldsProps> = ({ form, isLoading, onFormChange }) => (
   <>
     <TextField
@@ -473,17 +447,15 @@ interface QuantityFieldsProps {
   products: ProductRow[];
   allocations: AllocationRow[];
   drafts: Record<string, LineDraft>;
-  weOweEnabled: boolean;
   isLoading: boolean;
   onDraftChange: (productId: string, field: keyof LineDraft, value: string) => void;
 }
 
-/** One immediate/we-owe quantity pair per catalog product, with the open-allocation hint. */
+/** One immediate quantity input per catalog product, with the open-allocation hint. */
 const QuantityFields: React.FC<QuantityFieldsProps> = ({
   products,
   allocations,
   drafts,
-  weOweEnabled,
   isLoading,
   onDraftChange,
 }) => (
@@ -500,15 +472,6 @@ const QuantityFields: React.FC<QuantityFieldsProps> = ({
             disabled={isLoading}
             inputProps={{ inputMode: 'numeric' }}
           />
-          {weOweEnabled && (
-            <TextField
-              label={`We Owe Qty for ${product.productName}`}
-              value={draft.weOweRaw}
-              onChange={(event) => onDraftChange(product.productId, 'weOweRaw', event.target.value)}
-              disabled={isLoading}
-              inputProps={{ inputMode: 'numeric' }}
-            />
-          )}
           {allocation !== undefined && (
             <Typography variant="caption" color="text.secondary">
               {`${allocation.remainingQty} remaining`}
@@ -544,25 +507,15 @@ const findMissingCatalogLines = (
   return sale.lineItems.filter((item) => !productIds.has(item.productId));
 };
 
-/** True when correcting a sale on a we-owe-disabled event that carries stored we-owe qty. */
-const hasDroppedStoredWeOwe = (sale: SaleRow | null, weOweEnabled: boolean): boolean =>
-  sale !== null && !weOweEnabled && sale.lineItems.some((item) => item.weOweQty > 0);
-
 /** Trimmed Other payment details from a sale snapshot, or null when blank. */
 const saleOtherDetails = (sale: SaleRow): string | null =>
   trimOrNull(editableText(sale.paymentMethodSnapshot.otherDetails));
 
-/** Alerts for sale corrections that drop stored we-owe or reference missing products. */
+/** Alert for sale corrections that reference missing products. */
 const SaleCorrectionAlerts: React.FC<{
-  dropsWeOwe: boolean;
   missingProducts: SaleRow['lineItems'];
-}> = ({ dropsWeOwe, missingProducts }) => (
+}> = ({ missingProducts }) => (
   <>
-    {dropsWeOwe && (
-      <Alert severity="warning">
-        We Owe is disabled for this Show &amp; Sell. Saving this correction will set stored We Owe quantities to 0.
-      </Alert>
-    )}
     {missingProducts.length > 0 && (
       <Alert severity="error">
         {`Cannot correct this sale because these products are missing from the catalog: ${missingProducts
@@ -581,7 +534,6 @@ interface SaleFormDialogProps {
   products: ProductRow[];
   methods: PaymentMethodRow[];
   allocations: AllocationRow[];
-  weOweEnabled: boolean;
   isLoading: boolean;
   onClose: () => void;
   onSubmit: (submission: SaleSubmission, idempotencyKey: string) => Promise<void>;
@@ -595,12 +547,11 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
   products,
   methods,
   allocations,
-  weOweEnabled,
   isLoading,
   onClose,
   onSubmit,
 }) => {
-  const initial = saleFormInitial(sale, products, methods, weOweEnabled);
+  const initial = saleFormInitial(sale, products, methods);
   const [form, setForm] = useState(initial.form);
   const [drafts, setDrafts] = useState(initial.drafts);
   const [reason, setReason] = useState('');
@@ -608,7 +559,6 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const missingProducts = findMissingCatalogLines(sale, products);
-  const dropsWeOwe = hasDroppedStoredWeOwe(sale, weOweEnabled);
   const blocked = missingProducts.length > 0;
 
   const handleClose = (): void => {
@@ -660,7 +610,7 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
               {formError}
             </Alert>
           )}
-          <SaleCorrectionAlerts dropsWeOwe={dropsWeOwe} missingProducts={missingProducts} />
+          <SaleCorrectionAlerts missingProducts={missingProducts} />
           <PaymentFields
             options={initial.paymentOptions}
             form={form}
@@ -668,12 +618,10 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
             onFormChange={handleFormChange}
           />
           <BuyerFields form={form} isLoading={isLoading} onFormChange={handleFormChange} />
-          {!weOweEnabled && <Alert severity="info">We Owe is disabled for this Show & Sell</Alert>}
           <QuantityFields
             products={products}
             allocations={allocations}
             drafts={drafts}
-            weOweEnabled={weOweEnabled}
             isLoading={isLoading}
             onDraftChange={handleDraftChange}
           />
@@ -851,7 +799,6 @@ interface SalesDialogsProps {
   products: ProductRow[];
   methods: PaymentMethodRow[];
   allocations: AllocationRow[];
-  weOweEnabled: boolean;
   recording: boolean;
   correcting: boolean;
   voiding: boolean;
@@ -871,7 +818,6 @@ const SalesDialogs: React.FC<SalesDialogsProps> = ({
   products,
   methods,
   allocations,
-  weOweEnabled,
   recording,
   correcting,
   voiding,
@@ -891,7 +837,6 @@ const SalesDialogs: React.FC<SalesDialogsProps> = ({
         products={products}
         methods={methods}
         allocations={allocations}
-        weOweEnabled={weOweEnabled}
         isLoading={recording}
         onClose={onCloseRecord}
         onSubmit={onSubmitRecord}
@@ -905,7 +850,6 @@ const SalesDialogs: React.FC<SalesDialogsProps> = ({
         products={products}
         methods={methods}
         allocations={allocations}
-        weOweEnabled={weOweEnabled}
         isLoading={correcting}
         onClose={onCloseCorrect}
         onSubmit={(submission, idempotencyKey) => onSubmitCorrect(correctSale, submission, idempotencyKey)}
@@ -965,19 +909,17 @@ export interface EventSalesSectionProps {
   onOpenPrintableSheets?: () => void;
 }
 
-/** The Sales Desk header: the heading, the We Owe chip, Printable Sheets, and the outlined Record Sale trigger. */
+/** The Sales Desk header: the heading, Printable Sheets, and the outlined Record Sale trigger. */
 const SalesDeskHeader: React.FC<{
-  weOweEnabled: boolean;
   saleOpen: boolean;
   /** True while any write (dialog or quick-entry batch) is in flight. */
   busy: boolean;
   onOpenPrintableSheets?: () => void;
   onRecord: () => void;
-}> = ({ weOweEnabled, saleOpen, busy, onOpenPrintableSheets, onRecord }) => (
+}> = ({ saleOpen, busy, onOpenPrintableSheets, onRecord }) => (
   <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
     <Typography variant="h6">Sales Desk</Typography>
     <Stack direction="row" spacing={1} alignItems="center">
-      {weOweEnabled && <Chip label="We Owe Enabled" size="small" color="secondary" />}
       {onOpenPrintableSheets !== undefined && (
         <Button variant="outlined" onClick={onOpenPrintableSheets}>
           Printable Sheets
@@ -1093,7 +1035,6 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
   return (
     <Stack spacing={2}>
       <SalesDeskHeader
-        weOweEnabled={event.weOweEnabled}
         saleOpen={saleOpen}
         busy={anyBusy}
         onOpenPrintableSheets={onOpenPrintableSheets}
@@ -1131,7 +1072,6 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
         products={catalogProducts}
         methods={unitPaymentMethods}
         allocations={allocations}
-        weOweEnabled={event.weOweEnabled}
         recording={recording}
         correcting={correcting}
         voiding={voiding}

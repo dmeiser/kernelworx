@@ -178,17 +178,17 @@ them) therefore carry business-depth claimants only (no `reachability`
 token) — exactly the claimants the registry's `covered_by` data lists for
 them.
 
-## 4. GraphQL operation inventory (108 root operations)
+## 4. GraphQL operation inventory (105 root operations)
 
-Generated from `tofu/application/schema/schema.graphql` (34 Query + 74
+Generated from `tofu/application/schema/schema.graphql` (33 Query + 72
 Mutation root fields):
 
-* **Security/API coverage: 108/108.** Every root operation maps to a security
+* **Security/API coverage: 105/105.** Every root operation maps to a security
   contract in `tests/unit/security_fidelity_manifest.py`, enforced offline by
   `test_security_contract_closure.py` + `test_security_fidelity_proof.py`
   (16 tests, passing) and at runtime by `tests/live_api/` (10 suite files,
   run in CI with `LIVE_API_REQUIRED=1`).
-* **Frontend reference: 107/108.** Appendix B lists each operation's frontend
+* **Frontend reference: 104/105.** Appendix B lists each operation's frontend
   callers. The single unreferenced operation is the `shareProfileDirect`
   mutation — a server-only surface with no browser happy path; it is proven at
   API level only (see §9-B5). This is an inventory fact, not a gap to paper
@@ -273,7 +273,7 @@ business assertions live in sibling flows as noted.
 | Browser tests collected (`pytest tests/e2e`) | 219 (177 pre-existing/sibling-lane + 42 new) |
 | New proof tests | 23 reachability + 10 controls + 9 overlap |
 | Registry drift-guard assertions (offline) | 128, passing (incl. Appendix A drift + exact-matcher mutation guards) |
-| Root GraphQL operations | 108 (108/108 live-API contract coverage, gate-enforced; 107/108 frontend-referenced) |
+| Root GraphQL operations | 105 (105/105 live-API contract coverage, gate-enforced; 104/105 frontend-referenced) |
 | Overlap/actionability viewports | desktop 1280×720 + phone 390×844 |
 
 ## 9. Blockers & items requiring the integrated live run
@@ -428,7 +428,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-SS-04` | show-sell | Slots, capacity, signups, and ICS download | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics` | Also proves the /show-sells parent hub (the retired opportunities route's successor), ICS parsing (the calendar carries the booth-sheet URL + Booth Sales Sheet (PDF) reference), the detail view's Download Booth PDF export, and the /show-sells/:showAndSellId/booth-sheet deep-link card. |
 | `FLOW-SS-05` | show-sell | Reschedule event & pre-start cancellation | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_reschedule_and_pre_start_cancellation` |  |
 | `FLOW-SS-06` | show-sell | Sale with time worked → finalize → auto reduction | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction` |  |
-| `FLOW-SS-07` | show-sell | Other payments, printable sheets, We Owe, cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation` | Printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's Download Booth PDF action exports the landscape PDF. |
+| `FLOW-SS-07` | show-sell | Other payments, printable sheets, and cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_and_cash_reconciliation` | Printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's Download Booth PDF action exports the landscape PDF. |
 | `FLOW-SS-08` | show-sell | Whole-event pool payment snapshot + rounding cent block | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block` |  |
 | `FLOW-SS-09` | show-sell | Reopen suspends credit, preserves stock, refinalizes | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_reopen_suspends_credit_preserves_stock_and_refinalizes` |  |
 | `FLOW-SS-10` | reports | Inventory list, council needs, and exports | **proven** | `test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports` |  |
@@ -481,7 +481,6 @@ business assertions live in sibling flows as noted.
 | Query | `showAndSellSchedule` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |
 | Query | `scoutCampaignOpportunities` | `lib/showAndSellGraphql.ts`, `pages/ScoutOpportunitiesPage.tsx` | covered (fidelity gate) |
 | Query | `showAndSellDataset` | `lib/showAndSellGraphql.ts`, `pages/ShowAndSellDetailPage.tsx`, `components/showSell/PrintableSheetsDialog.tsx` +2 more | covered (fidelity gate) |
-| Query | `unitCampaignWeOweObligations` | `lib/showAndSellGraphql.ts`, `components/showSell/WeOweSection.tsx` | covered (fidelity gate) |
 | Query | `unitCampaignCreditSummaries` | `lib/showAndSellGraphql.ts`, `components/showSell/ScoutCreditsSection.tsx` | covered (fidelity gate) |
 | Query | `unitCampaignDataset` | `lib/reportingGraphql.ts`, `lib/reports/adaptGraphqlDatasets.ts`, `pages/CampaignReportsPage.tsx` | covered (fidelity gate) |
 | Query | `unitCampaignOrderLines` | `lib/reportingGraphql.ts`, `pages/CampaignReportsPage.tsx` | covered (fidelity gate) |
@@ -553,8 +552,6 @@ business assertions live in sibling flows as noted.
 | Mutation | `createShowAndSellSale` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |
 | Mutation | `correctShowAndSellSale` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |
 | Mutation | `voidShowAndSellSale` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |
-| Mutation | `setWeOweReservation` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |
-| Mutation | `fulfillWeOwe` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |
 | Mutation | `updateShowAndSellRoundingDraft` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |
 | Mutation | `finalizeShowAndSell` | `lib/showAndSellGraphql.ts`, `components/showSell/EventFinalizationSection.tsx` | covered (fidelity gate) |
 | Mutation | `reopenShowAndSell` | `lib/showAndSellGraphql.ts` | covered (fidelity gate) |

@@ -553,24 +553,18 @@ describe('lib/inventoryMath', () => {
   describe('formatMovementDelta', () => {
     it('summarizes the non-zero deltas with their signs', () => {
       expect(
-        formatMovementDelta({ physicalDelta: 4, soldInPossessionDelta: 0, councilOnOrderDelta: -1, custodyDelta: 2 }),
+        formatMovementDelta({ physicalDelta: 4, councilOnOrderDelta: -1, custodyDelta: 2 }),
       ).toBe('Physical +4, On Order -1, Custody +2');
-    });
-
-    it('includes the in-possession delta when it changed', () => {
-      expect(formatMovementDelta({ physicalDelta: 0, soldInPossessionDelta: -2, councilOnOrderDelta: 0, custodyDelta: 0 })).toBe(
-        'In Possession -2',
-      );
     });
 
     it('lists every changed delta in ledger order', () => {
       expect(
-        formatMovementDelta({ physicalDelta: 1, soldInPossessionDelta: -1, councilOnOrderDelta: 2, custodyDelta: -3 }),
-      ).toBe('Physical +1, In Possession -1, On Order +2, Custody -3');
+        formatMovementDelta({ physicalDelta: 1, councilOnOrderDelta: 2, custodyDelta: -3 }),
+      ).toBe('Physical +1, On Order +2, Custody -3');
     });
 
     it('summarizes an all-zero movement', () => {
-      expect(formatMovementDelta({ physicalDelta: 0, soldInPossessionDelta: 0, councilOnOrderDelta: 0, custodyDelta: 0 })).toBe(
+      expect(formatMovementDelta({ physicalDelta: 0, councilOnOrderDelta: 0, custodyDelta: 0 })).toBe(
         'No stock changes',
       );
     });

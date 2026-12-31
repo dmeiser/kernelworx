@@ -2,9 +2,9 @@
 
 Covers the ``/units/:unitId/campaigns/:unitCampaignId`` detail page
 (``UnitCampaignDetailPage.tsx``, Show & Sell slice 3) and the unit-campaign
-creation dialog it is reached from.  The page renders seven MUI tabs — Stock,
-Show & Sells, Scout Custody, Order Fulfillment, Scout Credits, Movement
-History, and We Owe — behind a header carrying the campaign name/year, the
+creation dialog it is reached from.  The page renders six MUI tabs — Stock,
+Show & Sells, Scout Custody, Order Fulfillment, Scout Credits, and Movement
+History — behind a header carrying the campaign name/year, the
 unit's display name, and the unit's council-need basis as a chip.  The active
 tab is URL-persistent as a clean kebab-case path segment
 (``/units/:unitId/campaigns/:unitCampaignId/:tab`` — zero query strings), so a
@@ -19,7 +19,7 @@ Selector notes (mirroring :mod:`tests.e2e.pages.units_page`):
   there.
 * The positions table has TWO layouts: a compact default (Product, On Hand,
   Available, Assigned, With Scouts, Council Need) and the expanded
-  twelve-metric view behind the ``Show all columns`` switch.  The ``_COL_*``
+  eleven-metric view behind the ``Show all columns`` switch.  The ``_COL_*``
   indices address the EXPANDED layout, so every metric read expands the table
   first — see :meth:`UnitCampaignPage.ensure_all_columns`.
 * A row's three ledger writes are ``Tooltip``-wrapped ``IconButton``s whose
@@ -94,14 +94,14 @@ class UnitCampaignPage(BasePage):
 
     * **Stock** (:attr:`TAB_STOCK`, the default) — the product positions table
       ONLY: every §4.1 metric plus BOTH council-need readings in the expanded
-      twelve-column view, six columns in the compact default.
+      eleven-column view, six columns in the compact default.
     * **Scout Custody** (:attr:`TAB_CUSTODY`) — the scout custody table rows
       (issue / return-to-unit-stock).  These moved OFF the positions tab, so
       every custody helper pins this tab first and every positions helper pins
       :attr:`TAB_STOCK` first.
     * **Show & Sells** (:attr:`TAB_SHOW_SELLS`), **Order Fulfillment**
-      (:attr:`TAB_ORDERS`), **Scout Credits** (:attr:`TAB_CREDITS`), **Movement
-      History** (:attr:`TAB_MOVEMENTS`), and **We Owe** (:attr:`TAB_WE_OWE`).
+      (:attr:`TAB_ORDERS`), **Scout Credits** (:attr:`TAB_CREDITS`), and
+      **Movement History** (:attr:`TAB_MOVEMENTS`).
 
     :attr:`TAB_INVENTORY` is kept as an alias of :attr:`TAB_STOCK` so callers
     written against the retired "Inventory & Custody" label keep landing on
@@ -122,7 +122,6 @@ class UnitCampaignPage(BasePage):
     TAB_ORDERS: str = "Order Fulfillment"
     TAB_CREDITS: str = "Scout Credits"
     TAB_MOVEMENTS: str = "Movement History"
-    TAB_WE_OWE: str = "We Owe"
 
     #: Alias of :attr:`TAB_STOCK` for callers written against the retired
     #: "Inventory & Custody" label — it lands on the same tab.
@@ -130,7 +129,7 @@ class UnitCampaignPage(BasePage):
 
     #: Canonical kebab-case path segment per tab label — the page's URL
     #: persistence (``/units/:unitId/campaigns/:unitCampaignId/:tab``).  The
-    #: retired camelCase spellings (``showSells``, ``weOwe``, ``inventory``) are
+    #: retired camelCase spellings (``showSells``, ``inventory``) are
     #: accepted by the page as legacy aliases, but these kebab-case segments are
     #: the canonical clean-URL contract.
     TAB_QUERY: dict[str, str] = {
@@ -140,7 +139,6 @@ class UnitCampaignPage(BasePage):
         TAB_ORDERS: "orders",
         TAB_CREDITS: "credits",
         TAB_MOVEMENTS: "movements",
-        TAB_WE_OWE: "we-owe",
     }
 
     # Council-need basis chip labels (getCouncilNeedBasisLabel / inventoryMath).
@@ -156,30 +154,29 @@ class UnitCampaignPage(BasePage):
     # The Stock tab's compact/full toggle (InventoryPositionsSection.tsx).
     # Compact is the DEFAULT: Product + On Hand + Available + Assigned + With
     # Scouts + Council Need (primary) + Actions.  Checking the switch expands
-    # the twelve metric columns the ``_COL_*`` indices below address.
+    # the eleven metric columns the ``_COL_*`` indices below address.
     _ALL_COLUMNS_LABEL: str = "Show all columns"
 
     #: A header that exists ONLY in the expanded view — the oracle
     #: :meth:`ensure_all_columns` waits on.
-    _FULL_VIEW_MARKER_COLUMN: str = "Sold in Possession"
+    _FULL_VIEW_MARKER_COLUMN: str = "Sellable"
 
-    # Positions table column order in the EXPANDED twelve-metric view (Product
-    # first, the twelve metrics, two council-need cells, Actions last).  Index
-    # 13 is the actions cell; the need cells read "{label}: {qty}" (e.g.
+    # Positions table column order in the EXPANDED eleven-metric view (Product
+    # first, the eleven metrics, two council-need cells, Actions last).  Index
+    # 12 is the actions cell; the need cells read "{label}: {qty}" (e.g.
     # "Physical Stock: 4").  These indices are meaningless in the compact
     # default view — call :meth:`ensure_all_columns` before reading one.
     _COL_KERNEL_PHYSICAL: int = 1
-    _COL_SOLD_IN_POSSESSION: int = 2
-    _COL_SELLABLE: int = 3
-    _COL_ASSIGNED: int = 4
-    _COL_UNASSIGNED: int = 5
-    _COL_ASSIGNMENT_OVERAGE: int = 6
-    _COL_WITH_SCOUT: int = 7
-    _COL_TOTAL_UNIT_OWNED: int = 8
-    _COL_COUNCIL_ON_ORDER: int = 9
-    _COL_UNFULFILLED_DEMAND: int = 10
-    _COL_NEED_PRIMARY: int = 11
-    _COL_NEED_SECONDARY: int = 12
+    _COL_SELLABLE: int = 2
+    _COL_ASSIGNED: int = 3
+    _COL_UNASSIGNED: int = 4
+    _COL_ASSIGNMENT_OVERAGE: int = 5
+    _COL_WITH_SCOUT: int = 6
+    _COL_TOTAL_UNIT_OWNED: int = 7
+    _COL_COUNCIL_ON_ORDER: int = 8
+    _COL_UNFULFILLED_DEMAND: int = 9
+    _COL_NEED_PRIMARY: int = 10
+    _COL_NEED_SECONDARY: int = 11
 
     # Ledger-write buttons and dialogs (InventoryPositionsSection.tsx).  The
     # dialog submit button carries the dialog's own title.
@@ -399,13 +396,13 @@ class UnitCampaignPage(BasePage):
         return ""
 
     def ensure_all_columns(self) -> None:
-        """Expand the positions table to all twelve metric columns.
+        """Expand the positions table to all eleven metric columns.
 
         The Stock tab defaults to a six-column compact view, while the
-        ``_COL_*`` indices address the EXPANDED twelve-metric layout — reading
+        ``_COL_*`` indices address the EXPANDED eleven-metric layout — reading
         one against the compact table would silently read the wrong cell (or
         time out past the last column).  Every positions-metric reader calls
-        this first, so ``td`` indices 1..12 are valid the moment it reads.
+        this first, so ``td`` indices 1..11 are valid the moment it reads.
 
         Checking the switch is idempotent: an already-expanded table returns
         immediately once the first full-view-only header is visible.
@@ -479,7 +476,7 @@ class UnitCampaignPage(BasePage):
         """Return the integer metric *column*'s cell on *product_name*'s row.
 
         The table is expanded first: *column* is a ``_COL_*`` index into the
-        twelve-metric layout, which the compact default view does not render.
+        eleven-metric layout, which the compact default view does not render.
         :meth:`ensure_all_columns` pins :attr:`TAB_STOCK` as part of expanding.
 
         Args:

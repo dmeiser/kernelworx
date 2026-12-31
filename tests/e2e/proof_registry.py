@@ -1115,14 +1115,14 @@ FLOWS: tuple[Flow, ...] = (
     ),
     Flow(
         "FLOW-SS-07",
-        "Other payments, printable sheets, We Owe, cash reconciliation",
+        "Other payments, printable sheets, and cash reconciliation",
         "show-sell",
         (
             "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
             "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
         ),
         (
-            "test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation",
+            "test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_and_cash_reconciliation",
         ),
         "proven",
         "Printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's "

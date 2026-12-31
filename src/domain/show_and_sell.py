@@ -202,12 +202,11 @@ def validate_cancel_event(effective_status: str, reason: Any) -> str | None:
     Status is only the first precondition. Cancellation unwinds the event's
     own stock and commitment state (allocations, signups, commitments) and
     never touches the financial ledger, so the handler layer additionally
-    refuses to cancel an event that still carries live (non-voided) sales,
-    open We Owe obligations, or net stock return variance recorded by a prior
-    (suspended) finalization: a reopen rolls the credits back but leaves the
-    finalization's ``BAL#`` return-variance adjustments in place, so such an
-    event must have its sales voided or finalized, its obligations fulfilled
-    or voided, or be re-finalized first. See
+    refuses to cancel an event that still carries live (non-voided) sales or
+    net stock return variance recorded by a prior (suspended) finalization:
+    a reopen rolls the credits back but leaves the finalization's ``BAL#``
+    return-variance adjustments in place, so such an event must have its
+    sales voided or be re-finalized first. See
     ``handlers.show_and_sell_operations._require_cancellable_ledger``.
     """
     require_not_locked(effective_status, "cancel")
@@ -928,14 +927,13 @@ def project_show_and_sell_opportunity(
     catalog_products: list[dict[str, Any]] | None = None,
     unit_payment_methods: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The exact 16-key ``ShowAndSellOpportunity`` shape and nothing more.
+    """The exact 15-key ``ShowAndSellOpportunity`` shape and nothing more.
 
     Stock, allocations, sales, buyer identity, cash, actor fields, and
     other-scout data are never part of this projection -- the whitelist
-    below is the entire contract. The booth-sheet extras (``weOweEnabled``,
-    ``catalogProducts``, ``unitPaymentMethods``) are always present: the
-    first derives from the event row, and the two list extras default to
-    empty arrays so a caller that has not loaded them stays schema-valid.
+    below is the entire contract. The booth-sheet extras (``catalogProducts``,
+    ``unitPaymentMethods``) are always present: the two list extras default
+    to empty arrays so a caller that has not loaded them stays schema-valid.
     """
     projected: dict[str, Any] = {field: event.get(field) for field in _EVENT_OPPORTUNITY_FIELDS}
     projected["unitDisplayName"] = unit_display_name
@@ -943,7 +941,6 @@ def project_show_and_sell_opportunity(
     projected["campaignName"] = campaign_name
     projected["effectiveStatus"] = effective_status
     projected["mySignups"] = my_signups
-    projected["weOweEnabled"] = bool(event.get("weOweEnabled", False))
     projected["catalogProducts"] = list(catalog_products or [])
     projected["unitPaymentMethods"] = list(unit_payment_methods or [])
     return projected
