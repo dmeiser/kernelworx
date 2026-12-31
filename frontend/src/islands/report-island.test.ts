@@ -13,7 +13,12 @@ import {
   type PrintSheetsConfig,
   registerReportIslands,
 } from './report-island';
-import type { ReportTableModel, ShowAndSellDataset, UnitCampaignDataset } from '../types/reports';
+import type {
+  ReportTableModel,
+  ScoutCampaignDataset,
+  ShowAndSellDataset,
+  UnitCampaignDataset,
+} from '../types/reports';
 import type { ReportOrderLineItem } from '../types/reports';
 
 function createDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -300,7 +305,7 @@ describe('islands/report-island', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:ics-test');
-    expect(capturedDownloads[0]).toBe('show-and-sell-slot-1.ics');
+    expect(capturedDownloads[0]).toBe('show-and-sell-main-market-2026-07-15.ics');
 
     const customBtn = document.createElement('kw-ics-button');
     customBtn.setAttribute('data-label', 'Save Shift');
@@ -321,7 +326,7 @@ describe('islands/report-island', () => {
     document.body.appendChild(defaultSlotBtn);
     defaultSlotBtn.querySelector<HTMLButtonElement>('button')!.click();
     expect(createObjectURL).toHaveBeenCalledTimes(3);
-    expect(capturedDownloads[2]).toBe('show-and-sell-shift.ics');
+    expect(capturedDownloads[2]).toBe('show-and-sell-event-2026-07-15.ics');
     const lastBlob = createObjectURL.mock.calls[2][0] as Blob;
     expect(lastBlob.type).toBe('text/calendar;charset=utf-8');
 
@@ -921,7 +926,6 @@ describe('report-island extended modes', () => {
     document.body.appendChild(node);
 
     expect(node.querySelector('.kw-report-viewer--printable')).not.toBeNull();
-    await vi.waitFor(() => expect(node.textContent).toContain('Show & Sells'));
     await vi.waitFor(() => expect(node.querySelector('.kw-table')).not.toBeNull());
     expect(urls).toEqual([
       '/api/v1/datasets/unit-campaigns/UC%231/dataset',
@@ -930,23 +934,24 @@ describe('report-island extended modes', () => {
     ]);
     expect(fetchSpy).toHaveBeenCalledTimes(3);
 
-    // Initial tab: Show & Sells table
-    expect(node.querySelector('.kw-table-wrap')!.getAttribute('aria-label')).toBe('Show & Sells');
+    // We Owe tab opt-in hidden when no obligations and no weOweEnabled events.
+    expect(node.querySelector('[data-testid="unit-report-tab-we-owe"]')).toBeNull();
+
+    // Initial tab: Show & Sell table
+    expect(node.querySelector('.kw-table-wrap')!.getAttribute('aria-label')).toBe('Show & Sell');
     expect(node.querySelector('.kw-table')!.textContent).toContain('Market');
 
-    buttonByText(node, 'Sellers').click();
+    node.querySelector<HTMLButtonElement>('[data-testid="unit-report-tab-seller"]')!.click();
     expect(node.querySelector('.kw-table')!.textContent).toContain('Avery');
-    expect(buttonByText(node, 'Sellers').className).toContain('kw-report-subtab--active');
-    expect(buttonByText(node, 'Sellers').getAttribute('aria-pressed')).toBe('true');
+    const sellerTab = node.querySelector<HTMLButtonElement>('[data-testid="unit-report-tab-seller"]')!;
+    expect(sellerTab.className).toContain('kw-report-subtab--active');
+    expect(sellerTab.getAttribute('aria-pressed')).toBe('true');
 
-    buttonByText(node, 'Inventory & Council Needs').click();
+    node.querySelector<HTMLButtonElement>('[data-testid="unit-report-tab-inventory"]')!.click();
     expect(node.querySelector('.kw-table')!.textContent).toContain('Council Need (Physical Stock)');
     expect(node.querySelectorAll('.kw-table td.kw-font-bold').length).toBeGreaterThan(0);
 
-    buttonByText(node, 'We Owe').click();
-    expect(node.querySelector('.kw-table-wrap')!.getAttribute('aria-label')).toBe('We Owe');
-
-    // Switch back to Inventory with AFTER_ASSIGNMENTS emphasis
+    // Switch to AFTER_ASSIGNMENTS basis and Inventory emphasis
     node.remove();
     const nodeAfter = document.createElement('kw-report-viewer');
     nodeAfter.setAttribute('data-mode', 'unit-campaign');
@@ -958,34 +963,31 @@ describe('report-island extended modes', () => {
     });
     document.body.appendChild(nodeAfter);
     await vi.waitFor(() => expect(nodeAfter.querySelector('.kw-table')).not.toBeNull());
-    buttonByText(nodeAfter, 'Inventory & Council Needs').click();
+    nodeAfter.querySelector<HTMLButtonElement>('[data-testid="unit-report-tab-inventory"]')!.click();
     expect(nodeAfter.textContent).toContain('Council Need (After Assignments)');
     expect(nodeAfter.querySelectorAll('.kw-table td.kw-font-bold').length).toBeGreaterThan(0);
 
     // Export buttons on active model
-    buttonByText(nodeAfter, 'CSV').click();
-    expect(reportExport.downloadTableAsCSV).toHaveBeenCalledWith(expect.objectContaining({ id: 'inventory-council' }));
-    buttonByText(nodeAfter, 'XLSX').click();
+    nodeAfter.querySelector<HTMLButtonElement>('[data-testid="download-inventory-csv"]')!.click();
+    expect(reportExport.downloadTableAsCSV).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'unit-inventory-council-csv' }),
+    );
+    nodeAfter.querySelector<HTMLButtonElement>('[data-testid="download-inventory-xlsx"]')!.click();
     await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(1));
     expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledWith(
-      expect.arrayContaining([expect.objectContaining({ id: 'inventory-council' })]),
+      expect.arrayContaining([expect.objectContaining({ id: 'unit-inventory-council' })]),
       expect.stringContaining('inventory'),
       expect.any(Function),
     );
 
     vi.mocked(reportExport.downloadTablesAsXLSX).mockRejectedValueOnce(new Error('xlsx fail'));
-    buttonByText(nodeAfter, 'XLSX').click();
+    nodeAfter.querySelector<HTMLButtonElement>('[data-testid="download-inventory-xlsx"]')!.click();
     await vi.waitFor(() =>
       expect(document.getElementById('kw-toast-region')!.textContent).toContain('Failed to download Excel file.'),
     );
 
-    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
-    buttonByText(nodeAfter, 'Print').click();
-    expect(printSpy).toHaveBeenCalledTimes(1);
-
-    // Show & Sells active button click handler
-    buttonByText(nodeAfter, 'Show & Sells').click();
-    expect(nodeAfter.querySelector('.kw-table-wrap')!.getAttribute('aria-label')).toBe('Show & Sells');
+    nodeAfter.querySelector<HTMLButtonElement>('[data-testid="unit-report-tab-show-sell"]')!.click();
+    expect(nodeAfter.querySelector('.kw-table-wrap')!.getAttribute('aria-label')).toBe('Show & Sell');
   });
 
   it('unit-campaign handles orderLines array/cursor/null/empty pages and missing unit campaign name', async () => {
@@ -1009,7 +1011,7 @@ describe('report-island extended modes', () => {
     node.setAttribute('data-unit-campaign-id', 'uc-cursor');
     document.body.appendChild(node);
     await vi.waitFor(() => expect(node.querySelector('.kw-table')).not.toBeNull());
-    expect(node.textContent).toContain('Unit Campaign Reports');
+    expect(node.textContent).toContain('Unit Campaign');
     expect(callIdx).toBe(2);
 
     // Case: non-array/non-object order-lines payload (null) with zero pages of items
@@ -1077,14 +1079,14 @@ describe('report-island extended modes', () => {
     await vi.waitFor(() => expect(node.querySelector('[data-testid="reports-retry"]')).not.toBeNull());
     expect(node.querySelector('[role="alert"]')!.textContent).toContain('No partial report was generated');
     expect(node.querySelectorAll('.kw-table')).toHaveLength(0);
-    expect(node.querySelectorAll('[data-report-export]')).toHaveLength(0);
+    expect(node.querySelector('[data-testid="download-show-sell-csv"]')).toBeNull();
     expect(node.textContent).not.toContain('partial-1');
     expect(orderPageCalls).toBeGreaterThanOrEqual(2);
 
     succeedAfterRetry = true;
     buttonByText(node, 'Retry').click();
     await vi.waitFor(() => expect(node.querySelector('.kw-table')).not.toBeNull());
-    expect(node.querySelectorAll('[data-report-export]')).toHaveLength(3);
+    expect(node.querySelector('[data-testid="download-show-sell-csv"]')).not.toBeNull();
   });
 
   it('unit-campaign retries 503 RESOURCE_BUSY up to 3 attempts, succeeds on 3rd, and fails after 3', async () => {
@@ -1689,7 +1691,7 @@ describe('report-island round 2 hardening', () => {
     ucNode.setAttribute('data-mode', 'unit-campaign');
     ucNode.setAttribute('data-unit-campaign-id', 'UC-loop');
     document.body.appendChild(ucNode);
-    await vi.waitFor(() => expect(ucNode.querySelector('.kw-table')).not.toBeNull());
+    await vi.waitFor(() => expect(ucNode.querySelector('.kw-report-empty-note')).not.toBeNull());
     expect(lineCalls).toBe(2);
   });
 
@@ -1788,7 +1790,11 @@ describe('report-island round 2 hardening', () => {
     node.setAttribute('data-show-and-sell-id', 'EV1');
     document.body.appendChild(node);
 
-    await vi.waitFor(() => expect(node.querySelectorAll('.kw-table')).toHaveLength(3));
+    await vi.waitFor(() =>
+      expect(node.querySelectorAll('.kw-report-empty-note').length).toBe(3),
+    );
+    expect(node.querySelectorAll('.kw-h6').length).toBe(3);
+    expect(node.querySelectorAll('.kw-callout--info')).toHaveLength(0);
     const select1 = node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
     expect(Array.from(select1.options).map((o) => o.textContent)).toEqual([
       'Live / Current',
@@ -1834,7 +1840,8 @@ describe('report-island round 2 hardening', () => {
     ssNode.setAttribute('data-mode', 'show-and-sell');
     ssNode.setAttribute('data-show-and-sell-id', 'EV2');
     document.body.appendChild(ssNode);
-    await vi.waitFor(() => expect(ssNode.querySelectorAll('.kw-table')).toHaveLength(3));
+    await vi.waitFor(() => expect(ssNode.querySelectorAll('.kw-report-empty-note')).toHaveLength(2));
+    expect(ssNode.querySelectorAll('.kw-table')).toHaveLength(1);
     expect(ssNode.querySelectorAll('[data-snapshot-select] option')).toHaveLength(1);
 
     const orderNode = document.createElement('kw-report-viewer');
@@ -2259,5 +2266,613 @@ describe('kw-print-sheets 2-tab Printable Sheets parity', () => {
     const badTz = mountPrint({ locationName: 'BadTz', dateRange: 'July 15', unitTimezone: 'Bad/Zone', products: [], paymentMethods: [] });
     await vi.waitFor(() => expect(badTz.getAttribute('data-qr-ready')).toBe('true'));
     expect(badTz.querySelector('[data-print-timestamp]')!.textContent).toMatch(/^Generated \d{4}-\d{2}-\d{2}T/);
+  });
+});
+
+describe('Phase 10 report island modes', () => {
+  const origInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.innerHTML = '';
+    registerReportIslands();
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    vi.spyOn(reportExport, 'downloadTableAsCSV').mockImplementation(() => {});
+    vi.spyOn(reportExport, 'downloadTablesAsCSV').mockImplementation(() => {});
+    vi.spyOn(reportExport, 'downloadTablesAsXLSX').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    if (origInnerWidth) Object.defineProperty(window, 'innerWidth', origInnerWidth);
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function testIdBtn(root: Element, testId: string): HTMLButtonElement {
+    return root.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!;
+  }
+
+  function tableHeaders(wrap: Element): string[] {
+    return Array.from(wrap.querySelectorAll('thead th')).map((th) => th.textContent ?? '');
+  }
+
+  function blobTextAt(spy: ReturnType<typeof vi.fn>, idx: number): Promise<string> {
+    const blob = spy.mock.calls[idx][0] as Blob;
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+  }
+
+  function makeRichUnitDs(): UnitCampaignDataset {
+    const base = makeViewerUcDataset('PHYSICAL_STOCK');
+    return {
+      ...base,
+      unit: { ...base.unit, timezone: 'America/Denver' },
+      unitCampaign: { unitCampaignId: 'UC#rich', campaignName: 'Fall 2026', campaignYear: 2026 },
+      custody: [{ profileId: 'pr-1', productId: 'p1', withScoutQty: 3, campaignId: 'C1' }],
+      weOwe: [
+        {
+          weOweId: 'wo-1',
+          showAndSellId: 'EV1',
+          productId: 'p1',
+          buyerName: 'Pat',
+          buyerPhone: '3035550999',
+          buyerEmail: 'pat@secret.example',
+          originalQty: 3,
+          fulfilledQty: 1,
+          cancelledQty: 0,
+          remainingQty: 2,
+          reservedQty: 0,
+          status: 'OPEN',
+          unitPriceCentsSnapshot: 2000,
+        },
+        {
+          weOweId: 'wo-2',
+          showAndSellId: 'EV1',
+          productId: 'p1',
+          buyerName: 'Lee',
+          originalQty: 2,
+          fulfilledQty: 2,
+          cancelledQty: 0,
+          remainingQty: 0,
+          reservedQty: 0,
+          status: 'CLOSED',
+          closeReason: 'Delivered later',
+          unitPriceCentsSnapshot: 2000,
+        },
+      ],
+    };
+  }
+
+  it('unit-campaign renders 4 complete tabs, exact columns/sheets, PII-free We Owe, and Refresh state retention', async () => {
+    let currentDs = makeRichUnitDs();
+    let datasetFetches = 0;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      if (String(url).endsWith('/dataset')) {
+        datasetFetches += 1;
+        return new Response(JSON.stringify(currentDs), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ orderLines: [makeViewerOrderLine('o1'), makeViewerOrderLine('o2')] }),
+        { status: 200 },
+      );
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'unit-campaign');
+    node.setAttribute('data-unit-campaign-id', 'UC#rich');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelector('[data-testid="report-generated-at"]')).not.toBeNull());
+    expect(node.querySelector('h5.kw-h5')!.textContent).toBe('Fall 2026 2026');
+    expect(node.querySelector('[data-testid="report-generated-at"]')!.textContent).toMatch(/^Generated at: .+/);
+    expect(testIdBtn(node, 'report-refresh-btn').textContent).toBe('Refresh');
+    expect(node.querySelector('.kw-report-empty-note')).toBeNull();
+
+    // Tab 1 Show & Sell
+    expect(testIdBtn(node, 'unit-report-tab-show-sell').getAttribute('aria-pressed')).toBe('true');
+    const chipsText = node.querySelector('.kw-report-chips')!.textContent ?? '';
+    expect(chipsText).toContain('Total Pool');
+    expect(chipsText).toContain('Total Sales');
+    expect(chipsText).toContain('Confirmed Minutes');
+    const ssWrap = node.querySelector('.kw-table-wrap')!;
+    expect(tableHeaders(ssWrap)).toEqual([
+      'Location',
+      'Status',
+      'Sales',
+      'Pool',
+      'Expected Cash',
+      'Actual Cash',
+      'Discrepancy',
+      'Confirmed Min',
+      'Payment Methods',
+    ]);
+    expect(ssWrap.textContent).toContain('Ended');
+    testIdBtn(node, 'download-show-sell-csv').click();
+    expect(reportExport.downloadTableAsCSV).toHaveBeenLastCalledWith(
+      expect.objectContaining({ headers: expect.any(Array) }),
+    );
+    const ssCsvArg = vi.mocked(reportExport.downloadTableAsCSV).mock.lastCall![0];
+    expect(ssCsvArg.headers).toHaveLength(13);
+    testIdBtn(node, 'download-show-sell-xlsx').click();
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(1));
+    const ssXlsxTables = vi.mocked(reportExport.downloadTablesAsXLSX).mock.calls[0][0];
+    expect(ssXlsxTables.map((t) => t.sheetName)).toEqual(['Show & Sell Summary', 'Event Totals']);
+
+    // Tab 2 Seller Report
+    testIdBtn(node, 'unit-report-tab-seller').click();
+    const sellerSections = node.querySelectorAll('.kw-report-table-section');
+    expect(sellerSections).toHaveLength(2);
+    expect(sellerSections[0].querySelector('h6')!.textContent).toBe('Seller summaries');
+    expect(sellerSections[1].querySelector('h6')!.textContent).toBe('Order details');
+    expect(tableHeaders(sellerSections[0])).toHaveLength(6);
+    expect(tableHeaders(sellerSections[1])).toEqual([
+      'Order Date',
+      'Seller',
+      'Product',
+      'Qty',
+      'Fulfilled',
+      'Unit Price',
+      'Subtotal',
+    ]);
+    testIdBtn(node, 'download-seller-csv').click();
+    const sellerCsvArg = vi.mocked(reportExport.downloadTableAsCSV).mock.lastCall![0];
+    expect(sellerCsvArg.headers).toHaveLength(8);
+    expect(sellerCsvArg.headers).toContain('Campaign');
+    expect(sellerCsvArg.headers).toContain('Product Quantities');
+    testIdBtn(node, 'download-order-details-csv').click();
+    expect(vi.mocked(reportExport.downloadTableAsCSV).mock.lastCall![0].id).toBe('unit-order-details');
+    testIdBtn(node, 'download-seller-xlsx').click();
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(2));
+    const sellerXlsxTables = vi.mocked(reportExport.downloadTablesAsXLSX).mock.calls[1][0];
+    expect(sellerXlsxTables.map((t) => t.sheetName)).toEqual([
+      'Seller Summary',
+      'Order Details',
+      'Seller Totals',
+    ]);
+
+    // Tab 3 Inventory & Council Needs
+    testIdBtn(node, 'unit-report-tab-inventory').click();
+    expect(node.querySelector('[data-testid="council-need-basis-chip"]')!.textContent).toContain('Primary Basis');
+    const invSections = node.querySelectorAll('.kw-report-table-section');
+    expect(invSections).toHaveLength(2);
+    expect(tableHeaders(invSections[0])).toHaveLength(13);
+    expect(tableHeaders(invSections[1])).toEqual(['Scout', 'Campaign', 'Product', 'In Custody']);
+    testIdBtn(node, 'download-inventory-csv').click();
+    expect(vi.mocked(reportExport.downloadTableAsCSV).mock.lastCall![0].headers).toHaveLength(18);
+    testIdBtn(node, 'download-inventory-xlsx').click();
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(3));
+    const invXlsxTables = vi.mocked(reportExport.downloadTablesAsXLSX).mock.calls[2][0];
+    expect(invXlsxTables.map((t) => t.sheetName)).toEqual(['Inventory & Council', 'Scout Custody']);
+
+    // Tab 4 We Owe
+    testIdBtn(node, 'unit-report-tab-we-owe').click();
+    const filter = node.querySelector<HTMLSelectElement>('[data-testid="we-owe-status-filter"]')!;
+    expect(filter).not.toBeNull();
+    const weOweTable = node.querySelector('.kw-table')!;
+    expect(tableHeaders(node.querySelector('.kw-table-wrap')!)).toEqual([
+      'Event',
+      'Buyer',
+      'Product',
+      'Original',
+      'Fulfilled',
+      'Remaining',
+      'Reserved',
+      'Uncovered',
+      'Status',
+      'Total',
+    ]);
+    expect(weOweTable.textContent).not.toContain('3035550999');
+    expect(weOweTable.textContent).not.toContain('pat@secret.example');
+
+    filter.value = 'Closed';
+    filter.dispatchEvent(new Event('change', { bubbles: true }));
+    const filterAfter = node.querySelector<HTMLSelectElement>('[data-testid="we-owe-status-filter"]')!;
+    expect(filterAfter.value).toBe('Closed');
+    expect(node.querySelectorAll('.kw-table tbody tr')).toHaveLength(1);
+    expect(node.querySelector('.kw-report-chips')!.textContent).toContain('Total Value');
+    testIdBtn(node, 'download-we-owe-csv').click();
+    const weOweCsvArg = vi.mocked(reportExport.downloadTableAsCSV).mock.lastCall![0];
+    expect(weOweCsvArg.headers).toHaveLength(12);
+    testIdBtn(node, 'download-we-owe-xlsx').click();
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(4));
+    const weOweXlsxTables = vi.mocked(reportExport.downloadTablesAsXLSX).mock.calls[3][0];
+    expect(weOweXlsxTables.map((t) => t.sheetName)).toEqual(['We-Owe Obligations', 'We-Owe Totals']);
+
+    // Refresh preserves activeTab and weOweStatusFilter.
+    testIdBtn(node, 'report-refresh-btn').click();
+    await vi.waitFor(() => expect(datasetFetches).toBe(2));
+    await vi.waitFor(() =>
+      expect(testIdBtn(node, 'unit-report-tab-we-owe').getAttribute('aria-pressed')).toBe('true'),
+    );
+    expect(node.querySelector<HTMLSelectElement>('[data-testid="we-owe-status-filter"]')!.value).toBe('Closed');
+
+    // When We Owe becomes unavailable on refresh while active, fall back to Show & Sell tab.
+    currentDs = { ...makeRichUnitDs(), weOwe: [] };
+    testIdBtn(node, 'report-refresh-btn').click();
+    await vi.waitFor(() => expect(datasetFetches).toBe(3));
+    await vi.waitFor(() =>
+      expect(testIdBtn(node, 'unit-report-tab-show-sell').getAttribute('aria-pressed')).toBe('true'),
+    );
+    expect(node.querySelector('[data-testid="unit-report-tab-we-owe"]')).toBeNull();
+    expect(node.querySelectorAll('.kw-callout--info')).toHaveLength(0);
+  });
+
+  it('unit-campaign renders quiet empty notes in every tab and We Owe opt-in via weOweEnabled alone', async () => {
+    const ds = makeRichUnitDs();
+    ds.weOwe = [];
+    ds.custody = [];
+    ds.products = [];
+    ds.members = [];
+    ds.balances = [];
+    ds.allocations = [];
+    ds.events = [{ ...ds.events[0], weOweEnabled: true }];
+    ds.sales = [];
+    ds.finalizations = [];
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      if (String(url).endsWith('/dataset')) return new Response(JSON.stringify(ds), { status: 200 });
+      return new Response(JSON.stringify({ orderLines: [] }), { status: 200 });
+    });
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'unit-campaign');
+    node.setAttribute('data-unit-campaign-id', 'UC-empty');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelector('[data-testid="unit-report-tab-we-owe"]')).not.toBeNull());
+    for (const testId of [
+      'unit-report-tab-show-sell',
+      'unit-report-tab-seller',
+      'unit-report-tab-inventory',
+      'unit-report-tab-we-owe',
+    ]) {
+      testIdBtn(node, testId).click();
+      const sections = Array.from(node.querySelectorAll('.kw-report-table-section'));
+      expect(sections.length).toBeGreaterThan(0);
+      for (const sec of sections) {
+        expect(sec.querySelector('h6.kw-h6')).not.toBeNull();
+        const expectEmptyNote = testId !== 'unit-report-tab-show-sell';
+        if (expectEmptyNote) {
+          expect(sec.querySelector('p.kw-report-empty-note')).not.toBeNull();
+          expect(sec.querySelector('table')).toBeNull();
+        }
+      }
+      expect(node.querySelectorAll('.kw-callout--info')).toHaveLength(0);
+      expect(node.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    }
+    testIdBtn(node, 'download-we-owe-csv').click();
+    expect(reportExport.downloadTableAsCSV).toHaveBeenCalled();
+  });
+
+  function makeScoutIslandDs(): ScoutCampaignDataset {
+    return {
+      campaign: {
+        campaignId: 'c-scout',
+        campaignName: 'Spring Sale',
+        campaignYear: 2027,
+        profileId: 'prof-1',
+        unitCampaignId: 'UC#9',
+        unitDisplayName: 'Pack 77',
+        timezone: 'America/Denver',
+      },
+      products: [{ productId: 'p1', productName: 'Caramel Corn', priceCents: 1000 }],
+      orders: [
+        {
+          orderId: 'o1',
+          orderDate: '2026-08-01T12:00:00Z',
+          customerName: 'SECRET_BUYER',
+          lineItems: [
+            { productId: 'p1', productName: 'Caramel Corn', quantity: 2, pricePerUnitCents: 1000, subtotalCents: 2000 },
+          ],
+          totalAmountCents: 2000,
+        },
+      ],
+      custody: [{ profileId: 'prof-1', productId: 'p1', withScoutQty: 5 }],
+      creditSummary: {
+        approvedAmountCents: 3000,
+        byShowAndSellId: {
+          'ev-1': { amountCents: 3000, actualMinutes: 60 },
+        },
+      },
+      mySignups: [
+        {
+          showAndSellId: 'ev-1',
+          slotId: 'slot-1',
+          profileId: 'prof-1',
+          status: 'ACTIVE',
+          actualMinutes: 45,
+          eventStatus: 'ENDED',
+          locationName: 'Storefront',
+          startAt: '2026-08-02T15:00:00Z',
+          endAt: '2026-08-02T16:30:00Z',
+          slotLabel: 'Shift 1',
+        },
+      ],
+    };
+  }
+
+  it('scout-report mode fetches PII-free dataset, renders 5 sections with enriched ICS buttons, and exports 5 sheets', async () => {
+    const createObjectURL = vi.fn().mockReturnValue('blob:scout-ics');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.getAttribute('download') ?? '');
+    });
+    const urls: string[] = [];
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify(makeScoutIslandDs()), { status: 200 });
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'scout-report');
+    node.setAttribute('data-campaign-id', 'c-scout');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelector('[data-testid="scout-report-generated-at"]')).not.toBeNull());
+    expect(urls[0]).toBe('/api/v1/datasets/scout-campaigns/c-scout/dataset');
+    expect(node.querySelector('h5.kw-h5')!.textContent).toBe('Spring Sale 2027');
+    expect(node.querySelector('[data-testid="scout-report-generated-at"]')!.textContent).toMatch(/^Generated at: /);
+    const chipsText = node.querySelector('.kw-report-chips')!.textContent ?? '';
+    expect(chipsText).toContain('Individual Sales');
+    expect(chipsText).toContain('Approved Show & Sell Credits');
+    expect(chipsText).toContain('Combined Total');
+    expect(node.textContent).not.toContain('SECRET_BUYER');
+
+    const headings = Array.from(node.querySelectorAll('h6.kw-h6')).map((h) => h.textContent);
+    expect(headings).toEqual([
+      'Individual Sales Summary',
+      'Approved Show & Sell Credits',
+      'Pending Show & Sell Hours',
+      'Scout Custody',
+      'My Show & Sell Shifts',
+    ]);
+    expect(node.querySelectorAll('table')).toHaveLength(5);
+    expect(node.querySelectorAll('.kw-report-empty-note')).toHaveLength(0);
+
+    const icsHost = node.querySelector('kw-ics-button')!;
+    expect(icsHost.getAttribute('data-label')).toBe('Download .ics');
+    expect(icsHost.getAttribute('data-unit-name')).toBe('Pack 77');
+    expect(icsHost.getAttribute('data-campaign-name')).toBe('Spring Sale');
+    expect(icsHost.getAttribute('data-slot-label')).toBe('Shift 1');
+    expect(icsHost.querySelector('button')!.textContent).toContain('Download .ics');
+
+    icsHost.querySelector<HTMLButtonElement>('button')!.click();
+    expect(downloads).toEqual(['show-and-sell-storefront-2026-08-02.ics']);
+    const icsText = (await blobTextAt(createObjectURL, 0)).replace(/\r\n /g, '');
+    expect(icsText).toContain('METHOD:PUBLISH');
+    expect(icsText).toContain('Unit: Pack 77\\nCampaign: Spring Sale\\nSlot:');
+
+    testIdBtn(node, 'download-scout-csv').click();
+    expect(reportExport.downloadTablesAsCSV).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reportExport.downloadTablesAsCSV).mock.calls[0][0]).toHaveLength(5);
+
+    testIdBtn(node, 'download-scout-xlsx').click();
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(1));
+    const xlsxTables = vi.mocked(reportExport.downloadTablesAsXLSX).mock.calls[0][0];
+    expect(xlsxTables.map((t) => t.sheetName)).toEqual([
+      'Individual Sales',
+      'Approved Credits',
+      'Pending Hours',
+      'Scout Custody',
+      'Show & Sell Shifts',
+    ]);
+
+    // Refresh re-fetches and renders again.
+    testIdBtn(node, 'scout-report-refresh-btn').click();
+    await vi.waitFor(() => expect(urls.length).toBe(2));
+    await vi.waitFor(() => expect(node.querySelectorAll('kw-ics-button')).toHaveLength(1));
+  });
+
+  it('scout-report mode renders quiet unjoined note and quiet empty notes beneath all 5 headings', async () => {
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          campaign: { campaignId: 'c-unjoined', unitCampaignId: null, timezone: 'UTC' },
+          products: [],
+          orders: [],
+          custody: [],
+          creditSummary: null,
+          mySignups: [],
+        }),
+        { status: 200 },
+      ),
+    );
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'scout-report');
+    node.setAttribute('data-campaign-id', 'c-unjoined');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelectorAll('.kw-report-empty-note').length).toBe(6));
+    expect(node.querySelector('h5.kw-h5')!.textContent).toBe('Scout Campaign');
+    const headings = Array.from(node.querySelectorAll('h6.kw-h6')).map((h) => h.textContent);
+    expect(headings).toHaveLength(5);
+    const sections = Array.from(node.querySelectorAll('.kw-report-table-section'));
+    expect(sections).toHaveLength(5);
+    for (const sec of sections) {
+      expect(sec.querySelector('p.kw-report-empty-note')).not.toBeNull();
+      expect(sec.querySelector('table')).toBeNull();
+    }
+    expect(node.querySelectorAll('.kw-callout--info')).toHaveLength(0);
+    expect(node.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    testIdBtn(node, 'download-scout-csv').click();
+    expect(reportExport.downloadTablesAsCSV).toHaveBeenCalledTimes(1);
+  });
+
+  it('scout-report mode handles failure + Retry, AbortError, and superseded loads cleanly', async () => {
+    let failFirst = true;
+    let fetchCount = 0;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async () => {
+      fetchCount += 1;
+      if (failFirst) return new Response('bad', { status: 500 });
+      return new Response(JSON.stringify(makeScoutIslandDs()), { status: 200 });
+    });
+    const errNode = document.createElement('kw-report-viewer');
+    errNode.setAttribute('data-mode', 'scout-report');
+    errNode.setAttribute('data-campaign-id', 'c-err');
+    document.body.appendChild(errNode);
+
+    await vi.waitFor(() => expect(errNode.querySelector('[data-testid="reports-retry"]')).not.toBeNull());
+    expect(errNode.textContent).toContain('Unable to load Scout report data.');
+    failFirst = false;
+    buttonByText(errNode, 'Retry').click();
+    await vi.waitFor(() => expect(errNode.querySelector('[data-testid="scout-report-generated-at"]')).not.toBeNull());
+    expect(fetchCount).toBeGreaterThanOrEqual(2);
+
+    // AbortError rejection while still current: shouldApplyLoadError false, stays without error banner.
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async () => {
+      throw Object.assign(new Error('abort'), { name: 'AbortError' });
+    });
+    const abNode = document.createElement('kw-report-viewer');
+    abNode.setAttribute('data-mode', 'scout-report');
+    abNode.setAttribute('data-campaign-id', 'c-abort');
+    document.body.appendChild(abNode);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(abNode.querySelector('[data-testid="reports-retry"]')).toBeNull();
+    abNode.remove();
+
+    // Superseded late resolve and late reject after re-append.
+    let resolveFirst!: (res: Response) => void;
+    let firstCall = true;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(() => {
+      if (firstCall) {
+        firstCall = false;
+        return new Promise<Response>((res) => {
+          resolveFirst = res;
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify(makeScoutIslandDs()), { status: 200 }));
+    });
+    const supNode = document.createElement('kw-report-viewer');
+    supNode.setAttribute('data-mode', 'scout-report');
+    supNode.setAttribute('data-campaign-id', 'c-sup');
+    document.body.appendChild(supNode);
+    supNode.remove();
+    document.body.appendChild(supNode);
+    resolveFirst(new Response(JSON.stringify(makeScoutIslandDs()), { status: 200 }));
+    await vi.waitFor(() => expect(supNode.querySelector('[data-testid="scout-report-generated-at"]')).not.toBeNull());
+
+    let rejectFirst!: (err: Error) => void;
+    let firstRej = true;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(() => {
+      if (firstRej) {
+        firstRej = false;
+        return new Promise<Response>((_res, rej) => {
+          rejectFirst = rej;
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify(makeScoutIslandDs()), { status: 200 }));
+    });
+    const supNode2 = document.createElement('kw-report-viewer');
+    supNode2.setAttribute('data-mode', 'scout-report');
+    supNode2.setAttribute('data-campaign-id', 'c-sup2');
+    document.body.appendChild(supNode2);
+    supNode2.remove();
+    document.body.appendChild(supNode2);
+    rejectFirst(new Error('late failure'));
+    await vi.waitFor(() => expect(supNode2.querySelector('[data-testid="scout-report-generated-at"]')).not.toBeNull());
+  });
+
+  it('kw-ics-button reads enriched attrs, location-name fallback, explicit description, and generated filename', async () => {
+    const createObjectURL = vi.fn().mockReturnValue('blob:ics');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const host = document.createElement('kw-ics-button');
+    host.setAttribute('data-location-name', 'Corner Shop');
+    host.setAttribute('data-start-at', '2026-09-10T15:00:00Z');
+    host.setAttribute('data-end-at', '2026-09-10T16:00:00Z');
+    host.setAttribute('data-timezone', 'America/Denver');
+    host.setAttribute('data-unit-name', 'Unit Z');
+    host.setAttribute('data-campaign-name', 'Camp Z');
+    host.setAttribute('data-slot-window', '9:00-10:00');
+    host.setAttribute('data-label', 'Download .ics');
+    document.body.appendChild(host);
+    host.querySelector<HTMLButtonElement>('button')!.click();
+    const text1 = (await blobTextAt(createObjectURL, 0)).replace(/\r\n /g, '');
+    expect(text1).toContain('DESCRIPTION:Unit: Unit Z\\nCampaign: Camp Z\\nSlot: 9:00-10:00');
+    expect(text1).toContain('LOCATION:Corner Shop');
+
+    const host2 = document.createElement('kw-ics-button');
+    host2.setAttribute('data-location', 'Explicit Loc');
+    host2.setAttribute('data-location-name', 'Other Loc');
+    host2.setAttribute('data-description', 'Explicit description');
+    host2.setAttribute('data-unit-name', 'Should not override');
+    host2.setAttribute('data-start-at', '2026-09-10T15:00:00Z');
+    host2.setAttribute('data-end-at', '2026-09-10T16:00:00Z');
+    document.body.appendChild(host2);
+    host2.querySelector<HTMLButtonElement>('button')!.click();
+    const text2 = (await blobTextAt(createObjectURL, 1)).replace(/\r\n /g, '');
+    expect(text2).toContain('DESCRIPTION:Explicit description');
+    expect(text2).toContain('LOCATION:Explicit Loc');
+  });
+
+  it('campaign shifts ICS download enriches unitDisplayName, campaignName, and slotLabel with entry/response fallbacks', async () => {
+    const createObjectURL = vi.fn().mockReturnValue('blob:multi-ics');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const scoutDs = {
+      campaign: { campaignId: 'c-enrich' },
+      products: [],
+      orders: [],
+      custody: [],
+      creditSummary: null,
+      mySignups: [],
+    };
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes('/calendar-data')) {
+        return new Response(
+          JSON.stringify({
+            campaignId: 'c-enrich',
+            profileId: 'prof-1',
+            sellerName: 'Avery',
+            unitId: 'u1',
+            unitCampaignId: 'UC1',
+            timezone: 'America/Denver',
+            unitDisplayName: 'Root Unit',
+            campaignName: 'Root Campaign',
+            entries: [
+              {
+                showAndSellId: 'ev1',
+                slotId: 's1',
+                startAt: '2026-07-15T15:00:00Z',
+                endAt: '2026-07-15T16:00:00Z',
+                locationName: 'Loc 1',
+                unitDisplayName: 'Entry Unit',
+                campaignName: 'Entry Campaign',
+                slotLabel: 'Slot One',
+              },
+              {
+                showAndSellId: 'ev2',
+                slotId: 's2',
+                startAt: '2026-07-16T15:00:00Z',
+                endAt: '2026-07-16T16:00:00Z',
+                locationName: 'Loc 2',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify(scoutDs), { status: 200 });
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'c-enrich');
+    node.setAttribute('data-unit-campaign-id', 'UC1');
+    node.setAttribute('data-can-calendar', 'true');
+    document.body.appendChild(node);
+    await vi.waitFor(() => expect(node.querySelector('[data-shifts-ics]')).not.toBeNull());
+    node.querySelector<HTMLButtonElement>('[data-shifts-ics]')!.click();
+    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    const flat = (await blobTextAt(createObjectURL, 0)).replace(/\r\n /g, '');
+    expect(flat).toContain('Unit: Entry Unit\\nCampaign: Entry Campaign');
+    expect(flat).toContain('Unit: Root Unit\\nCampaign: Root Campaign');
   });
 });

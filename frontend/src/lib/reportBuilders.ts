@@ -1,9 +1,11 @@
 import { formatCents, formatPhone } from './reportExport';
+import { formatTimestampInTimezone, formatWindowInTimezone } from './timezone';
 import type {
   ReportBalance,
   ReportCashSummary,
   ReportCell,
   ReportCreditSummary,
+  ReportCreditSummaryEntry,
   ReportEvent,
   ReportFinalization,
   ReportFinalizationCredit,
@@ -916,5 +918,828 @@ export function buildUnitShowAndSellSummaryReport(ucDataset: UnitCampaignDataset
     ],
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Show & Sells',
+  };
+}
+
+export type WeOweFilterValue = 'All' | 'Open' | 'Closed';
+
+export interface UnitShowSellTabModel {
+  summary: ReportSummaryMetric[];
+  screenTable: ReportTableModel;
+  csvTable: ReportTableModel;
+  xlsxTables: ReportTableModel[];
+  fileName: string;
+}
+
+export interface UnitSellerTabModel {
+  summary: ReportSummaryMetric[];
+  summaryTable: ReportTableModel;
+  summaryCsvTable: ReportTableModel;
+  orderDetailsTable: ReportTableModel;
+  xlsxTables: ReportTableModel[];
+  fileName: string;
+}
+
+export interface UnitInventoryTabModel {
+  basisLabel: string;
+  inventoryTable: ReportTableModel;
+  inventoryCsvTable: ReportTableModel;
+  custodyTable: ReportTableModel;
+  xlsxTables: ReportTableModel[];
+  fileName: string;
+}
+
+export interface UnitWeOweTabModel {
+  filter: WeOweFilterValue;
+  summary: ReportSummaryMetric[];
+  screenTable: ReportTableModel;
+  csvTable: ReportTableModel;
+  xlsxTables: ReportTableModel[];
+  fileName: string;
+}
+
+export interface ShiftScreenRow {
+  cells: ReportCell[];
+  icsAttrs: Record<string, string>;
+}
+
+export interface ScoutReportTablesModel {
+  summary: ReportSummaryMetric[];
+  individualSalesTable: ReportTableModel;
+  approvedCreditsTable: ReportTableModel;
+  pendingHoursTable: ReportTableModel;
+  custodyTable: ReportTableModel;
+  shiftsTable: ReportTableModel;
+  shiftRows: ShiftScreenRow[];
+  csvTables: ReportTableModel[];
+  xlsxTables: ReportTableModel[];
+  fileName: string;
+}
+
+export function formatReportTitle(name: string | undefined, year: number | undefined, fallback: string): string {
+  const yearText = year === undefined ? '' : String(year);
+  return [txt(name, fallback), yearText].filter(Boolean).join(' ');
+}
+
+export function councilNeedBasisLabel(basis: string): string {
+  return basis === 'AFTER_ASSIGNMENTS' ? 'Council Need (After Assignments)' : 'Council Need (Physical Stock)';
+}
+
+function titleCaseStatus(raw: string): string {
+  return raw
+    .toLowerCase()
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+function finalizationForEvent(finals: ReportFinalization[], eventId: string): ReportFinalization | undefined {
+  const matching = finals.filter((fin) => fin.showAndSellId === eventId);
+  return matching.find((fin) => fin.status === 'APPROVED') ?? matching[0];
+}
+
+function paymentBreakdownForSales(sales: ReportSale[]): string {
+  const totals = new Map<string, number>();
+  for (const sale of sales) {
+    addToMap(totals, paymentLabel(sale), sale.totalCents);
+  }
+  return Array.from(totals.keys())
+    .sort((a, b) => a.localeCompare(b))
+    .map((label) => `${label} ${formatCents(mapValue(totals, label))}`)
+    .join(', ');
+}
+
+function confirmedMinutesForEvent(signups: ReportSignup[], eventId: string): number {
+  return sum(signups.filter((s) => s.showAndSellId === eventId && s.status !== 'CANCELLED').map((s) => n(s.actualMinutes)));
+}
+
+type EventSalesRowStats = {
+  row: ReportCell[];
+  csvExtra: ReportCell[];
+  salesCents: number;
+  poolCents: number;
+  confirmedMin: number;
+};
+
+function buildEventSalesRowStats(ds: UnitCampaignDataset, event: ReportEvent): EventSalesRowStats {
+  const activeSales = ds.sales.filter((sale) => isActiveSale(sale) && sale.showAndSellId === event.showAndSellId);
+  const fin = finalizationForEvent(arrOf(ds.finalizations), event.showAndSellId);
+  const salesCents = sum(activeSales.map((sale) => sale.totalCents));
+  const poolCents = fin ? fin.wholePoolCents : salesCents;
+  const cashSales = sum(activeSales.filter(isCashSale).map((sale) => sale.totalCents));
+  const cash = cashFields(fin?.cash, cashSales);
+  const confirmedMin = confirmedMinutesForEvent(arrOf(ds.signups), event.showAndSellId);
+  const status = titleCaseStatus(txt(event.effectiveStatus, event.status));
+  return {
+    row: [
+      event.locationName,
+      status,
+      formatCents(salesCents),
+      formatCents(poolCents),
+      formatCents(cash.adjustedExpectedCashCents),
+      formatCents(cash.actualCashCents),
+      formatCents(cash.discrepancyCents),
+      confirmedMin,
+      paymentBreakdownForSales(activeSales),
+    ],
+    csvExtra: [event.startAt, event.endAt, txt(event.splitMethod, ''), formatCents(cash.manualAdjustmentCents)],
+    salesCents,
+    poolCents,
+    confirmedMin,
+  };
+}
+
+function totalsMetricTable(id: string, sheetName: string, summary: ReportSummaryMetric[]): ReportTableModel {
+  return {
+    id,
+    title: sheetName,
+    fileName: id,
+    headers: ['Metric', 'Value'],
+    rows: summary.map((metric) => [metric.label, metric.value]),
+    align: [ALIGN_LEFT, ALIGN_RIGHT],
+    sheetName,
+  };
+}
+
+export function buildUnitShowSellTabReport(ds: UnitCampaignDataset): UnitShowSellTabModel {
+  const stats = ds.events.map((event) => buildEventSalesRowStats(ds, event));
+  const summary: ReportSummaryMetric[] = [
+    { label: 'Total Pool', value: formatCents(sum(stats.map((s) => s.poolCents))) },
+    { label: 'Total Sales', value: formatCents(sum(stats.map((s) => s.salesCents))), emphasis: true },
+    { label: 'Confirmed Minutes', value: String(sum(stats.map((s) => s.confirmedMin))) },
+  ];
+  const headers = [
+    'Location',
+    'Status',
+    'Sales',
+    'Pool',
+    'Expected Cash',
+    'Actual Cash',
+    'Discrepancy',
+    'Confirmed Min',
+    'Payment Methods',
+  ];
+  const screenTable: ReportTableModel = {
+    id: 'unit-show-sell-summary',
+    title: 'Show & Sell',
+    fileName: 'unit-show-sell',
+    headers,
+    rows: stats.map((s) => s.row),
+    align: [
+      ALIGN_LEFT,
+      ALIGN_LEFT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_LEFT,
+    ],
+    sheetName: 'Show & Sell Summary',
+  };
+  const csvTable: ReportTableModel = {
+    id: 'unit-show-sell-csv',
+    title: 'Show & Sell CSV',
+    fileName: 'unit-show-sell',
+    headers: [...headers, 'Start', 'End', 'Split Method', 'Manual Adjustment'],
+    rows: stats.map((s) => [...s.row, ...s.csvExtra]),
+    sheetName: 'Show & Sell Summary',
+  };
+  return {
+    summary,
+    screenTable,
+    csvTable,
+    xlsxTables: [screenTable, totalsMetricTable('unit-show-sell-totals', 'Event Totals', summary)],
+    fileName: 'unit-show-sell',
+  };
+}
+
+function collectSellerProductQuantities(orderLines: UnitCampaignOrderLine[]): Map<string, Map<string, number>> {
+  const map = new Map<string, Map<string, number>>();
+  for (const order of orderLines) {
+    let prodMap = map.get(order.profileId);
+    if (!prodMap) {
+      prodMap = new Map<string, number>();
+      map.set(order.profileId, prodMap);
+    }
+    for (const item of order.lineItems) {
+      addToMap(prodMap, item.productName, item.quantity);
+    }
+  }
+  return map;
+}
+
+function formatProductQuantities(map: Map<string, number> | undefined): string {
+  if (!map || map.size === 0) return '';
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, qty]) => `${name}: ${qty}`)
+    .join(', ');
+}
+
+function sellerCampaignLabel(member: ReportMember, orderLines: UnitCampaignOrderLine[]): string {
+  const fromOrders = Array.from(
+    new Set(orderLines.filter((o) => o.profileId === member.profileId).map((o) => o.campaignId).filter(Boolean)),
+  ).join(', ');
+  return txt(member.campaignName, fromOrders);
+}
+
+function unitPriceCentsForLine(item: ReportOrderLineItem): number {
+  if (typeof item.pricePerUnitCents === 'number') return item.pricePerUnitCents;
+  return item.quantity > 0 ? Math.round(lineItemCents(item) / item.quantity) : 0;
+}
+
+function buildOrderDetailRows(orderLines: UnitCampaignOrderLine[]): ReportCell[][] {
+  return orderLines.flatMap((order) =>
+    order.lineItems.map((item) => [
+      order.orderDate,
+      order.sellerName,
+      item.productName,
+      item.quantity,
+      n(item.fulfilledQuantity),
+      formatCents(unitPriceCentsForLine(item)),
+      formatCents(lineItemCents(item)),
+    ]),
+  );
+}
+
+export function buildUnitSellerTabReport(
+  ds: UnitCampaignDataset,
+  orderLines: UnitCampaignOrderLine[],
+): UnitSellerTabModel {
+  const doorTotals = collectDoorTotals(orderLines);
+  const custodyTotals = collectCustodyTotals(ds.custody);
+  const creditTotals = collectCreditTotals(ds.creditSummaries);
+  const namesFromOrders = new Map(orderLines.map((order) => [order.profileId, order.sellerName]));
+  const roster = sellerRoster(ds.members, doorTotals, custodyTotals, creditTotals, namesFromOrders);
+  const prodQtyMap = collectSellerProductQuantities(orderLines);
+
+  const rows: ReportCell[][] = [];
+  const csvRows: ReportCell[][] = [];
+  for (const member of roster) {
+    const door = doorTotalsFor(doorTotals, member.profileId);
+    const creditCents = mapValue(creditTotals, member.profileId);
+    const row: ReportCell[] = [
+      member.sellerName,
+      door.orders,
+      door.qty,
+      formatCents(door.cents),
+      formatCents(creditCents),
+      formatCents(door.cents + creditCents),
+    ];
+    rows.push(row);
+    csvRows.push([
+      ...row,
+      sellerCampaignLabel(member, orderLines),
+      formatProductQuantities(prodQtyMap.get(member.profileId)),
+    ]);
+  }
+
+  const doorCentsSum = sum(roster.map((m) => doorTotalsFor(doorTotals, m.profileId).cents));
+  const creditCentsSum = sum(roster.map((m) => mapValue(creditTotals, m.profileId)));
+  const summary: ReportSummaryMetric[] = [
+    { label: 'Individual Sales', value: formatCents(doorCentsSum) },
+    { label: 'Show & Sell Approved', value: formatCents(creditCentsSum) },
+    { label: 'Grand Total', value: formatCents(doorCentsSum + creditCentsSum), emphasis: true },
+  ];
+
+  const summaryHeaders = [
+    'Seller',
+    'Orders',
+    'Qty',
+    'Individual Sales',
+    'Show & Sell Approved',
+    'Combined Total',
+  ];
+  const summaryTable: ReportTableModel = {
+    id: 'unit-seller-summaries',
+    title: 'Seller summaries',
+    fileName: 'seller-report',
+    headers: summaryHeaders,
+    rows,
+    align: [ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
+    sheetName: 'Seller Summary',
+  };
+  const summaryCsvTable: ReportTableModel = {
+    id: 'unit-seller-summaries-csv',
+    title: 'Seller summaries CSV',
+    fileName: 'seller-report',
+    headers: [...summaryHeaders, 'Campaign', 'Product Quantities'],
+    rows: csvRows,
+    sheetName: 'Seller Summary',
+  };
+  const orderDetailsTable: ReportTableModel = {
+    id: 'unit-order-details',
+    title: 'Order details',
+    fileName: 'order-details',
+    headers: ['Order Date', 'Seller', 'Product', 'Qty', 'Fulfilled', 'Unit Price', 'Subtotal'],
+    rows: buildOrderDetailRows(orderLines),
+    align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
+    sheetName: 'Order Details',
+  };
+
+  return {
+    summary,
+    summaryTable,
+    summaryCsvTable,
+    orderDetailsTable,
+    xlsxTables: [
+      summaryTable,
+      orderDetailsTable,
+      totalsMetricTable('unit-seller-totals', 'Seller Totals', summary),
+    ],
+    fileName: 'seller-report',
+  };
+}
+
+type InventoryNumbers = {
+  kernelPhysical: number;
+  soldInPossession: number;
+  sellableKernel: number;
+  assignedOpen: number;
+  unassignedKernel: number;
+  overage: number;
+  withScout: number;
+  totalUnitOwned: number;
+  unfulfilled: number;
+  uncoveredWeOwe: number;
+  demand: number;
+  physicalNeed: number;
+  afterNeed: number;
+  councilOnOrder: number;
+};
+
+function buildInventoryNumbers(
+  productId: string,
+  productsById: Map<string, ReportProduct>,
+  maps: InventoryInputMaps,
+): InventoryNumbers {
+  const bal = balanceFor(maps.balances, productId);
+  const prod = productFor(productsById, productId);
+  const kernelPhysical = firstNum(bal.kernelPhysicalQty, prod.kernelPhysicalQty);
+  const soldInPossession = firstNum(bal.soldInPossessionQty, prod.soldInPossessionQty);
+  const sellableKernel = kernelPhysical - soldInPossession;
+  const assignedOpen = mapValue(maps.assignedOpen, productId);
+  const unassignedKernel = Math.max(0, sellableKernel - assignedOpen);
+  const overage = Math.max(0, assignedOpen - sellableKernel);
+  const withScout = mapValue(maps.withScout, productId);
+  const totalUnitOwned = kernelPhysical + withScout;
+  const unfulfilled = mapValue(maps.unfulfilledOrders, productId);
+  const owe = openWeOweFor(maps.openWeOwe, productId);
+  const uncoveredWeOwe = Math.max(0, owe.rem - owe.res);
+  const demand = unfulfilled + uncoveredWeOwe;
+  return {
+    kernelPhysical,
+    soldInPossession,
+    sellableKernel,
+    assignedOpen,
+    unassignedKernel,
+    overage,
+    withScout,
+    totalUnitOwned,
+    unfulfilled,
+    uncoveredWeOwe,
+    demand,
+    physicalNeed: Math.max(0, demand - sellableKernel),
+    afterNeed: Math.max(0, demand - unassignedKernel),
+    councilOnOrder: firstNum(bal.councilOnOrderQty, prod.councilOnOrderQty),
+  };
+}
+
+const INVENTORY_SCREEN_HEADERS = [
+  'Product',
+  'Kernel Physical',
+  'Sold In Possession',
+  'Sellable Kernel',
+  'Assigned Open',
+  'Unassigned Kernel',
+  'With Scouts',
+  'Total Unit-Owned',
+  'Unfulfilled Orders',
+  'Uncovered We Owe',
+  'Council Need (Physical Stock)',
+  'Council Need (After Assignments)',
+  'Council On Order',
+];
+
+function inventoryScreenRow(name: string, n: InventoryNumbers): ReportCell[] {
+  return [
+    name,
+    n.kernelPhysical,
+    n.soldInPossession,
+    n.sellableKernel,
+    n.assignedOpen,
+    n.unassignedKernel,
+    n.withScout,
+    n.totalUnitOwned,
+    n.unfulfilled,
+    n.uncoveredWeOwe,
+    n.physicalNeed,
+    n.afterNeed,
+    n.councilOnOrder,
+  ];
+}
+
+function memberCampaignNames(members: ReportMember[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const member of members) {
+    if (member.campaignName) map.set(member.profileId, member.campaignName);
+  }
+  return map;
+}
+
+export function buildUnitInventoryTabReport(
+  ds: UnitCampaignDataset,
+  orderLines: UnitCampaignOrderLine[],
+): UnitInventoryTabModel {
+  const maps = buildInventoryMaps(ds, orderLines);
+  const productsById = new Map(ds.products.map((product) => [product.productId, product]));
+  const names = productNameMap(ds.products);
+  const extraIds = [
+    ...maps.balances.keys(),
+    ...maps.withScout.keys(),
+    ...maps.assignedOpen.keys(),
+    ...maps.openWeOwe.keys(),
+    ...maps.unfulfilledOrders.keys(),
+  ].sort();
+  const baseIds = ds.products.map((product) => product.productId);
+  const orderedIds = Array.from(new Set([...baseIds, ...extraIds]));
+  const basisLabel = councilNeedBasisLabel(ds.unit.councilNeedBasis);
+
+  const screenRows: ReportCell[][] = [];
+  const csvRows: ReportCell[][] = [];
+  for (const pid of orderedIds) {
+    const name = txt(names.get(pid), pid);
+    const nums = buildInventoryNumbers(pid, productsById, maps);
+    screenRows.push(inventoryScreenRow(name, nums));
+    csvRows.push([
+      ...inventoryScreenRow(name, nums),
+      nums.overage,
+      nums.demand,
+      ds.unit.councilNeedBasis,
+      nums.sellableKernel - nums.demand,
+      nums.overage > 0 ? 'Over-assigned' : '',
+    ]);
+  }
+
+  const memberNames = memberNameMap(ds.members);
+  const memberCampaigns = memberCampaignNames(ds.members);
+  const custodyTable: ReportTableModel = {
+    id: 'unit-scout-custody',
+    title: 'Scout custody',
+    fileName: 'scout-custody',
+    headers: ['Scout', 'Campaign', 'Product', 'In Custody'],
+    rows: ds.custody.map((row) => [
+      txt(row.sellerName, txt(memberNames.get(row.profileId), row.profileId)),
+      txt(memberCampaigns.get(row.profileId), txt(row.unitCampaignId, txt(row.campaignId, ''))),
+      txt(row.productName, txt(names.get(row.productId), row.productId)),
+      row.withScoutQty,
+    ]),
+    align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
+    sheetName: 'Scout Custody',
+  };
+
+  const inventoryTable: ReportTableModel = {
+    id: 'unit-inventory-council',
+    title: 'Product inventory and council needs',
+    fileName: 'inventory-and-council',
+    headers: INVENTORY_SCREEN_HEADERS,
+    rows: screenRows,
+    align: [ALIGN_LEFT, ...INVENTORY_SCREEN_HEADERS.slice(1).map(() => ALIGN_RIGHT)],
+    sheetName: 'Inventory & Council',
+  };
+  const inventoryCsvTable: ReportTableModel = {
+    id: 'unit-inventory-council-csv',
+    title: 'Product inventory and council needs CSV',
+    fileName: 'inventory-and-council',
+    headers: [
+      ...INVENTORY_SCREEN_HEADERS,
+      'Assignment Overage',
+      'Actual Council Demand',
+      'Primary Basis',
+      'Stock Difference',
+      'Notes',
+    ],
+    rows: csvRows,
+    sheetName: 'Inventory & Council',
+  };
+
+  return {
+    basisLabel,
+    inventoryTable,
+    inventoryCsvTable,
+    custodyTable,
+    xlsxTables: [inventoryTable, custodyTable],
+    fileName: 'inventory-and-council',
+  };
+}
+
+function matchesWeOweFilter(status: string, filter: WeOweFilterValue): boolean {
+  return filter === 'All' || status === filter.toUpperCase();
+}
+
+export function buildUnitWeOweTabReport(
+  ds: UnitCampaignDataset,
+  filter: WeOweFilterValue = 'All',
+): UnitWeOweTabModel {
+  const eventNames = eventLabelsFromEvents(ds.events);
+  const productNames = productNameMap(ds.products);
+  const filtered = ds.weOwe.filter((owe) => matchesWeOweFilter(owe.status, filter));
+  const openCount = filtered.filter((w) => w.status === 'OPEN').length;
+  const closedCount = filtered.filter((w) => w.status === 'CLOSED').length;
+
+  const summary: ReportSummaryMetric[] = [
+    { label: 'Open', value: String(openCount) },
+    { label: 'Closed', value: String(closedCount) },
+    { label: 'Total Remaining', value: String(sum(filtered.map((w) => w.remainingQty))) },
+    { label: 'Total Uncovered', value: String(sum(filtered.map(uncoveredWeOweQty))) },
+    { label: 'Total Value', value: formatCents(sum(filtered.map(weOweTotalCents))) },
+  ];
+
+  const headers = [
+    'Event',
+    'Buyer',
+    'Product',
+    'Original',
+    'Fulfilled',
+    'Remaining',
+    'Reserved',
+    'Uncovered',
+    'Status',
+    'Total',
+  ];
+  const screenTable: ReportTableModel = {
+    id: 'unit-we-owe',
+    title: 'We Owe',
+    fileName: 'we-owe',
+    headers,
+    rows: filtered.map((owe) => [
+      txt(owe.locationName, txt(eventNames.get(owe.showAndSellId), owe.showAndSellId)),
+      owe.buyerName,
+      txt(owe.productNameSnapshot, txt(productNames.get(owe.productId), owe.productId)),
+      owe.originalQty,
+      owe.fulfilledQty,
+      owe.remainingQty,
+      owe.reservedQty,
+      uncoveredWeOweQty(owe),
+      owe.status,
+      formatCents(weOweTotalCents(owe)),
+    ]),
+    align: [
+      ALIGN_LEFT,
+      ALIGN_LEFT,
+      ALIGN_LEFT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_RIGHT,
+      ALIGN_LEFT,
+      ALIGN_RIGHT,
+    ],
+    sheetName: 'We-Owe Obligations',
+  };
+  const csvTable: ReportTableModel = {
+    id: 'unit-we-owe-csv',
+    title: 'We Owe CSV',
+    fileName: 'we-owe',
+    headers: [...headers, 'We-Owe ID', 'Close Reason'],
+    rows: filtered.map((owe) => [
+      txt(owe.locationName, txt(eventNames.get(owe.showAndSellId), owe.showAndSellId)),
+      owe.buyerName,
+      txt(owe.productNameSnapshot, txt(productNames.get(owe.productId), owe.productId)),
+      owe.originalQty,
+      owe.fulfilledQty,
+      owe.remainingQty,
+      owe.reservedQty,
+      uncoveredWeOweQty(owe),
+      owe.status,
+      formatCents(weOweTotalCents(owe)),
+      owe.weOweId,
+      txt(owe.closeReason, txt(owe.closeCategory, '')),
+    ]),
+    sheetName: 'We-Owe Obligations',
+  };
+
+  return {
+    filter,
+    summary,
+    screenTable,
+    csvTable,
+    xlsxTables: [screenTable, totalsMetricTable('unit-we-owe-totals', 'We-Owe Totals', summary)],
+    fileName: 'we-owe',
+  };
+}
+
+type ProductSaleAcc = { orderIds: Set<string>; qty: number; cents: number };
+
+function productSaleAccFor(map: Map<string, ProductSaleAcc>, name: string): ProductSaleAcc {
+  const existing = map.get(name);
+  if (existing) return existing;
+  const created: ProductSaleAcc = { orderIds: new Set<string>(), qty: 0, cents: 0 };
+  map.set(name, created);
+  return created;
+}
+
+function collectScoutProductSales(orders: ReportOrder[]): Array<{ name: string; acc: ProductSaleAcc }> {
+  const map = new Map<string, ProductSaleAcc>();
+  for (const [idx, order] of orders.entries()) {
+    const orderKey = txt(order.orderId, `order-${idx}`);
+    for (const item of order.lineItems) {
+      const acc = productSaleAccFor(map, item.productName);
+      acc.orderIds.add(orderKey);
+      acc.qty += item.quantity;
+      acc.cents += lineItemCents(item);
+    }
+  }
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, acc]) => ({ name, acc }));
+}
+
+function formatScoutSlotWindow(startAt: string | undefined, endAt: string | undefined, tz: string): string {
+  const start = txt(startAt, '');
+  const end = txt(endAt, '');
+  if (!start) return '';
+  const windowText = end ? formatWindowInTimezone(start, end, tz) : '';
+  if (windowText) return windowText;
+  return txt(formatTimestampInTimezone(new Date(start), tz), start);
+}
+
+type CreditEntryPair = { eventId: string; entry: ReportCreditSummaryEntry };
+
+type ApprovedCreditItem = {
+  label: string;
+  date: string;
+  minutes: number;
+  amountCents: number;
+};
+
+function creditEntryPairs(cs: ReportCreditSummary | null | undefined): CreditEntryPair[] {
+  if (!cs) return [];
+  if (cs.byShowAndSellId) {
+    return Object.entries(cs.byShowAndSellId).map(([eventId, entry]) => ({ eventId, entry }));
+  }
+  if (cs.entries) {
+    return cs.entries.map((entry) => ({ eventId: txt(entry.showAndSellId, ''), entry }));
+  }
+  return arrOf(cs.credits).map((credit) => ({
+    eventId: '',
+    entry: { amountCents: credit.amountCents, actualMinutes: credit.actualMinutes },
+  }));
+}
+
+function toApprovedCreditItem(
+  pair: CreditEntryPair,
+  mySignups: ReportSignup[],
+  tz: string,
+): ApprovedCreditItem {
+  const { eventId, entry } = pair;
+  const signup = mySignups.find((s) => s.showAndSellId === eventId);
+  const location = txt(entry.locationName, txt(signup?.locationName, ''));
+  const startAt = txt(entry.startAt, txt(signup?.startAt, ''));
+  const endAt = txt(entry.endAt, txt(signup?.endAt, ''));
+  return {
+    label: txt(location, txt(eventId, 'Show & Sell')),
+    date: formatScoutSlotWindow(startAt, endAt, tz),
+    minutes: n(entry.actualMinutes),
+    amountCents: entry.amountCents,
+  };
+}
+
+const EXCLUDED_PENDING_EVENT_STATUSES = new Set(['FINALIZED', 'CANCELLED']);
+
+function isPendingHoursSignup(s: ReportSignup): boolean {
+  return (
+    s.status === 'ACTIVE' &&
+    s.actualMinutes > 0 &&
+    !EXCLUDED_PENDING_EVENT_STATUSES.has(s.eventStatus ?? '')
+  );
+}
+
+function buildShiftIcsAttrs(
+  s: ReportSignup,
+  ds: ScoutCampaignDataset,
+  tz: string,
+  slotWindow: string,
+): Record<string, string> {
+  return {
+    'data-label': 'Download .ics',
+    'data-show-and-sell-id': s.showAndSellId,
+    'data-slot-id': txt(s.slotId, 'shift'),
+    'data-profile-id': txt(s.profileId, txt(ds.campaign.profileId, '')),
+    'data-summary': `Show & Sell - ${txt(s.locationName, 'Shift')}`,
+    'data-location': txt(s.locationName, ''),
+    'data-address': txt(s.address, ''),
+    'data-start-at': txt(s.startAt, ''),
+    'data-end-at': txt(s.endAt, ''),
+    'data-timezone': txt(s.timezone, tz),
+    'data-unit-name': txt(s.unitDisplayName, txt(ds.campaign.unitDisplayName, '')),
+    'data-campaign-name': txt(s.campaignName, txt(ds.campaign.campaignName, '')),
+    'data-slot-label': txt(s.slotLabel, ''),
+    'data-slot-window': slotWindow,
+  };
+}
+
+function buildShiftScreenRow(s: ReportSignup, ds: ScoutCampaignDataset, tz: string): ShiftScreenRow {
+  const slot = formatScoutSlotWindow(s.startAt, s.endAt, tz);
+  return {
+    cells: [txt(s.locationName, s.showAndSellId), slot, s.status, s.actualMinutes],
+    icsAttrs: buildShiftIcsAttrs(s, ds, tz, slot),
+  };
+}
+
+export function buildScoutReportTables(ds: ScoutCampaignDataset): ScoutReportTablesModel {
+  const unitTz = txt(ds.campaign.timezone, 'UTC');
+  const productSales = collectScoutProductSales(ds.orders);
+  const individualSalesCents = sum(ds.orders.map(orderTotalCents));
+  const creditItems = creditEntryPairs(ds.creditSummary).map((pair) =>
+    toApprovedCreditItem(pair, ds.mySignups, unitTz),
+  );
+  const approvedCreditsCents = ds.creditSummary ? ds.creditSummary.approvedAmountCents : 0;
+
+  const summary: ReportSummaryMetric[] = [
+    { label: 'Individual Sales', value: formatCents(individualSalesCents) },
+    { label: 'Approved Show & Sell Credits', value: formatCents(approvedCreditsCents) },
+    { label: 'Combined Total', value: formatCents(individualSalesCents + approvedCreditsCents), emphasis: true },
+  ];
+
+  const individualSalesTable: ReportTableModel = {
+    id: 'scout-individual-sales-summary',
+    title: 'Individual Sales Summary',
+    fileName: `scout-${ds.campaign.campaignId}-individual-sales`,
+    headers: ['Product', 'Orders', 'Qty', 'Sales Total'],
+    rows: productSales.map(({ name, acc }) => [name, acc.orderIds.size, acc.qty, formatCents(acc.cents)]),
+    align: [ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
+    sheetName: 'Individual Sales',
+  };
+  const approvedCreditsTable: ReportTableModel = {
+    id: 'scout-approved-credits',
+    title: 'Approved Show & Sell Credits',
+    fileName: `scout-${ds.campaign.campaignId}-approved-credits`,
+    headers: ['Event', 'Date', 'Confirmed Min', 'Credit'],
+    rows: creditItems.map((item) => [item.label, item.date, item.minutes, formatCents(item.amountCents)]),
+    align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT],
+    sheetName: 'Approved Credits',
+  };
+  const pendingHours = ds.mySignups.filter(isPendingHoursSignup);
+  const pendingHoursTable: ReportTableModel = {
+    id: 'scout-pending-hours',
+    title: 'Pending Show & Sell Hours',
+    fileName: `scout-${ds.campaign.campaignId}-pending-hours`,
+    headers: ['Event', 'Date', 'Status', 'Confirmed Min'],
+    rows: pendingHours.map((s) => [
+      txt(s.locationName, s.showAndSellId),
+      formatScoutSlotWindow(s.startAt, s.endAt, unitTz),
+      s.status,
+      s.actualMinutes,
+    ]),
+    align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
+    sheetName: 'Pending Hours',
+  };
+  const productNames = productNameMap(ds.products);
+  const custodyTable: ReportTableModel = {
+    id: 'scout-report-custody',
+    title: 'Scout Custody',
+    fileName: `scout-${ds.campaign.campaignId}-custody`,
+    headers: ['Product', 'In Custody'],
+    rows: ds.custody.map((row) => [
+      txt(row.productName, txt(productNames.get(row.productId), row.productId)),
+      row.withScoutQty,
+    ]),
+    align: [ALIGN_LEFT, ALIGN_RIGHT],
+    sheetName: 'Scout Custody',
+  };
+  const shiftRows = ds.mySignups.map((s) => buildShiftScreenRow(s, ds, unitTz));
+  const shiftsTable: ReportTableModel = {
+    id: 'scout-report-shifts',
+    title: 'My Show & Sell Shifts',
+    fileName: `scout-${ds.campaign.campaignId}-shifts`,
+    headers: ['Event', 'Slot', 'Status', 'Confirmed Min'],
+    rows: shiftRows.map((row) => row.cells),
+    align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
+    sheetName: 'Show & Sell Shifts',
+  };
+
+  const csvTables = [
+    individualSalesTable,
+    approvedCreditsTable,
+    pendingHoursTable,
+    custodyTable,
+    shiftsTable,
+  ];
+  return {
+    summary,
+    individualSalesTable,
+    approvedCreditsTable,
+    pendingHoursTable,
+    custodyTable,
+    shiftsTable,
+    shiftRows,
+    csvTables,
+    xlsxTables: csvTables,
+    fileName: `scout-${ds.campaign.campaignId}-report`,
   };
 }

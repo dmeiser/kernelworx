@@ -1416,13 +1416,28 @@ function rotateJoinIdempotencyKey(target: Element): void {
   if (form instanceof HTMLFormElement) rotateFormIdempotencyKey(form);
 }
 
+function handleNavSelectChange(select: HTMLSelectElement): void {
+  if (!select.matches('select[data-nav-select]') || !select.value) return;
+  navigate(select.value);
+}
+
+function handleNavCheckboxChange(input: HTMLInputElement): void {
+  if (!input.matches('input[type="checkbox"][data-nav-checked][data-nav-unchecked]')) return;
+  const dest = input.checked ? input.getAttribute('data-nav-checked') : input.getAttribute('data-nav-unchecked');
+  if (dest) navigate(dest);
+}
+
 function handleChangeEvent(target: Element): void {
   if (target instanceof HTMLSelectElement) {
     handleCustodyProductChange(target);
     if (target.id === 'kw-order-payment-method') syncOrderPaymentQrButton();
+    handleNavSelectChange(target);
     return;
   }
-  if (target instanceof HTMLInputElement) handleTypedChange(target);
+  if (target instanceof HTMLInputElement) {
+    handleNavCheckboxChange(target);
+    handleTypedChange(target);
+  }
 }
 
 const ROTATE_IDEMPOTENCY_FORM_SELECTOR = '#kw-create-unit-dialog form, form[data-rotate-idempotency-on-edit]';

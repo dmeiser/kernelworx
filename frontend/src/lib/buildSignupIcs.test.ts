@@ -1,6 +1,12 @@
 /* cspell:ignore CALSCALE DTSTAMP Kolkata PRODID TZID TZNAME TZOFFSETFROM TZOFFSETTO VTIMEZONE */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildSignupsIcs, buildSignupIcs, downloadSignupsIcs, type SignupIcsInput } from './buildSignupIcs';
+import {
+  buildSignupsIcs,
+  buildSignupIcs,
+  buildSignupIcsFilename,
+  downloadSignupsIcs,
+  type SignupIcsInput,
+} from './buildSignupIcs';
 
 const encoder = new TextEncoder();
 
@@ -36,7 +42,7 @@ describe('lib/buildSignupIcs', () => {
     expect(flatSummer).toContain('BEGIN:VCALENDAR\r\n');
     expect(flatSummer).toContain('VERSION:2.0\r\n');
     expect(flatSummer).toContain('PRODID:-//KernelWorx//Show & Sell//EN\r\n');
-    expect(flatSummer).toContain('CALSCALE:GREGORIAN\r\n');
+    expect(flatSummer).toContain('CALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n');
     expect(flatSummer).toContain(
       'BEGIN:VTIMEZONE\r\nTZID:America/Denver\r\nBEGIN:DAYLIGHT\r\nDTSTART:20260715T090000\r\nTZOFFSETFROM:-0600\r\nTZOFFSETTO:-0600\r\nTZNAME:MDT\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n',
     );
@@ -244,6 +250,75 @@ describe('lib/buildSignupIcs', () => {
         baseInput({ uid: 'second-uid', summary: 'B'.repeat(33000) }),
       ]),
     ).toThrow(/65536 byte limit/);
+  });
+
+  it('builds auto DESCRIPTION from unit, campaign, and slot fields and honors explicit description', () => {
+    const allParts = unfold(
+      buildSignupIcs(
+        baseInput({
+          unitDisplayName: ' Denver Pack 149 ',
+          campaignName: ' Fall 2026 ',
+          slotLabel: ' Morning ',
+          slotWindow: ' 9:00 AM - 10:30 AM ',
+        }),
+      ),
+    );
+    expect(allParts).toContain('DESCRIPTION:Unit: Denver Pack 149\\nCampaign: Fall 2026\\nSlot: Morning (9:00 AM - 10:30 AM)\r\n');
+
+    const labelOnly = unfold(
+      buildSignupIcs(baseInput({ slotLabel: ' Shift A ', unitDisplayName: '   ' })),
+    );
+    expect(labelOnly).toContain('DESCRIPTION:Slot: Shift A\r\n');
+    expect(labelOnly).not.toContain('Unit:');
+    expect(labelOnly).not.toContain('Campaign:');
+
+    const equalLabelWindow = unfold(
+      buildSignupIcs(baseInput({ slotLabel: 'Same', slotWindow: ' Same ', campaignName: 'Camp' })),
+    );
+    expect(equalLabelWindow).toContain('DESCRIPTION:Campaign: Camp\\nSlot: Same\r\n');
+
+    const windowOnly = unfold(buildSignupIcs(baseInput({ slotWindow: '10:00-11:00' })));
+    expect(windowOnly).toContain('DESCRIPTION:Slot: 10:00-11:00\r\n');
+
+    const explicit = unfold(
+      buildSignupIcs(
+        baseInput({
+          description: '  Custom desc  ',
+          unitDisplayName: 'Unit X',
+          campaignName: 'Camp X',
+          slotLabel: 'Slot X',
+        }),
+      ),
+    );
+    expect(explicit).toContain('DESCRIPTION:Custom desc\r\n');
+
+    const blankExplicit = unfold(
+      buildSignupIcs(baseInput({ description: '   ', unitDisplayName: 'Unit Y', slotWindow: '  ' })),
+    );
+    expect(blankExplicit).toContain('DESCRIPTION:Unit: Unit Y\r\n');
+
+    const empty = unfold(buildSignupIcs(baseInput({ description: '', slotLabel: '', slotWindow: '' })));
+    expect(empty).not.toContain('DESCRIPTION:');
+  });
+
+  describe('buildSignupIcsFilename', () => {
+    it('computes timezone-local YYYY-MM-DD and slugifies location names with safe fallbacks', () => {
+      expect(buildSignupIcsFilename('Main Market!', '2026-07-15T02:00:00Z', 'America/Denver')).toBe(
+        'show-and-sell-main-market-2026-07-14.ics',
+      );
+      expect(buildSignupIcsFilename('  Grocery -- Booth #2 ', '2026-07-15T15:00:00Z', 'UTC')).toBe(
+        'show-and-sell-grocery-booth-2-2026-07-15.ics',
+      );
+      expect(buildSignupIcsFilename(null, '2026-07-15T15:00:00Z', 'Not/A_Zone')).toBe(
+        'show-and-sell-event-2026-07-15.ics',
+      );
+      expect(buildSignupIcsFilename(undefined, '2026-07-15T15:00:00Z', '')).toBe(
+        'show-and-sell-event-2026-07-15.ics',
+      );
+      expect(buildSignupIcsFilename('---', 'bad-date', 'America/Denver')).toBe(
+        'show-and-sell-event-1970-01-01.ics',
+      );
+    });
   });
 
   describe('downloadSignupsIcs', () => {

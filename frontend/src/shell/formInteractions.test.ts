@@ -1621,6 +1621,54 @@ describe('shell/formInteractions', () => {
     expect(keyInput.value).toBe(afterCode);
   });
 
+  it('navigates on delegated data-nav-select and data-nav checkbox change events', () => {
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    document.body.innerHTML = `
+      <select id="nav-select" data-nav-select>
+        <option value="">Choose</option>
+        <option value="/campaign-reports/unit/u1/uc1">UC 1</option>
+      </select>
+      <select id="plain-select"><option value="/units">Units</option></select>
+      <input id="nav-check" type="checkbox" data-nav-checked="/show-sells/past" data-nav-unchecked="/show-sells">
+      <input id="empty-dest" type="checkbox" data-nav-checked="" data-nav-unchecked="">
+      <input id="partial-check" type="checkbox" data-nav-checked="/units">
+      <input id="plain-check" type="checkbox">
+      <input id="text-input" type="text">
+    `;
+    const sel = document.getElementById('nav-select') as HTMLSelectElement;
+    sel.value = '/campaign-reports/unit/u1/uc1';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(navSpy).toHaveBeenCalledWith('/campaign-reports/unit/u1/uc1');
+    expect(navSpy).toHaveBeenCalledTimes(1);
+
+    sel.value = '';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const plainSel = document.getElementById('plain-select') as HTMLSelectElement;
+    plainSel.value = '/units';
+    plainSel.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(navSpy).toHaveBeenCalledTimes(1);
+
+    const cb = document.getElementById('nav-check') as HTMLInputElement;
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(navSpy).toHaveBeenLastCalledWith('/show-sells/past');
+    cb.checked = false;
+    cb.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(navSpy).toHaveBeenLastCalledWith('/show-sells');
+    expect(navSpy).toHaveBeenCalledTimes(3);
+
+    const emptyDest = document.getElementById('empty-dest') as HTMLInputElement;
+    emptyDest.checked = true;
+    emptyDest.dispatchEvent(new Event('change', { bubbles: true }));
+    emptyDest.checked = false;
+    emptyDest.dispatchEvent(new Event('change', { bubbles: true }));
+
+    for (const id of ['partial-check', 'plain-check', 'text-input']) {
+      document.getElementById(id)!.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    expect(navSpy).toHaveBeenCalledTimes(3);
+  });
+
   it('rotates form idempotency keys once per edit cycle and resets on submit, reset, and auth clear', () => {
     const createDlg = document.createElement('dialog');
     createDlg.id = 'kw-create-unit-dialog';

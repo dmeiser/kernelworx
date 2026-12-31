@@ -1,11 +1,16 @@
-import { downloadSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
+import { buildSignupIcsFilename, downloadSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
 import {
-  buildInventoryAndCouncilReport,
   buildScoutCampaignReport,
-  buildSellerReport,
+  buildScoutReportTables,
   buildShowAndSellReport,
-  buildUnitShowAndSellSummaryReport,
-  buildWeOweReport,
+  buildUnitInventoryTabReport,
+  buildUnitSellerTabReport,
+  buildUnitShowSellTabReport,
+  buildUnitWeOweTabReport,
+  councilNeedBasisLabel,
+  formatReportTitle,
+  type ScoutReportTablesModel,
+  type WeOweFilterValue,
 } from '../lib/reportBuilders';
 import {
   downloadAsCSV,
@@ -16,7 +21,7 @@ import {
   formatCents,
   formatPhone,
 } from '../lib/reportExport';
-import { createZoneFormatter, readDateParts } from '../lib/timezone';
+import { createZoneFormatter, formatTimestampInTimezone, readDateParts } from '../lib/timezone';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
 import type {
   CalendarDataEntry,
@@ -24,6 +29,7 @@ import type {
   ReportAddress,
   ReportCell,
   ReportOrder,
+  ReportSummaryMetric,
   ReportTableModel,
   ScoutCampaignDataset,
   ShowAndSellDataset,
@@ -38,10 +44,18 @@ type NormalizedReportOrder = ReportOrder & { totalAmountCents: number };
 type RawReportOrder = ReportOrder;
 type OrdersPayload = { orders?: RawReportOrder[]; nextToken?: string | null } | RawReportOrder[];
 
-type ViewerMode = 'campaign' | 'unit-campaign' | 'show-and-sell';
-type UnitReportTab = 'Show & Sells' | 'Sellers' | 'Inventory & Council Needs' | 'We Owe';
+type ViewerMode = 'campaign' | 'unit-campaign' | 'show-and-sell' | 'scout-report';
+type UnitReportTab = 'show-sell' | 'seller' | 'inventory' | 'we-owe';
 
-const UNIT_REPORT_TABS: UnitReportTab[] = ['Show & Sells', 'Sellers', 'Inventory & Council Needs', 'We Owe'];
+const UNIT_REPORT_TAB_DEFS: ReadonlyArray<{ key: UnitReportTab; label: string; testId: string }> = [
+  { key: 'show-sell', label: 'Show & Sell', testId: 'unit-report-tab-show-sell' },
+  { key: 'seller', label: 'Seller Report', testId: 'unit-report-tab-seller' },
+  { key: 'inventory', label: 'Inventory & Council Needs', testId: 'unit-report-tab-inventory' },
+  { key: 'we-owe', label: 'We Owe', testId: 'unit-report-tab-we-owe' },
+];
+
+const EMPTY_TABLE_NOTE = 'No entries to display for this section.';
+const WE_OWE_FILTER_OPTIONS: readonly WeOweFilterValue[] = ['All', 'Open', 'Closed'];
 
 const DESKTOP_BREAKPOINT = 900;
 const MAX_FETCH_ATTEMPTS = 3;
@@ -76,6 +90,7 @@ function textOr(value: string | undefined | null, fallback: string): string {
 function parseViewerMode(raw: string | null): ViewerMode {
   if (raw === 'unit-campaign') return 'unit-campaign';
   if (raw === 'show-and-sell') return 'show-and-sell';
+  if (raw === 'scout-report') return 'scout-report';
   return 'campaign';
 }
 
@@ -137,10 +152,20 @@ export function buildReportTableElement(table: ReportTableModel, boldHeader = ''
   });
 }
 
-function tableSection(table: ReportTableModel, boldHeader = ''): HTMLElement {
+function buildQuietEmptyNote(text: string = EMPTY_TABLE_NOTE): HTMLParagraphElement {
+  return el('p', { className: 'kw-report-empty-note', text });
+}
+
+function tableSection(table: ReportTableModel, boldHeader = '', quietEmpty = false): HTMLElement {
+  const children: Node[] = [el('h6', { className: 'kw-h6', text: table.title })];
+  if (quietEmpty && table.rows.length === 0) {
+    children.push(buildQuietEmptyNote());
+  } else {
+    children.push(buildReportTableElement(table, boldHeader));
+  }
   return el('section', {
     className: 'kw-report-table-section kw-stack',
-    children: [el('h6', { className: 'kw-h6', text: table.title }), buildReportTableElement(table, boldHeader)],
+    children,
   });
 }
 
@@ -367,6 +392,9 @@ function entryToSignupIcsInput(entry: CalendarDataEntry, data: CalendarDataRespo
     startAt: entry.startAt,
     endAt: entry.endAt,
     timezone: textOr(entry.timezone, fallbackTz),
+    unitDisplayName: entry.unitDisplayName ?? data.unitDisplayName,
+    campaignName: entry.campaignName ?? data.campaignName,
+    slotLabel: entry.slotLabel,
   };
 }
 
@@ -385,8 +413,120 @@ function buildShowAndSellDatasetUrl(showAndSellId: string, selectedVersion: stri
   return `/api/v1/datasets/show-and-sells/${encodeURIComponent(showAndSellId)}/dataset${query}`;
 }
 
-function primaryCouncilHeader(basis: string): string {
-  return basis === 'AFTER_ASSIGNMENTS' ? 'Council Need (After Assignments)' : 'Council Need (Physical Stock)';
+function unitTimezoneOrUtc(unitTz?: string): string {
+  return textOr(unitTz, 'UTC');
+}
+
+function buildReportTimestamp(timezone: string): string {
+  const stamp = formatTimestampInTimezone(new Date(), timezone);
+  return `Generated at: ${textOr(stamp, new Date().toISOString())}`;
+}
+
+function showWeOweTab(ds: UnitCampaignDataset): boolean {
+  return ds.weOwe.length > 0 || ds.events.some((event) => Boolean(event.weOweEnabled));
+}
+
+function buildSummaryChips(metrics: ReportSummaryMetric[]): HTMLDivElement {
+  return el('div', {
+    className: 'kw-report-chips',
+    children: metrics.map((metric) =>
+      el('div', {
+        className: metric.emphasis ? 'kw-report-chip kw-report-chip--emphasized' : 'kw-report-chip',
+        children: [
+          el('span', { className: 'kw-report-chip__label', text: metric.label }),
+          ' ',
+          el('strong', { className: 'kw-report-chip__value', text: metric.value }),
+        ],
+      }),
+    ),
+  });
+}
+
+function buildReportHeader(options: {
+  title: string;
+  generatedAtText: string;
+  generatedAtTestId: string;
+  refreshTestId: string;
+  onRefresh: () => void;
+}): HTMLElement {
+  const refreshBtn = el('button', {
+    className: 'kw-btn kw-btn--outlined kw-btn--sm kw-no-print',
+    text: 'Refresh',
+    attrs: { type: 'button', 'data-testid': options.refreshTestId },
+  });
+  refreshBtn.addEventListener('click', options.onRefresh);
+  return el('div', {
+    className: 'kw-report-header',
+    children: [
+      el('div', {
+        className: 'kw-report-header__meta',
+        children: [
+          el('h5', { className: 'kw-h5', text: options.title }),
+          el('p', {
+            className: 'kw-body2 kw-report-generated-at',
+            text: options.generatedAtText,
+            attrs: { 'data-testid': options.generatedAtTestId },
+          }),
+        ],
+      }),
+      el('div', { className: 'kw-report-header__actions kw-no-print', children: [refreshBtn] }),
+    ],
+  });
+}
+
+function buildActionButton(label: string, testId: string, onClick: () => void): HTMLButtonElement {
+  const btn = el('button', {
+    className: 'kw-btn kw-btn--outlined kw-btn--sm',
+    text: label,
+    attrs: { type: 'button', 'data-testid': testId },
+  });
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function buildExportToolbar(buttons: HTMLButtonElement[]): HTMLDivElement {
+  return el('div', { className: 'kw-report-toolbar kw-no-print', children: buttons });
+}
+
+function createIcsButtonElement(attrs: Record<string, string>): HTMLElement {
+  const host = document.createElement('kw-ics-button');
+  for (const [key, value] of Object.entries(attrs)) {
+    host.setAttribute(key, value);
+  }
+  return host;
+}
+
+function buildScoutShiftsTable(report: ScoutReportTablesModel): HTMLDivElement {
+  const headers = [...report.shiftsTable.headers, 'Calendar'];
+  const headRow = el('tr', {
+    children: headers.map((header) => el('th', { text: header, attrs: { scope: 'col' } })),
+  });
+  const rows = report.shiftRows.map((shiftRow) => {
+    const cells = shiftRow.cells.map((cell) => el('td', { text: cellText(cell) }));
+    cells.push(el('td', { children: [createIcsButtonElement(shiftRow.icsAttrs)] }));
+    return el('tr', { children: cells });
+  });
+  return el('div', {
+    className: 'kw-table-wrap',
+    attrs: { tabindex: '0', role: 'region', 'aria-label': report.shiftsTable.title },
+    children: [
+      el('table', {
+        className: 'kw-table',
+        children: [el('thead', { children: [headRow] }), el('tbody', { children: rows })],
+      }),
+    ],
+  });
+}
+
+function buildScoutShiftsSection(report: ScoutReportTablesModel): HTMLElement {
+  const heading = el('h6', { className: 'kw-h6', text: report.shiftsTable.title });
+  if (report.shiftRows.length === 0) {
+    return el('section', { className: 'kw-report-table-section kw-stack', children: [heading, buildQuietEmptyNote()] });
+  }
+  return el('section', {
+    className: 'kw-report-table-section kw-stack',
+    children: [heading, buildScoutShiftsTable(report)],
+  });
 }
 
 function versionOptionInfo(item: number | { versionNumber: number; status: string }): { value: string; label: string } {
@@ -415,10 +555,12 @@ export class KwReportViewer extends HTMLElement {
   private ucDataset: UnitCampaignDataset | null = null;
   private orderLines: UnitCampaignOrderLine[] = [];
   private ssDataset: ShowAndSellDataset | null = null;
+  private scoutReportDataset: ScoutCampaignDataset | null = null;
   private availableVersions: ShowAndSellDataset['availableFinalizationVersions'] = [];
   private selectedVersion = '';
   private datasetError = false;
-  private activeTab: UnitReportTab = 'Show & Sells';
+  private activeTab: UnitReportTab = 'show-sell';
+  private weOweStatusFilter: WeOweFilterValue = 'All';
 
   private readonly handleAuthCleared = (): void => {
     this.abortAllControllers();
@@ -428,6 +570,7 @@ export class KwReportViewer extends HTMLElement {
     this.orderLines = [];
     this.ssDataset = null;
     this.scoutDataset = null;
+    this.scoutReportDataset = null;
     this.datasetError = false;
     this.scoutError = false;
     this.availableVersions = [];
@@ -453,9 +596,11 @@ export class KwReportViewer extends HTMLElement {
     this.ucDataset = null;
     this.ssDataset = null;
     this.scoutDataset = null;
+    this.scoutReportDataset = null;
     this.scoutError = false;
     this.selectedVersion = (this.getAttribute('data-finalization-version') ?? '').trim();
-    this.activeTab = 'Show & Sells';
+    this.activeTab = 'show-sell';
+    this.weOweStatusFilter = 'All';
     this.render();
     this.startLoad();
   }
@@ -478,6 +623,10 @@ export class KwReportViewer extends HTMLElement {
   private startLoad(): void {
     if (this.mode === 'unit-campaign') {
       void this.loadUnitCampaign();
+      return;
+    }
+    if (this.mode === 'scout-report') {
+      void this.loadScoutReportDataset();
       return;
     }
     if (this.mode === 'show-and-sell') {
@@ -631,8 +780,7 @@ export class KwReportViewer extends HTMLElement {
     }
   }
 
-  private async collectOrderLines(baseUrl: string, signal: AbortSignal): Promise<UnitCampaignOrderLine[]> {
-    const collected: UnitCampaignOrderLine[] = [];
+  private async collectOrderLines(baseUrl: string, signal: AbortSignal): Promise<UnitCampaignOrderLine[]> {    const collected: UnitCampaignOrderLine[] = [];
     const seenTokens = new Set<string>();
     let nextToken: string | undefined;
     do {
@@ -676,6 +824,30 @@ export class KwReportViewer extends HTMLElement {
       this.finishMainLoad();
     } catch (err: unknown) {
       this.handleShowAndSellFailure(err, signal, startEpoch);
+    }
+  }
+
+  private handleScoutReportFailure(err: unknown, signal: AbortSignal, startEpoch: number): void {
+    if (!this.isMainRunCurrent(signal, startEpoch) || !shouldApplyLoadError(signal, err)) return;
+    this.scoutReportDataset = null;
+    this.datasetError = true;
+    this.finishMainLoad();
+  }
+
+  private async loadScoutReportDataset(): Promise<void> {
+    const signal = this.beginSignal();
+    const startEpoch = getAuthEpoch();
+    this.loading = true;
+    this.datasetError = false;
+    this.render();
+    try {
+      const url = `/api/v1/datasets/scout-campaigns/${encodeURIComponent(this.campaignId)}/dataset`;
+      const raw = await fetchJsonWithRetry(url, signal);
+      if (!this.isMainRunCurrent(signal, startEpoch)) return;
+      this.scoutReportDataset = raw as ScoutCampaignDataset;
+      this.finishMainLoad();
+    } catch (err: unknown) {
+      this.handleScoutReportFailure(err, signal, startEpoch);
     }
   }
 
@@ -885,45 +1057,196 @@ export class KwReportViewer extends HTMLElement {
       return;
     }
     const ds = this.ucDataset!;
-    const activeTable = this.buildUnitTabTable(this.activeTab, ds);
-    const boldHeader = primaryCouncilHeader(ds.unit.councilNeedBasis);
-    const subtabButtons = UNIT_REPORT_TABS.map((tab) =>
-      el('button', {
-        className: tab === this.activeTab ? 'kw-report-subtab kw-report-subtab--active' : 'kw-report-subtab',
-        text: tab,
-        attrs: { type: 'button', 'aria-pressed': tab === this.activeTab ? 'true' : 'false' },
+    const weOweAvailable = showWeOweTab(ds);
+    if (this.activeTab === 'we-owe' && !weOweAvailable) this.activeTab = 'show-sell';
+    const unitTz = unitTimezoneOrUtc(ds.unit.timezone);
+    wrapper.appendChild(
+      buildReportHeader({
+        title: formatReportTitle(ds.unitCampaign.campaignName, ds.unitCampaign.campaignYear, 'Unit Campaign'),
+        generatedAtText: buildReportTimestamp(unitTz),
+        generatedAtTestId: 'report-generated-at',
+        refreshTestId: 'report-refresh-btn',
+        onRefresh: () => void this.loadUnitCampaign(),
       }),
     );
-    const subtabWrap = el('div', { className: 'kw-report-subtabs kw-no-print', children: subtabButtons });
-    subtabButtons.forEach((btn, idx) => {
-      btn.addEventListener('click', () => {
-        this.activeTab = UNIT_REPORT_TABS[idx];
-        this.render();
-      });
-    });
-    const toolbar = this.buildModelToolbar(
-      () => downloadTableAsCSV(activeTable),
-      () => this.handleModelXlsx([activeTable], activeTable.fileName),
-    );
-    const boldForActive = this.activeTab === 'Inventory & Council Needs' ? boldHeader : '';
-    this.appendChild(
-      el('div', {
-        className: 'kw-report-viewer kw-report-viewer--printable kw-stack',
-        children: [
-          el('h5', { className: 'kw-h5', text: `${textOr(ds.unitCampaign.campaignName, 'Unit Campaign')} Reports` }),
-          subtabWrap,
-          toolbar,
-          tableSection(activeTable, boldForActive),
-        ],
-      }),
-    );
+    wrapper.appendChild(this.buildUnitSubtabs(weOweAvailable));
+    wrapper.appendChild(this.buildUnitTabContent(this.activeTab, ds));
+    this.appendChild(wrapper);
   }
 
-  private buildUnitTabTable(tab: UnitReportTab, ds: UnitCampaignDataset): ReportTableModel {
-    if (tab === 'Sellers') return buildSellerReport(ds, this.orderLines);
-    if (tab === 'Inventory & Council Needs') return buildInventoryAndCouncilReport(ds, this.orderLines);
-    if (tab === 'We Owe') return buildWeOweReport(ds);
-    return buildUnitShowAndSellSummaryReport(ds);
+  private buildUnitSubtabs(weOweAvailable: boolean): HTMLDivElement {
+    const defs = UNIT_REPORT_TAB_DEFS.filter((def) => def.key !== 'we-owe' || weOweAvailable);
+    const subtabWrap = el('div', {
+      className: 'kw-report-subtabs kw-no-print',
+      attrs: { role: 'group', 'aria-label': 'Report sections' },
+    });
+    for (const def of defs) {
+      const isActive = def.key === this.activeTab;
+      const btn = el('button', {
+        className: isActive ? 'kw-report-subtab kw-report-subtab--active' : 'kw-report-subtab',
+        text: def.label,
+        attrs: { type: 'button', 'aria-pressed': isActive ? 'true' : 'false', 'data-testid': def.testId },
+      });
+      btn.addEventListener('click', () => {
+        this.activeTab = def.key;
+        this.render();
+      });
+      subtabWrap.appendChild(btn);
+    }
+    return subtabWrap;
+  }
+
+  private buildUnitTabContent(tab: UnitReportTab, ds: UnitCampaignDataset): HTMLElement {
+    if (tab === 'seller') return this.buildUnitSellerTabContent(ds);
+    if (tab === 'inventory') return this.buildUnitInventoryTabContent(ds);
+    if (tab === 'we-owe') return this.buildUnitWeOweTabContent(ds);
+    return this.buildUnitShowSellTabContent(ds);
+  }
+
+  private buildUnitShowSellTabContent(ds: UnitCampaignDataset): HTMLElement {
+    const model = buildUnitShowSellTabReport(ds);
+    const csvBtn = buildActionButton('Download CSV', 'download-show-sell-csv', () =>
+      downloadTableAsCSV(model.csvTable),
+    );
+    const xlsxBtn = buildActionButton('Download XLSX', 'download-show-sell-xlsx', () =>
+      void this.handleModelXlsx(model.xlsxTables, model.fileName),
+    );
+    return el('div', {
+      className: 'kw-stack',
+      children: [buildSummaryChips(model.summary), buildExportToolbar([csvBtn, xlsxBtn]), tableSection(model.screenTable, '', true)],
+    });
+  }
+
+  private buildUnitSellerTabContent(ds: UnitCampaignDataset): HTMLElement {
+    const model = buildUnitSellerTabReport(ds, this.orderLines);
+    const sellerCsvBtn = buildActionButton('Download Seller CSV', 'download-seller-csv', () =>
+      downloadTableAsCSV(model.summaryCsvTable),
+    );
+    const sellerXlsxBtn = buildActionButton('Download XLSX', 'download-seller-xlsx', () =>
+      void this.handleModelXlsx(model.xlsxTables, model.fileName),
+    );
+    const orderCsvBtn = buildActionButton('Download Order Details CSV', 'download-order-details-csv', () =>
+      downloadTableAsCSV(model.orderDetailsTable),
+    );
+    return el('div', {
+      className: 'kw-stack',
+      children: [
+        buildSummaryChips(model.summary),
+        buildExportToolbar([sellerCsvBtn, sellerXlsxBtn]),
+        tableSection(model.summaryTable, '', true),
+        buildExportToolbar([orderCsvBtn]),
+        tableSection(model.orderDetailsTable, '', true),
+      ],
+    });
+  }
+
+  private buildUnitInventoryTabContent(ds: UnitCampaignDataset): HTMLElement {
+    const model = buildUnitInventoryTabReport(ds, this.orderLines);
+    const basisChip = el('div', {
+      className: 'kw-report-chip kw-report-chip--basis',
+      text: `Primary Basis: ${councilNeedBasisLabel(ds.unit.councilNeedBasis)}`,
+      attrs: { 'data-testid': 'council-need-basis-chip' },
+    });
+    const csvBtn = buildActionButton('Download CSV', 'download-inventory-csv', () =>
+      downloadTableAsCSV(model.inventoryCsvTable),
+    );
+    const xlsxBtn = buildActionButton('Download XLSX', 'download-inventory-xlsx', () =>
+      void this.handleModelXlsx(model.xlsxTables, model.fileName),
+    );
+    return el('div', {
+      className: 'kw-stack',
+      children: [
+        el('div', { className: 'kw-report-chips', children: [basisChip] }),
+        buildExportToolbar([csvBtn, xlsxBtn]),
+        tableSection(model.inventoryTable, model.basisLabel, true),
+        tableSection(model.custodyTable, '', true),
+      ],
+    });
+  }
+
+  private buildWeOweFilterSelect(): HTMLLabelElement {
+    const select = el('select', {
+      className: 'kw-select',
+      attrs: { 'data-testid': 'we-owe-status-filter', 'aria-label': 'We Owe Status' },
+    });
+    for (const value of WE_OWE_FILTER_OPTIONS) {
+      const option = el('option', { text: value, attrs: { value } });
+      option.selected = value === this.weOweStatusFilter;
+      select.appendChild(option);
+    }
+    select.addEventListener('change', () => {
+      this.weOweStatusFilter = select.value as WeOweFilterValue;
+      this.render();
+    });
+    return el('label', { className: 'kw-label kw-report-select-label', children: ['We Owe Status', select] });
+  }
+
+  private buildUnitWeOweTabContent(ds: UnitCampaignDataset): HTMLElement {
+    const model = buildUnitWeOweTabReport(ds, this.weOweStatusFilter);
+    const csvBtn = buildActionButton('Download CSV', 'download-we-owe-csv', () =>
+      downloadTableAsCSV(model.csvTable),
+    );
+    const xlsxBtn = buildActionButton('Download XLSX', 'download-we-owe-xlsx', () =>
+      void this.handleModelXlsx(model.xlsxTables, model.fileName),
+    );
+    return el('div', {
+      className: 'kw-stack',
+      children: [
+        this.buildWeOweFilterSelect(),
+        buildSummaryChips(model.summary),
+        buildExportToolbar([csvBtn, xlsxBtn]),
+        tableSection(model.screenTable, '', true),
+      ],
+    });
+  }
+
+  private renderScoutReport(): void {
+    const wrapper = el('div', { className: 'kw-report-viewer kw-report-viewer--printable kw-stack' });
+    if (this.loading) {
+      wrapper.appendChild(el('div', { className: 'kw-reports-loading', children: [createSpinner()] }));
+      this.appendChild(wrapper);
+      return;
+    }
+    if (this.datasetError) {
+      wrapper.appendChild(
+        buildErrorWithRetry('Unable to load Scout report data.', () => void this.loadScoutReportDataset()),
+      );
+      this.appendChild(wrapper);
+      return;
+    }
+    const ds = this.scoutReportDataset!;
+    const report = buildScoutReportTables(ds);
+    const unitTz = unitTimezoneOrUtc(ds.campaign.timezone);
+    wrapper.appendChild(
+      buildReportHeader({
+        title: formatReportTitle(ds.campaign.campaignName, ds.campaign.campaignYear, 'Scout Campaign'),
+        generatedAtText: buildReportTimestamp(unitTz),
+        generatedAtTestId: 'scout-report-generated-at',
+        refreshTestId: 'scout-report-refresh-btn',
+        onRefresh: () => void this.loadScoutReportDataset(),
+      }),
+    );
+    wrapper.appendChild(buildSummaryChips(report.summary));
+    if (!ds.campaign.unitCampaignId) {
+      wrapper.appendChild(
+        buildQuietEmptyNote(
+          'This campaign is not linked to a Unit campaign. Show & Sell credits, custody, and shifts appear once linked.',
+        ),
+      );
+    }
+    const csvBtn = buildActionButton('Download CSV', 'download-scout-csv', () =>
+      downloadTablesAsCSV(report.csvTables, report.fileName),
+    );
+    const xlsxBtn = buildActionButton('Download XLSX', 'download-scout-xlsx', () =>
+      void this.handleModelXlsx(report.xlsxTables, report.fileName),
+    );
+    wrapper.appendChild(buildExportToolbar([csvBtn, xlsxBtn]));
+    wrapper.appendChild(tableSection(report.individualSalesTable, '', true));
+    wrapper.appendChild(tableSection(report.approvedCreditsTable, '', true));
+    wrapper.appendChild(tableSection(report.pendingHoursTable, '', true));
+    wrapper.appendChild(tableSection(report.custodyTable, '', true));
+    wrapper.appendChild(buildScoutShiftsSection(report));
+    this.appendChild(wrapper);
   }
 
   private buildSnapshotSelect(): HTMLLabelElement {
@@ -986,8 +1309,18 @@ export class KwReportViewer extends HTMLElement {
       el('div', { className: 'kw-report-controls kw-no-print', children: [this.buildSnapshotSelect(), toolbar] }),
     );
     wrapper.appendChild(summaryGrid);
-    for (const table of report.tables) wrapper.appendChild(tableSection(table));
+    for (const table of report.tables) wrapper.appendChild(tableSection(table, '', true));
     this.appendChild(wrapper);
+  }
+
+  private renderCampaignMode(): void {
+    const children: Node[] = [buildAboutSection()];
+    if (window.innerWidth < DESKTOP_BREAKPOINT) {
+      children.push(buildMobileWarning());
+    }
+    children.push(this.buildTableSection());
+    if (this.unitCampaignId) children.push(this.buildScoutSection());
+    this.appendChild(el('div', { className: 'kw-reports-root', children }));
   }
 
   private render(): void {
@@ -996,17 +1329,15 @@ export class KwReportViewer extends HTMLElement {
       this.renderUnitCampaign();
       return;
     }
+    if (this.mode === 'scout-report') {
+      this.renderScoutReport();
+      return;
+    }
     if (this.mode === 'show-and-sell') {
       this.renderShowAndSell();
       return;
     }
-    const children: Node[] = [buildAboutSection()];
-    if (window.innerWidth < DESKTOP_BREAKPOINT) {
-      children.push(buildMobileWarning());
-    }
-    children.push(this.buildTableSection());
-    if (this.unitCampaignId) children.push(this.buildScoutSection());
-    this.appendChild(el('div', { className: 'kw-reports-root', children }));
+    this.renderCampaignMode();
   }
 }
 
@@ -1309,8 +1640,8 @@ export class KwIcsButton extends HTMLElement {
       const sanitized = sanitizeIcsFilename(explicit);
       if (sanitized) return sanitized;
     }
-    const slotId = (this.getAttribute('data-slot-id') || 'shift').replace(/[^A-Za-z0-9._-]/g, '-');
-    return `show-and-sell-${slotId}.ics`;
+    const locationName = this.getAttribute('data-location') ?? this.getAttribute('data-location-name');
+    return buildSignupIcsFilename(locationName, this.readAttr('data-start-at'), this.readAttr('data-timezone', 'UTC'));
   }
 
   private readAttr(name: string, fallback = ''): string {
@@ -1324,11 +1655,16 @@ export class KwIcsButton extends HTMLElement {
       slotId: this.readAttr('data-slot-id'),
       profileId: this.readAttr('data-profile-id'),
       summary: this.readAttr('data-summary', 'Show & Sell Shift'),
-      locationName: this.getAttribute('data-location'),
+      locationName: this.getAttribute('data-location') ?? this.getAttribute('data-location-name'),
       address: this.getAttribute('data-address'),
       startAt: this.readAttr('data-start-at'),
       endAt: this.readAttr('data-end-at'),
       timezone: this.readAttr('data-timezone', 'UTC'),
+      unitDisplayName: this.getAttribute('data-unit-name'),
+      campaignName: this.getAttribute('data-campaign-name'),
+      slotLabel: this.getAttribute('data-slot-label'),
+      slotWindow: this.getAttribute('data-slot-window'),
+      description: this.getAttribute('data-description'),
     };
   }
 

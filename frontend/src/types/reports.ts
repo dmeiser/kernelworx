@@ -88,6 +88,7 @@ export interface ReportProduct {
 export interface ReportMember {
   profileId: string;
   campaignId?: string;
+  campaignName?: string;
   sellerName: string;
   status: string;
   version?: number;
@@ -108,6 +109,7 @@ export interface ReportCustody {
   productId: string;
   withScoutQty: number;
   campaignId?: string;
+  unitCampaignId?: string;
   sellerName?: string;
   productName?: string;
   memberStatus?: string;
@@ -129,7 +131,9 @@ export interface ReportEvent {
   startAt: string;
   endAt: string;
   status: string;
+  effectiveStatus?: string;
   storedStatus?: string;
+  timezone?: string;
   address?: string | null;
   splitMethod?: string;
   weOweEnabled?: boolean;
@@ -163,6 +167,10 @@ export interface ReportSignup {
   locationName?: string;
   slotLabel?: string;
   timezone?: string;
+  address?: string | null;
+  eventStatus?: string;
+  unitDisplayName?: string;
+  campaignName?: string;
 }
 
 export interface ReportPaymentMethodSnapshot {
@@ -213,6 +221,8 @@ export interface ReportWeOwe {
   locationName?: string;
   unitPriceCentsSnapshot?: number;
   totalValueCents?: number;
+  closeReason?: string | null;
+  closeCategory?: string | null;
 }
 
 export interface ReportCashSummary {
@@ -263,6 +273,11 @@ export interface ReportCreditSummaryEntry {
   finalizationId?: string;
   locationName?: string;
   sellerName?: string;
+  unitDisplayName?: string;
+  startAt?: string;
+  endAt?: string;
+  timezone?: string;
+  showAndSellId?: string;
 }
 
 export interface ReportCreditSummary {
@@ -349,10 +364,13 @@ export interface ShowAndSellDataset {
 export interface ReportCampaignInfo {
   campaignId: string;
   campaignName?: string;
+  campaignYear?: number;
   sellerName?: string;
   profileId?: string;
   unitCampaignId?: string | null;
   unitCampaignName?: string | null;
+  unitDisplayName?: string;
+  timezone?: string;
 }
 
 export interface ScoutCampaignDataset {
@@ -374,6 +392,9 @@ export interface CalendarDataEntry {
   startAt: string;
   endAt: string;
   timezone?: string;
+  unitDisplayName?: string;
+  campaignName?: string;
+  slotLabel?: string;
 }
 
 export interface CalendarDataResponse {
@@ -383,5 +404,7 @@ export interface CalendarDataResponse {
   unitId: string;
   unitCampaignId: string;
   timezone: string;
+  unitDisplayName?: string;
+  campaignName?: string;
   entries: CalendarDataEntry[];
 }

@@ -209,11 +209,39 @@ describe('shell/router', () => {
     });
     expect(resolveRoute('/campaign-reports/scout')).toEqual({
       kind: 'authed',
-      apiPath: '/api/ui/datasets/campaign-reports',
+      apiPath: '/api/ui/datasets/campaign-reports?mode=scout',
+    });
+    expect(resolveRoute('/campaign-reports/unit')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports?mode=unit',
+    });
+    expect(resolveRoute('/campaign-reports/unit/UNIT%23u1')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports?mode=unit&unitId=u1',
     });
     expect(resolveRoute('/campaign-reports/unit/u1/uc1')).toEqual({
       kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports?mode=unit&unitId=u1&unitCampaignId=uc1',
+    });
+    expect(resolveRoute('/campaign-reports/scout/PROFILE%23p1')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports?mode=scout&profileId=p1',
+    });
+    expect(resolveRoute('/campaign-reports/scout/PROFILE%23p1/CAMPAIGN%23c1/')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/datasets/campaign-reports?mode=scout&profileId=p1&campaignId=c1',
+    });
+    expect(resolveRoute('/campaign-reports/other/path')).toEqual({
+      kind: 'authed',
       apiPath: '/api/ui/datasets/campaign-reports',
+    });
+    expect(resolveRoute('/show-sells/EVENT%23ev9')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/show-and-sells/hub/ev9',
+    });
+    expect(resolveRoute('/show-sells/ev-raw/')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/show-and-sells/hub/ev-raw',
     });
     expect(resolveRoute('/units/UNIT%231/campaigns/UC%232')).toEqual({
       kind: 'authed',
@@ -223,10 +251,7 @@ describe('shell/router', () => {
       shellKey: 'UNIT#1|UC#2',
       activeTab: 'stock',
     });
-    expect(resolveRoute('/campaigns/CAMPAIGN%231/opportunities/')).toEqual({
-      kind: 'authed',
-      apiPath: '/api/ui/show-and-sells/campaigns/1/opportunities',
-    });
+    expect(resolveRoute('/campaigns/CAMPAIGN%231/opportunities/')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u1/campaigns/uc1/unknown')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u1/campaigns/uc1/toString')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u-1/reports')).toEqual({ kind: 'unknown' });
@@ -486,7 +511,7 @@ describe('shell/router', () => {
     expect(homeNav.classList.contains('kw-nav-item--active')).toBe(false);
 
     syncActiveNav('/campaigns/CAMP%231/opportunities');
-    expect(scoutsNav.classList.contains('kw-nav-item--active')).toBe(true);
+    expect(scoutsNav.classList.contains('kw-nav-item--active')).toBe(false);
     expect(homeNav.classList.contains('kw-nav-item--active')).toBe(false);
 
     const loginBtn = document.createElement('button');
@@ -1591,10 +1616,15 @@ describe('shell/router', () => {
     expect(normalizeCanonicalUrl('/scouts/PROFILE%23p1/manage', '', '')).toBe('/scouts/p1/manage');
     expect(normalizeCanonicalUrl('/catalogs/CATALOG%23cat1/preview', '', '')).toBe('/catalogs/cat1/preview');
     expect(normalizeCanonicalUrl('/admin/user-data/ACCOUNT%23a1', '', '')).toBe('/admin/user-data/a1');
-    expect(normalizeCanonicalUrl('/campaigns/CAMPAIGN%23c1/opportunities', '', '')).toBe(
-      '/campaigns/c1/opportunities',
-    );
+    expect(normalizeCanonicalUrl('/campaigns/CAMPAIGN%23c1/opportunities', '', '')).toBe('/show-sells');
+    expect(normalizeCanonicalUrl('/campaigns/CAMP%23c2/opportunities/', '?from=x', '#frag')).toBe('/show-sells');
+    expect(normalizeCanonicalUrl('/campaigns/c3/opportunities', '?foo=bar', '')).toBe('/show-sells');
     expect(normalizeCanonicalUrl('/campaign-reports/unit/UNIT%23u1', '', '')).toBe('/campaign-reports/unit/u1');
+    expect(normalizeCanonicalUrl('/campaign-reports/scout/PROFILE%23p1/CAMPAIGN%23c9', '', '')).toBe(
+      '/campaign-reports/scout/p1/c9',
+    );
+    expect(normalizeCanonicalUrl('/show-sells/EVENT%23e55/', '', '')).toBe('/show-sells/e55');
+    expect(normalizeCanonicalUrl('/show-sells/past', '', '')).toBe('/show-sells/past');
     expect(normalizeCanonicalUrl('/campaigns//opportunities', '', '')).toBe('/campaigns//opportunities');
   });
 
@@ -1728,6 +1758,65 @@ describe('shell/router', () => {
       expect.stringContaining('/shell?tab=we-owe'),
       expect.objectContaining({ target: main }),
     );
+  });
+
+  it('applies data-kw-replace-url after simple authed render with safe canonical replaceState only', async () => {
+    mountRouter();
+    const frame = installMockShellFrame();
+    document.getElementById('app')!.appendChild(frame);
+    const main = document.getElementById(bridge.MAIN_CONTENT_ID)!;
+    const navBtn = document.createElement('button');
+    navBtn.className = 'kw-nav-item';
+    navBtn.setAttribute('data-nav', '/campaign-reports');
+    document.body.appendChild(navBtn);
+
+    vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      if (String(url).startsWith('/api/ui/datasets/campaign-reports')) {
+        target.innerHTML = '<div data-kw-replace-url="/campaign-reports/unit/UNIT%23u1/UC%23uc1"></div>';
+      }
+    });
+
+    window.history.replaceState({}, '', '/campaign-reports');
+    await renderCurrentRoute('/campaign-reports');
+    expect(window.location.pathname).toBe('/campaign-reports/unit/u1/uc1');
+    expect(navBtn.classList.contains('kw-nav-item--active')).toBe(true);
+    expect(main.querySelector('[data-kw-replace-url]')).not.toBeNull();
+
+    // Unsafe external redirect is ignored.
+    window.history.replaceState({}, '', '/campaign-reports');
+    vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = '<div data-kw-replace-url="https://evil.example/phish"></div>';
+    });
+    await renderCurrentRoute('/campaign-reports');
+    expect(window.location.pathname).toBe('/campaign-reports');
+
+    // Whitespace-only and missing directive leave URL untouched.
+    vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = '<div data-kw-replace-url="   "></div>';
+    });
+    await renderCurrentRoute('/campaign-reports');
+    expect(window.location.pathname).toBe('/campaign-reports');
+
+    vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = '<div>no directive</div>';
+    });
+    await renderCurrentRoute('/campaign-reports');
+    expect(window.location.pathname).toBe('/campaign-reports');
+
+    // Failed ajax does not apply directive and does not throw.
+    vi.spyOn(htmx, 'ajax').mockRejectedValueOnce(new Error('network down'));
+    await renderCurrentRoute('/campaign-reports');
+    expect(window.location.pathname).toBe('/campaign-reports');
+
+    // Direct navigation from legacy opportunities URL lands on /show-sells.
+    vi.spyOn(htmx, 'ajax').mockResolvedValueOnce(undefined as never);
+    window.history.replaceState({}, '', '/campaigns/CAMP%23c77/opportunities?foo=1');
+    await renderCurrentRoute('/campaigns/CAMP%23c77/opportunities');
+    expect(window.location.pathname).toBe('/show-sells');
   });
 
   it('marks settings and new sidebar links active on exact and slash sub-paths only', () => {
