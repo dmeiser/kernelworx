@@ -1,0 +1,57 @@
+{% from 'partials/macros.html' import page_header %}
+<div class="kw-stack kw-stack--lg" id="kw-campaign-reports-hub" data-testid="campaign-reports-hub" data-mode="{{ mode }}"{% if canonical_url %} data-kw-replace-url="{{ canonical_url }}"{% endif %}>
+  {{ page_header('Campaign Reports', subtitle='Review unit and Scout campaign reports and exports.') }}
+  <div class="kw-tabs" role="tablist" aria-label="Report Mode Tabs">
+    <button type="button" role="tab" data-testid="report-mode-tab-unit" class="kw-tab{% if mode == 'unit' %} kw-tab--active{% endif %}" aria-selected="{{ 'true' if mode == 'unit' else 'false' }}" data-nav="{{ unit_mode_href }}">Unit Reports</button>
+    <button type="button" role="tab" data-testid="report-mode-tab-scout" class="kw-tab{% if mode == 'scout' %} kw-tab--active{% endif %}" aria-selected="{{ 'true' if mode == 'scout' else 'false' }}" data-nav="{{ scout_mode_href }}">My Scout Report</button>
+  </div>
+  {% if mode == 'unit' %}
+  <div class="kw-report-selectors">
+    <label class="kw-field kw-stack kw-stack--xs">
+      <span class="kw-label">Unit</span>
+      <select id="report-unit-select" class="kw-select" data-nav-select data-testid="report-unit-select" aria-label="Unit">
+        {% for u in units %}
+        <option value="{{ u.selectHref }}"{% if u.unitId == selected_unit_id %} selected{% endif %}>{{ u.displayName or u.unitId }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="kw-field kw-stack kw-stack--xs">
+      <span class="kw-label">Unit Campaign</span>
+      <select id="report-unit-campaign-select" class="kw-select" data-nav-select data-testid="report-unit-campaign-select" aria-label="Unit Campaign">
+        {% for uc in unit_campaigns %}
+        <option value="{{ uc.href }}"{% if uc.unitCampaignId == selected_uc_id %} selected{% endif %}>{{ uc.campaignName }}{% if uc.campaignYear %} {{ uc.campaignYear }}{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  {% if selected_unit_id and selected_uc_id %}
+  <kw-report-viewer data-mode="unit-campaign" data-unit-campaign-id="{{ selected_uc_id }}" data-unit-id="{{ selected_unit_id }}" data-council-need-basis="{{ council_need_basis }}"></kw-report-viewer>
+  {% else %}
+  <p class="kw-report-empty-note">No unit campaign report is available for this selection yet.</p>
+  {% endif %}
+  {% else %}
+  <div class="kw-report-selectors">
+    <label class="kw-field kw-stack kw-stack--xs">
+      <span class="kw-label">Seller Profile</span>
+      <select id="report-profile-select" class="kw-select" data-nav-select data-testid="report-profile-select" aria-label="Seller Profile">
+        {% for p in profiles %}
+        <option value="{{ p.selectHref }}"{% if p.profileId == selected_profile_id %} selected{% endif %}>{{ p.sellerName or p.profileId }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="kw-field kw-stack kw-stack--xs">
+      <span class="kw-label">Campaign</span>
+      <select id="report-campaign-select" class="kw-select" data-nav-select data-testid="report-campaign-select" aria-label="Campaign">
+        {% for c in profile_campaigns %}
+        <option value="{{ c.href }}"{% if c.campaignId == selected_campaign_id %} selected{% endif %}>{{ c.campaignName }}{% if c.campaignYear %} {{ c.campaignYear }}{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  {% if selected_profile_id and selected_campaign_id %}
+  <kw-report-viewer data-mode="scout-report" data-campaign-id="{{ selected_campaign_id }}" data-profile-id="{{ selected_profile_id }}" data-can-calendar="true"></kw-report-viewer>
+  {% else %}
+  <p class="kw-report-empty-note">No scout campaign report is available for this selection yet.</p>
+  {% endif %}
+  {% endif %}
+</div>
