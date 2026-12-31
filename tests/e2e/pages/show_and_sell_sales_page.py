@@ -15,6 +15,10 @@ SS-SM-07, SS-SM-08, SS-SM-09):
   Payment Details*, buyer fields, per-product immediate/We Owe quantities)
   and the recorded-sales list (immutable payment-snapshot name, *Rev N* /
   *Voided* chips, totals);
+* the Sales Desk's batch entry panel (the *Tallied Totals* / *Spreadsheet
+  Entry* mode toggle and the tallied grid's per-product-per-method quantity
+  cells with *Save Tallied Sales*) — a pure client-side surface that never
+  touches the *Record Sale* dialog;
 * the *Printable Sheets* dialog (Sales Sheet / Payment Help Sheet tabs,
   the ``data:image`` QR image the Payment Help Sheet embeds, and the
   *Download Booth PDF* action beside *Print Sheet* that exports the
@@ -35,7 +39,7 @@ import urllib.parse
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Response, expect
 
 from tests.e2e.utils.unit_time import (
     DEFAULT_UNIT_TIMEZONE,
@@ -128,6 +132,17 @@ class ShowAndSellSalesPage(BasePage):
     _SHEET_TOTAL_PREFIX: str = "Total:"
     _QR_ALT_TEMPLATE: str = "{name} QR code"
     _REVISION_CHIP_TEMPLATE: str = "Rev {revision}"
+    # Sales desk batch panel (SalesDeskBatchPanel.tsx): the mode toggle and
+    # the two inline grids; the tallied grid's cells are labelled
+    # "{product} — {method}" and one save submits one CreateShowAndSellSale
+    # per payment column carrying units (the *Record Sale* dialog stays the
+    # per-sale buyer/payment surface).
+    _TALLIED_MODE_BTN: str = "Tallied Totals"
+    _SPREADSHEET_MODE_BTN: str = "Spreadsheet Entry"
+    _TALLIED_TABLE_LABEL: str = "Tallied sales entry"
+    _SPREADSHEET_TABLE_LABEL: str = "Spreadsheet sales entry"
+    _TALLIED_CELL_TEMPLATE: str = "{product} — {method}"
+    _TALLIED_SUBMIT_BTN: str = "Save Tallied Sales"
 
     # Finalization & Reopen (EventFinalizationSection.tsx).
     _SAVE_ROUNDING_DRAFT_BTN: str = "Save Rounding Draft"
@@ -525,6 +540,111 @@ class ShowAndSellSalesPage(BasePage):
         self.submit_sale(dialog, expect_error=expect_error)
         if expect_error is None and buyer_name:
             expect(self.sale_row(buyer_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+
+    # ------------------------------------------------------------------
+    # Sales desk batch panel: Tallied Totals / Spreadsheet Entry
+    # ------------------------------------------------------------------
+
+    def has_tallied_sales_table(self) -> bool:
+        """Return whether the *Tallied Totals* grid is currently rendered.
+
+        The batch panel (mode toggle + the active grid) renders on the event's
+        *Sales Desk* tab while the event is open for sales (ACTIVE / ENDED /
+        REOPENED); the caller pins :attr:`TAB_SALES_DESK` first.  The panel is
+        a pure client-side surface, so this read never triggers a write.
+
+        Returns:
+            ``True`` when ``table[aria-label="Tallied sales entry"]`` is
+            visible.
+        """
+        table = self.page.locator(f'table[aria-label="{self._TALLIED_TABLE_LABEL}"]')
+        return table.first.is_visible()
+
+    def switch_sales_entry_mode(self, mode_label: str) -> None:
+        """Switch the batch panel between its two entry modes.
+
+        The toggle buttons carry their mode names exactly; the switch is a
+        pure client-side re-render (no GraphQL write), so it never moves a
+        number.
+
+        Args:
+            mode_label: ``"Tallied Totals"`` or ``"Spreadsheet Entry"``.
+        """
+        button = self.page.get_by_role("button", name=mode_label, exact=True).first
+        expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        button.click()
+        self._flush_render()
+
+    def save_tallied_sales(self, entries: list[tuple[str, str, int]], other_details: str = "") -> None:
+        """Record a batch sale through the *Tallied Totals* grid.
+
+        Fills one ``"{product} — {method}"`` cell per entry and clicks *Save
+        Tallied Sales* ONCE.  The panel submits one ``CreateShowAndSellSale``
+        mutation per payment column carrying a positive quantity, then a
+        single ``ShowAndSellDataset`` refetch; this helper captures every
+        sale mutation's response while awaiting the refetch and asserts the
+        captured count matches the positive-quantity columns and that no
+        captured payload — sale mutation or refetch — carries GraphQL
+        errors.  The *Record Sale* dialog and its per-sale buyer fields are
+        untouched: the batch panel always records the *Walk-up* buyer.
+
+        Args:
+            entries: ``(product_name, method_label, quantity)`` tuples, one
+                per filled grid cell; at least one entry must carry a
+                positive quantity.
+            other_details: *Other Payment Details* text for built-in
+                ``Other`` entries — the grid renders that required field
+                only while a planned sale carries the ``Other`` method; a
+                blank value skips the fill.
+
+        Raises:
+            ValueError: When no entry carries a positive quantity (an empty
+                batch would otherwise stall on the submit timeout).
+            AssertionError: When a captured ``CreateShowAndSellSale``
+                response or the ``ShowAndSellDataset`` refetch carries
+                GraphQL errors, or the captured sale-response count
+                disagrees with the positive-quantity columns.
+        """
+        expected_methods = {method_label for _product, method_label, quantity in entries if quantity > 0}
+        if not expected_methods:
+            raise ValueError("save_tallied_sales needs at least one entry with a positive quantity")
+        table = self.page.locator(f'table[aria-label="{self._TALLIED_TABLE_LABEL}"]')
+        expect(table).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        for product, method_label, quantity in entries:
+            field = self.page.get_by_label(
+                self._TALLIED_CELL_TEMPLATE.format(product=product, method=method_label), exact=True
+            )
+            expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+            field.fill(str(quantity))
+        if other_details:
+            self.page.get_by_label(self._OTHER_DETAILS_LABEL, exact=True).fill(other_details)
+        sale_responses: list[Response] = []
+        is_sale_mutation = _graphql_response_for("mutation CreateShowAndSellSale")
+
+        def on_sale_response(response) -> None:
+            if is_sale_mutation(response):
+                sale_responses.append(response)
+
+        self.page.on("response", on_sale_response)
+        try:
+            with self.page.expect_response(
+                _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
+            ) as dataset_info:
+                self.page.get_by_role("button", name=self._TALLIED_SUBMIT_BTN, exact=True).click()
+            dataset_payload = dataset_info.value.json()
+            errors = dataset_payload.get("errors") or []
+            assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
+            assert len(sale_responses) == len(expected_methods), (
+                f"expected {len(expected_methods)} CreateShowAndSellSale response(s) — one per positive-quantity "
+                f"payment column — captured {len(sale_responses)}"
+            )
+            for sale_response in sale_responses:
+                payload = sale_response.json()
+                errors = payload.get("errors") or []
+                assert not errors, f"CreateShowAndSellSale failed: {errors}"
+        finally:
+            self.page.remove_listener("response", on_sale_response)
+        self._flush_render()
 
     def sale_row(self, buyer_name: str) -> Locator:
         """Return the recorded-sale row carrying *buyer_name* (*Walk-up* included).

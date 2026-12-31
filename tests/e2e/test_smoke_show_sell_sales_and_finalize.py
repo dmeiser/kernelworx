@@ -1050,6 +1050,22 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     # $60) — the live morning oracle's stock shape: physical drops 4 -> 2 at
     # the sale itself and the morning allocation's sold quantity rises to 2.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
+    # The rebuilt Sales Desk batch panel: the mode toggle and the tallied grid
+    # render on every event open for sales — this ENDED morning event included
+    # (ACTIVE / ENDED / REOPENED all show the panel).  Switching modes is a
+    # pure client-side toggle, so it must not move a single number before the
+    # sale below; the sale itself still rides the unchanged Record Sale dialog.
+    expect(sales.get_by_role_button(sales._TALLIED_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+    expect(sales.get_by_role_button(sales._SPREADSHEET_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+    assert sales.has_tallied_sales_table(), "The Tallied Totals grid must render on the Sales Desk"
+    sales.switch_sales_entry_mode(sales._SPREADSHEET_MODE_BTN)
+    expect(sales.page.locator(f'table[aria-label="{ShowAndSellSalesPage._SPREADSHEET_TABLE_LABEL}"]')).to_be_visible(
+        timeout=_ROW_TIMEOUT_MS
+    )
+    sales.switch_sales_entry_mode(sales._TALLIED_MODE_BTN)
+    expect(sales.page.locator(f'table[aria-label="{ShowAndSellSalesPage._TALLIED_TABLE_LABEL}"]')).to_be_visible(
+        timeout=_ROW_TIMEOUT_MS
+    )
     sales.record_sale({"Caramel": (2, 0)}, buyer_name="Nora Cash", payment_label="Cash")
     row = sales.sale_row_text("Nora Cash")
     assert "· Cash · $60.00" in row, f"Sale row must carry the cash snapshot and total: {row!r}"

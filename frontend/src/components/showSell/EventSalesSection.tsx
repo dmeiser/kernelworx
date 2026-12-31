@@ -15,17 +15,26 @@
  * desk (sales entry opens once the Show & Sell starts); FINALIZED and
  * CANCELLED events show a locked alert and disable it too.
  *
- * "Record Sale" opens the sale-entry dialog: a payment-method selector
- * (the built-in Cash/Check/Other vocabulary plus the unit's active custom
- * methods), the PAY-05 split-payment hint, buyer name/phone/email fields,
- * and one "Immediate Qty for <productName>" / "We Owe Qty for
- * <productName>" pair per catalog product (the We Owe inputs and the
- * product's open-allocation remaining hint ride along; a We-Owe-disabled
- * event shows the disabled notice instead). Saving validates every draft
- * as a whole number within 0..1,000,000, requires a non-empty batch where
- * each submitted line carries at least one unit, requires Buyer Name
- * exactly when a line owes goods, and requires non-blank Other Payment
- * Details for the Other method - then invokes
+ * While the event accepts sale writes and has catalog products, the header
+ * sits above the inline Quick Entry panel (`SalesDeskBatchPanel`): the
+ * Tallied Totals / Spreadsheet Entry batch modes that transcribe the paper
+ * booth sheet without the dialog. The two share one busy state - the panel
+ * reports its batch/refresh busy upward (`onBusyChange`) and receives the
+ * dialogs' busy state down (`externalBusy`) - so the header's "Record Sale"
+ * and each sale's "Correct"/"Void" stay disabled while any write is in
+ * flight, and overlapping writes can never race `expectedEventVersion`.
+ * "Record Sale" (outlined, beside "Printable Sheets") still opens the
+ * sale-entry dialog: a
+ * payment-method selector (the built-in Cash/Check/Other vocabulary plus
+ * the unit's active custom methods), the PAY-05 split-payment hint, buyer
+ * name/phone/email fields, and one "Immediate Qty for <productName>" /
+ * "We Owe Qty for <productName>" pair per catalog product (the We Owe
+ * inputs and the product's open-allocation remaining hint ride along; a
+ * We-Owe-disabled event shows the disabled notice instead). Saving
+ * validates every draft as a whole number within 0..1,000,000, requires a
+ * non-empty batch where each submitted line carries at least one unit,
+ * requires Buyer Name exactly when a line owes goods, and requires
+ * non-blank Other Payment Details for the Other method - then invokes
  * CREATE_SHOW_AND_SELL_SALE with `expectedEventVersion: event.version`
  * and a fresh `createIdempotencyKey()`.
  *
@@ -62,6 +71,7 @@ import {
   CORRECT_SHOW_AND_SELL_SALE,
   VOID_SHOW_AND_SELL_SALE,
 } from '../../lib/showAndSellGraphql';
+import { SalesDeskBatchPanel } from './SalesDeskBatchPanel';
 import { createIdempotencyKey } from '../../lib/idempotency';
 import { formatCents } from '../../lib/money';
 import { STATUS_LABELS } from '../../lib/showAndSellStatus';
@@ -222,6 +232,13 @@ const validateBuyerFields = (form: SaleFormValues, lineItems: GqlShowAndSellSale
     ? 'Buyer Name is required when the sale carries We Owe quantity.'
     : null;
 };
+
+/** True while a record/correct/void dialog write is in flight. */
+const dialogBusyFor = (recording: boolean, correcting: boolean, voiding: boolean): boolean =>
+  recording || correcting || voiding;
+
+/** True while any write on the desk is in flight: overlapping writes race `expectedEventVersion`. */
+const deskBusyFor = (dialogBusy: boolean, batchBusy: boolean): boolean => dialogBusy || batchBusy;
 
 /** The Other payment details rejection: Other requires non-blank details. */
 const validateOtherDetails = (form: SaleFormValues): string | null => {
@@ -750,18 +767,20 @@ const VoidSaleDialog: React.FC<VoidSaleDialogProps> = ({ sale, isLoading, onClos
 interface SaleActionsProps {
   sale: SaleRow;
   saleOpen: boolean;
+  /** True while any write is in flight; gates Correct/Void against version races. */
+  busy: boolean;
   onCorrect: (sale: SaleRow) => void;
   onVoid: (sale: SaleRow) => void;
 }
 
 /** The Correct/Void actions, offered only while the event accepts sale writes. */
-const SaleActions: React.FC<SaleActionsProps> = ({ sale, saleOpen, onCorrect, onVoid }) =>
+const SaleActions: React.FC<SaleActionsProps> = ({ sale, saleOpen, busy, onCorrect, onVoid }) =>
   saleOpen && sale.status === 'ACTIVE' ? (
     <>
-      <Button size="small" onClick={() => onCorrect(sale)}>
+      <Button size="small" onClick={() => onCorrect(sale)} disabled={busy}>
         Correct
       </Button>
-      <Button size="small" onClick={() => onVoid(sale)}>
+      <Button size="small" onClick={() => onVoid(sale)} disabled={busy}>
         Void
       </Button>
     </>
@@ -771,12 +790,13 @@ interface SaleRowCardProps {
   sale: SaleRow;
   unitTimezone: string;
   saleOpen: boolean;
+  busy: boolean;
   onCorrect: (sale: SaleRow) => void;
   onVoid: (sale: SaleRow) => void;
 }
 
 /** One recorded sale: buyer, markers, payment, other details, time, total, lines, and actions. */
-const SaleRowCard: React.FC<SaleRowCardProps> = ({ sale, unitTimezone, saleOpen, onCorrect, onVoid }) => {
+const SaleRowCard: React.FC<SaleRowCardProps> = ({ sale, unitTimezone, saleOpen, busy, onCorrect, onVoid }) => {
   const otherDetails = saleOtherDetails(sale);
   return (
     <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
@@ -801,7 +821,7 @@ const SaleRowCard: React.FC<SaleRowCardProps> = ({ sale, unitTimezone, saleOpen,
         </Typography>
       ))}
       <Stack direction="row" spacing={1}>
-        <SaleActions sale={sale} saleOpen={saleOpen} onCorrect={onCorrect} onVoid={onVoid} />
+        <SaleActions sale={sale} saleOpen={saleOpen} busy={busy} onCorrect={onCorrect} onVoid={onVoid} />
       </Stack>
     </Stack>
   );
@@ -901,12 +921,13 @@ interface SalesListProps {
   sales: SaleRow[];
   unitTimezone: string;
   saleOpen: boolean;
+  busy: boolean;
   onCorrect: (sale: SaleRow) => void;
   onVoid: (sale: SaleRow) => void;
 }
 
 /** The recorded sales, or the empty state. */
-const SalesList: React.FC<SalesListProps> = ({ sales, unitTimezone, saleOpen, onCorrect, onVoid }) => {
+const SalesList: React.FC<SalesListProps> = ({ sales, unitTimezone, saleOpen, busy, onCorrect, onVoid }) => {
   if (sales.length === 0) {
     return (
       <Typography variant="body2" color="text.secondary">
@@ -922,6 +943,7 @@ const SalesList: React.FC<SalesListProps> = ({ sales, unitTimezone, saleOpen, on
           sale={sale}
           unitTimezone={unitTimezone}
           saleOpen={saleOpen}
+          busy={busy}
           onCorrect={onCorrect}
           onVoid={onVoid}
         />
@@ -937,10 +959,36 @@ export interface EventSalesSectionProps {
   unitPaymentMethods: PaymentMethodRow[];
   allocations: AllocationRow[];
   sales: SaleRow[];
-  onChanged: () => void;
+  /** Refreshes the dataset after a write; may be async. */
+  onChanged: () => void | Promise<unknown>;
   /** Opens the printable Sales Sheet / Payment Help Sheet dialog when supplied. */
   onOpenPrintableSheets?: () => void;
 }
+
+/** The Sales Desk header: the heading, the We Owe chip, Printable Sheets, and the outlined Record Sale trigger. */
+const SalesDeskHeader: React.FC<{
+  weOweEnabled: boolean;
+  saleOpen: boolean;
+  /** True while any write (dialog or quick-entry batch) is in flight. */
+  busy: boolean;
+  onOpenPrintableSheets?: () => void;
+  onRecord: () => void;
+}> = ({ weOweEnabled, saleOpen, busy, onOpenPrintableSheets, onRecord }) => (
+  <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+    <Typography variant="h6">Sales Desk</Typography>
+    <Stack direction="row" spacing={1} alignItems="center">
+      {weOweEnabled && <Chip label="We Owe Enabled" size="small" color="secondary" />}
+      {onOpenPrintableSheets !== undefined && (
+        <Button variant="outlined" onClick={onOpenPrintableSheets}>
+          Printable Sheets
+        </Button>
+      )}
+      <Button variant="outlined" onClick={onRecord} disabled={!saleOpen || busy}>
+        Record Sale
+      </Button>
+    </Stack>
+  </Stack>
+);
 
 /** The sales desk section for one Show & Sell event. */
 export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
@@ -960,7 +1008,7 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
   const [voidSale, setVoidSale] = useState<SaleRow | null>(null);
 
   const handleMutationError = (): void => {
-    onChanged();
+    void onChanged();
   };
 
   const [createSale, { loading: recording }] = useMutation<GqlCreateShowAndSellSaleMutation>(
@@ -975,6 +1023,11 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
     VOID_SHOW_AND_SELL_SALE,
     { onError: handleMutationError },
   );
+
+  /** The quick-entry panel's own busy state, reported up via `onBusyChange`. */
+  const [batchBusy, setBatchBusy] = useState(false);
+  const dialogBusy = dialogBusyFor(recording, correcting, voiding);
+  const anyBusy = deskBusyFor(dialogBusy, batchBusy);
 
   const handleRecordSubmit = async (submission: SaleSubmission, idempotencyKey: string): Promise<void> => {
     await createSale({
@@ -992,7 +1045,7 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
         },
       },
     });
-    onChanged();
+    void onChanged();
   };
 
   const handleCorrectSubmit = async (
@@ -1018,7 +1071,7 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
         },
       },
     });
-    onChanged();
+    void onChanged();
   };
 
   const handleVoidSubmit = async (sale: SaleRow, reason: string, idempotencyKey: string): Promise<void> => {
@@ -1034,27 +1087,38 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
         },
       },
     });
-    onChanged();
+    void onChanged();
   };
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-        <Typography variant="h6">Sales Desk</Typography>
-        <Stack direction="row" spacing={1} alignItems="center">
-          {event.weOweEnabled && <Chip label="We Owe Enabled" size="small" color="secondary" />}
-          {onOpenPrintableSheets !== undefined && (
-            <Button variant="outlined" onClick={onOpenPrintableSheets}>
-              Printable Sheets
-            </Button>
-          )}
-          <Button variant="contained" onClick={() => setRecordOpen(true)} disabled={!saleOpen || recording}>
-            Record Sale
-          </Button>
-        </Stack>
-      </Stack>
+      <SalesDeskHeader
+        weOweEnabled={event.weOweEnabled}
+        saleOpen={saleOpen}
+        busy={anyBusy}
+        onOpenPrintableSheets={onOpenPrintableSheets}
+        onRecord={() => setRecordOpen(true)}
+      />
       <SalesStatusNotice event={event} />
-      <SalesList sales={sales} unitTimezone={unitTimezone} saleOpen={saleOpen} onCorrect={setCorrectSale} onVoid={setVoidSale} />
+      {saleOpen && catalogProducts.length > 0 && (
+        <SalesDeskBatchPanel
+          event={event}
+          catalogProducts={catalogProducts}
+          unitPaymentMethods={unitPaymentMethods}
+          allocations={allocations}
+          onChanged={onChanged}
+          externalBusy={dialogBusy}
+          onBusyChange={setBatchBusy}
+        />
+      )}
+      <SalesList
+        sales={sales}
+        unitTimezone={unitTimezone}
+        saleOpen={saleOpen}
+        busy={anyBusy}
+        onCorrect={setCorrectSale}
+        onVoid={setVoidSale}
+      />
       <SalesDialogs
         recordOpen={recordOpen}
         correctSale={correctSale}

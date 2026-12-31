@@ -4,22 +4,30 @@
  *
  * Normalizes the snapshot's custody balances (sellerName ?? null,
  * productName ?? productId) and groups them per scout with groupCustodyByScout,
- * then renders one card per scout: display name, total stock in custody, and a
- * per-product quantity breakdown (rows with 0 in custody filtered out). Two
- * writes live here, each reusing one idempotency key per logical submission
- * and surfacing errors via an Alert (issue errors inside the issue dialog):
+ * then renders one compact Stock-tab-style table row per scout (rows with 0 in
+ * custody filtered out before grouping): the display name, the bold total held,
+ * one outlined chip per held product ("Product: Qty"), and the two row actions
+ * as compact icon buttons. Two writes live here, each reusing one idempotency
+ * key per logical submission and surfacing errors via an Alert inside its
+ * dialog:
  *
  * - Issue Stock to Scout -> ISSUE_STOCK_BATCH_TO_SCOUT from a dialog that
  *   picks an ACTIVE roster member (profileId + campaignId), enters one
  *   quantity per product in a compact batch table (blank and zero rows are
  *   skipped; a known availableQty rejects over-issuance client-side), an
  *   optional reason, and a live unit/product summary, validated with
- *   buildIssueBatchItems and sent as one atomic batch
- * - Return to Unit stock -> RETURN_STOCK_FROM_SCOUT from a per-scout inline
- *   form: one numeric field per product the scout holds, an optional reason,
- *   and a single "Return to Unit stock" button that validates the whole batch
- *   with buildReturnStockItems (rejecting invalid / over-custody / empty
- *   batches before submitting) and sends ALL entered products in one call.
+ *   buildIssueBatchItems and sent as one atomic batch. The header button opens
+ *   it unselected; a row's "Issue More" icon opens it with that scout already
+ *   picked (only offered while the scout is still on the roster).
+ * - Return Stock -> RETURN_STOCK_FROM_SCOUT from the ReturnStockDialog a row's
+ *   icon opens: one numeric field per product the scout holds, an optional
+ *   reason, and a live unit/product summary. The draft is normalized (trimmed;
+ *   explicit zeros blanked so "0" skips a row like the issue and receipt
+ *   drafts do) and validated with buildReturnStockItems (rejecting invalid /
+ *   over-custody / empty batches and an over-long reason before submitting)
+ *   and sends ALL entered products in one call. A failed write keeps the
+ *   dialog open with its draft and calls onChanged, so the retry reuses the
+ *   same idempotency key and drafts against fresh custody versions.
  */
 
 import React, { useRef, useState } from 'react';
@@ -27,20 +35,25 @@ import { useMutation } from '@apollo/client/react';
 import {
   Alert,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  IconButton,
   MenuItem,
   Stack,
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
+import { AddBox, AssignmentReturn } from '@mui/icons-material';
 
 import { ISSUE_STOCK_BATCH_TO_SCOUT, RETURN_STOCK_FROM_SCOUT } from '../../lib/inventoryGraphql';
 import {
@@ -52,6 +65,7 @@ import {
   type ScoutCustodyRow,
   type ScoutCustodyGroup,
   type ReturnStockItem,
+  type ReturnStockDraftResult,
 } from '../../lib/inventoryMath';
 import { createIdempotencyKey } from '../../lib/idempotency';
 import type {
@@ -102,115 +116,346 @@ const resolveIdempotencyKey = (slot: { current: IdempotencyKeySlot | null }, fin
   return key;
 };
 
-interface ScoutReturnFormProps {
+/** Maximum trimmed reason length accepted by the custody dialogs. */
+const MAX_REASON_LENGTH = 300;
+
+/** Validates the trimmed reason: at most 300 characters. */
+const validateReasonLength = (trimmedReason: string): string | null => {
+  if (trimmedReason.length > MAX_REASON_LENGTH) {
+    return `Reason must be at most ${MAX_REASON_LENGTH} characters.`;
+  }
+  return null;
+};
+
+/** A scout's display name: the seller name when known, else the profile-id fallback. */
+const scoutDisplayName = (group: ScoutCustodyGroup): string => group.sellerName ?? `Profile ${group.profileId}`;
+
+/**
+ * Normalizes the return draft for buildReturnStockItems: values are trimmed
+ * and explicit zeros blanked, so typing "0" skips the row cleanly exactly
+ * like the issue and receipt drafts skip a zeroed field.
+ */
+const normalizeReturnDraft = (draft: Record<string, string>): Record<string, string> => {
+  const normalized: Record<string, string> = {};
+  for (const [productId, raw] of Object.entries(draft)) {
+    const trimmed = raw.trim();
+    normalized[productId] = /^0+$/.test(trimmed) ? '' : trimmed;
+  }
+  return normalized;
+};
+
+/**
+ * Keeps only the draft entries whose product the scout still holds, so a stale
+ * key left by a concurrent refresh (a product that dropped to 0 custody while
+ * the dialog was open) cannot trap submission with "No custody balance found
+ * for product ...". Both the live preview and the submit validation filter
+ * through this, so a vanished product's field simply disappears with its row.
+ */
+const filterActiveDraft = (draft: Record<string, string>, group: ScoutCustodyGroup): Record<string, string> => {
+  const activeIds = new Set(group.items.map((item) => item.productId));
+  const activeDraft: Record<string, string> = {};
+  for (const [productId, raw] of Object.entries(draft)) {
+    if (activeIds.has(productId)) {
+      activeDraft[productId] = raw;
+    }
+  }
+  return activeDraft;
+};
+
+/** The validated return submission, or the rejection message. */
+type ReturnDraftSubmission =
+  | { ok: true; items: ReturnStockItem[]; trimmedReason: string }
+  | { ok: false; error: string };
+
+/**
+ * Validates one return draft in order: the batch quantities (via
+ * buildReturnStockItems on the normalized draft, which also rejects
+ * over-custody and non-whole-number values), then the reason length.
+ */
+const validateReturnDraft = (
+  draft: Record<string, string>,
+  group: ScoutCustodyGroup,
+  reason: string,
+): ReturnDraftSubmission => {
+  const result = buildReturnStockItems(normalizeReturnDraft(filterActiveDraft(draft, group)), group.items);
+  if (result.error !== null) {
+    return { ok: false, error: result.error };
+  }
+  if (result.items.length === 0) {
+    return { ok: false, error: 'Enter at least one quantity to return.' };
+  }
+  const trimmedReason = reason.trim();
+  const reasonError = validateReasonLength(trimmedReason);
+  if (reasonError !== null) {
+    return { ok: false, error: reasonError };
+  }
+  return { ok: true, items: result.items, trimmedReason };
+};
+
+/** The return dialog's live summary: unit/product totals for a filled draft, else the entry prompt. */
+const returnSummaryText = (preview: ReturnStockDraftResult): string => {
+  if (preview.error !== null || preview.items.length === 0) {
+    return 'Enter quantities to return.';
+  }
+  const totalUnits = preview.items.reduce((total, item) => total + item.quantity, 0);
+  const unitLabel = `${totalUnits} ${totalUnits === 1 ? 'unit' : 'units'}`;
+  const productLabel = `${preview.items.length} ${preview.items.length === 1 ? 'product' : 'products'}`;
+  return `${unitLabel} across ${productLabel}`;
+};
+
+interface ReturnStockDialogProps {
   group: ScoutCustodyGroup;
   isLoading: boolean;
+  returnError: string | null;
+  onClearReturnError: () => void;
+  onClose: () => void;
   onReturn: (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => Promise<void>;
 }
 
-/** One scout's inline "Return to Unit stock" form: a quantity field per held product. */
-const ScoutReturnForm: React.FC<ScoutReturnFormProps> = ({ group, isLoading, onReturn }) => {
+/**
+ * The return-stock dialog: one quantity field per product the scout holds,
+ * one shared optional reason, and a live unit/product summary of the entered
+ * rows. The parent mounts it only while a scout group is selected, so every
+ * open starts with a fresh draft; a mutation error keeps it open (quantities
+ * preserved) and the parent's onChanged refresh, so an unchanged retry reuses
+ * the same idempotency key and drafts against fresh custody versions.
+ */
+const ReturnStockDialog: React.FC<ReturnStockDialogProps> = ({
+  group,
+  isLoading,
+  returnError,
+  onClearReturnError,
+  onClose,
+  onReturn,
+}) => {
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const handleChange = (productId: string, value: string) => {
-    setDraft((previous) => ({ ...previous, [productId]: value }));
+  const hasCustody = group.items.length > 0;
+  const preview = buildReturnStockItems(normalizeReturnDraft(filterActiveDraft(draft, group)), group.items);
+  const alertMessage = formError ?? returnError;
+
+  const handleQuantityChange = (productId: string) => (event: React.ChangeEvent<HTMLInputElement>) => {
+    setDraft((previous) => ({ ...previous, [productId]: event.target.value }));
+  };
+
+  const handleDismissAlert = () => {
+    setFormError(null);
+    onClearReturnError();
   };
 
   const handleSubmit = async () => {
-    const result = buildReturnStockItems(draft, group.items);
-    if (result.error !== null) {
-      setFormError(result.error);
-      return;
-    }
-    if (result.items.length === 0) {
-      setFormError('Enter at least one quantity to return.');
+    const submission = validateReturnDraft(draft, group, reason);
+    if (!submission.ok) {
+      setFormError(submission.error);
       return;
     }
     setFormError(null);
     try {
-      await onReturn(group, result.items, reason.trim());
-      setDraft({});
-      setReason('');
+      await onReturn(group, submission.items, submission.trimmedReason);
+      onClose();
     } catch {
-      // The parent surfaces mutation errors via its alert; keep the draft for a retry.
+      // The parent surfaces the mutation error inside this dialog; keep the draft for a retry.
     }
   };
 
   return (
-    <Stack spacing={2} sx={{ pt: 1 }}>
-      {formError && (
-        <Alert severity="error" onClose={() => setFormError(null)}>
-          {formError}
-        </Alert>
-      )}
-      <Stack spacing={1}>
-        {group.items.map((item) => (
-          <TextField
-            key={item.productId}
-            label={`${item.productName} to return`}
-            value={draft[item.productId] ?? ''}
-            onChange={(event) => handleChange(item.productId, event.target.value)}
-            disabled={isLoading}
-          />
-        ))}
-        <TextField
-          label="Reason"
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          disabled={isLoading}
-          multiline
-          rows={2}
-        />
-      </Stack>
-      <Button onClick={() => { void handleSubmit(); }} variant="outlined" disabled={isLoading}>
-        Return to Unit stock
-      </Button>
-    </Stack>
+    <Dialog
+      open
+      onClose={() => {
+        if (!isLoading) {
+          onClose();
+        }
+      }}
+      maxWidth="sm"
+      fullWidth
+    >
+      <DialogTitle>Return Stock</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2} sx={{ pt: 1 }}>
+          <Typography variant="body2" color="text.secondary">
+            {`Returning stock from ${scoutDisplayName(group)} (${group.totalQty} held)`}
+          </Typography>
+          {alertMessage !== null && (
+            <Alert severity="error" onClose={handleDismissAlert}>
+              {alertMessage}
+            </Alert>
+          )}
+          {hasCustody ? (
+            <>
+              <Table size="small" aria-label="Return stock items">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Product</TableCell>
+                    <TableCell align="right">In Custody</TableCell>
+                    <TableCell align="right">Qty to Return</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {group.items.map((item) => (
+                    <TableRow key={item.productId}>
+                      <TableCell>{item.productName}</TableCell>
+                      <TableCell align="right">{item.withScoutQty}</TableCell>
+                      <TableCell align="right">
+                        <TextField
+                          size="small"
+                          value={draft[item.productId] ?? ''}
+                          onChange={handleQuantityChange(item.productId)}
+                          disabled={isLoading}
+                          placeholder="0"
+                          slotProps={{
+                            htmlInput: {
+                              'aria-label': `${item.productName} to return`,
+                              inputMode: 'numeric',
+                              min: 0,
+                            },
+                          }}
+                          sx={{ width: 96 }}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              <TextField
+                label="Reason"
+                placeholder="Optional (e.g. Unsold weekend stock)"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                disabled={isLoading}
+                multiline
+                rows={2}
+              />
+              <Typography variant="body2" color="text.secondary">
+                {returnSummaryText(preview)}
+              </Typography>
+            </>
+          ) : (
+            <Typography variant="body2" color="text.secondary">
+              This scout no longer has any stock in custody.
+            </Typography>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} disabled={isLoading}>
+          Cancel
+        </Button>
+        <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading || !hasCustody}>
+          Return to Unit stock
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 };
 
-interface ScoutCustodyGroupViewProps {
+interface CustodyItemChipsProps {
   group: ScoutCustodyGroup;
-  isLoading: boolean;
-  onReturn: (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => Promise<void>;
 }
 
-/** One scout's custody card: name, total in custody, per-product rows, and the return form. */
-const ScoutCustodyGroupView: React.FC<ScoutCustodyGroupViewProps> = ({ group, isLoading, onReturn }) => (
-  <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
-    <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-      {group.sellerName ?? `Profile ${group.profileId}`}
-      {' · '}
-      {group.totalQty} in custody
-    </Typography>
-    <Stack spacing={0}>
-      {group.items.map((item) => (
-        <Typography key={item.productId} variant="body2" color="text.secondary">
-          {item.productName}: {item.withScoutQty}
-        </Typography>
-      ))}
-    </Stack>
-    <ScoutReturnForm group={group} isLoading={isLoading} onReturn={onReturn} />
+/** One scout row's held products as compact horizontal-wrapping chips. */
+const CustodyItemChips: React.FC<CustodyItemChipsProps> = ({ group }) => (
+  <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
+    {group.items.map((item) => (
+      <Chip key={item.productId} size="small" variant="outlined" label={`${item.productName}: ${item.withScoutQty}`} />
+    ))}
   </Stack>
 );
 
-/** Maximum trimmed reason length accepted by the issue dialog. */
-const MAX_ISSUE_REASON_LENGTH = 300;
+interface CustodyRowActionsProps {
+  group: ScoutCustodyGroup;
+  canIssueMore: boolean;
+  onIssueMore: (group: ScoutCustodyGroup) => void;
+  onReturn: (group: ScoutCustodyGroup) => void;
+}
+
+/**
+ * The row's two writes as compact icon buttons, keeping the exact action
+ * names ("Issue More", "Return Stock") as the accessible names. Issue More
+ * only renders for scouts still on the ACTIVE roster, so a removed scout
+ * holding leftover stock sees a clean Return Stock action with no broken
+ * pre-select.
+ */
+const CustodyRowActions: React.FC<CustodyRowActionsProps> = ({ group, canIssueMore, onIssueMore, onReturn }) => (
+  <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
+    {canIssueMore && (
+      <Tooltip title="Issue More">
+        <IconButton size="small" color="primary" aria-label="Issue More" onClick={() => onIssueMore(group)}>
+          <AddBox />
+        </IconButton>
+      </Tooltip>
+    )}
+    <Tooltip title="Return Stock">
+      <IconButton size="small" aria-label="Return Stock" onClick={() => onReturn(group)}>
+        <AssignmentReturn />
+      </IconButton>
+    </Tooltip>
+  </Stack>
+);
+
+interface CustodyGroupRowProps {
+  group: ScoutCustodyGroup;
+  canIssueMore: boolean;
+  onIssueMore: (group: ScoutCustodyGroup) => void;
+  onReturn: (group: ScoutCustodyGroup) => void;
+}
+
+/** One scout's custody row: name, bold total held, the held-product chips, and the actions. */
+const CustodyGroupRow: React.FC<CustodyGroupRowProps> = ({ group, canIssueMore, onIssueMore, onReturn }) => (
+  <TableRow>
+    <TableCell>{scoutDisplayName(group)}</TableCell>
+    <TableCell align="right" sx={{ fontWeight: 600 }}>
+      {group.totalQty}
+    </TableCell>
+    <TableCell>
+      <CustodyItemChips group={group} />
+    </TableCell>
+    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+      <CustodyRowActions group={group} canIssueMore={canIssueMore} onIssueMore={onIssueMore} onReturn={onReturn} />
+    </TableCell>
+  </TableRow>
+);
+
+interface CustodyTableProps {
+  groups: ScoutCustodyGroup[];
+  roster: RosterMember[];
+  onIssueMore: (group: ScoutCustodyGroup) => void;
+  onReturn: (group: ScoutCustodyGroup) => void;
+}
+
+/** The compact custody table: one row per scout group, Stock-tab style. */
+const CustodyTable: React.FC<CustodyTableProps> = ({ groups, roster, onIssueMore, onReturn }) => (
+  <TableContainer sx={{ overflowX: 'auto' }}>
+    <Table size="small" aria-label="Scout custody balances">
+      <TableHead>
+        <TableRow>
+          <TableCell>Scout</TableCell>
+          <TableCell align="right">Total Held</TableCell>
+          <TableCell>Items in Custody</TableCell>
+          <TableCell align="right">Actions</TableCell>
+        </TableRow>
+      </TableHead>
+      <TableBody>
+        {groups.map((group) => (
+          <CustodyGroupRow
+            key={group.profileId}
+            group={group}
+            canIssueMore={roster.some((member) => member.profileId === group.profileId)}
+            onIssueMore={onIssueMore}
+            onReturn={onReturn}
+          />
+        ))}
+      </TableBody>
+    </Table>
+  </TableContainer>
+);
+
 
 /** The validated issue payload, or the rejection message. */
 type IssueDraftSubmission =
   | { ok: true; profileId: string; campaignId: string; items: IssueBatchItem[]; trimmedReason: string }
   | { ok: false; error: string };
-
-/** Validates the trimmed reason: at most 300 characters. */
-const validateIssueReason = (trimmedReason: string): string | null => {
-  if (trimmedReason.length > MAX_ISSUE_REASON_LENGTH) {
-    return `Reason must be at most ${MAX_ISSUE_REASON_LENGTH} characters.`;
-  }
-  return null;
-};
 
 /**
  * Validates one issue draft in order: the scout, then the batch quantities
@@ -234,7 +479,7 @@ const validateIssueDraft = (
     return { ok: false, error: 'Enter a quantity for at least one product.' };
   }
   const trimmedReason = reason.trim();
-  const reasonError = validateIssueReason(trimmedReason);
+  const reasonError = validateReasonLength(trimmedReason);
   if (reasonError !== null) {
     return { ok: false, error: reasonError };
   }
@@ -329,8 +574,10 @@ interface IssueStockDialogProps {
   unitCampaignId: string;
   roster: RosterMember[];
   products: ProductOption[];
-  /** Refreshes the parent's inventory snapshot after a successful write. */
-  onChanged: () => void;
+  /** Pre-selects this roster member when the dialog opens (the row's "Issue More" action). */
+  initialProfileId?: string;
+  /** Refreshes the parent's inventory snapshot after a write (may be async). */
+  onChanged: () => void | Promise<unknown>;
   onClose: () => void;
 }
 
@@ -345,10 +592,16 @@ const IssueStockDialog: React.FC<IssueStockDialogProps> = ({
   unitCampaignId,
   roster,
   products,
+  initialProfileId,
   onChanged,
   onClose,
 }) => {
-  const [selectedMember, setSelectedMember] = useState<RosterMember | undefined>(undefined);
+  // The parent mounts the dialog only while it is open, so this initializer
+  // runs once per open: a row's "Issue More" pre-selects that scout, while
+  // the header button passes no initialProfileId and starts unselected.
+  const [selectedMember, setSelectedMember] = useState<RosterMember | undefined>(() =>
+    roster.find((member) => member.profileId === initialProfileId),
+  );
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -362,11 +615,11 @@ const IssueStockDialog: React.FC<IssueStockDialogProps> = ({
     onCompleted: () => {
       keySlotRef.current = null;
       setMutationError(null);
-      onChanged();
+      void onChanged();
     },
     onError: (error: Error) => {
       setMutationError(error.message);
-      onChanged();
+      void onChanged();
     },
   });
 
@@ -476,13 +729,128 @@ const IssueStockDialog: React.FC<IssueStockDialogProps> = ({
   );
 };
 
+/**
+ * The group a row's Return Stock action opened, looked up fresh from the
+ * current groups on every render, so the onChanged refresh a failed write
+ * triggers hands the dialog's retry fresh custody versions.
+ */
+const findReturningGroup = (
+  groups: ScoutCustodyGroup[],
+  returningProfileId: string | null,
+): ScoutCustodyGroup | null => {
+  if (returningProfileId === null) {
+    return null;
+  }
+  return groups.find((group) => group.profileId === returningProfileId) ?? null;
+};
+
+/**
+ * Keeps a scout's identity (name, profile, campaign) but zeroes the items and
+ * total, so the return dialog stays mounted with a clean "no stock" state when
+ * a concurrent refresh drains the scout's custody to 0 instead of unmounting
+ * and silently dropping the draft and error.
+ */
+const emptyCustodyGroup = (group: ScoutCustodyGroup): ScoutCustodyGroup => ({
+  ...group,
+  items: [],
+  totalQty: 0,
+});
+
+/**
+ * Resolves the group the return dialog drafts against: the live group while the
+ * scout still holds stock, else an emptied copy of the group captured at open
+ * time, else null when no return was opened.
+ */
+const resolveReturnDialogGroup = (
+  liveGroup: ScoutCustodyGroup | null,
+  opened: ScoutCustodyGroup | null,
+): ScoutCustodyGroup | null => {
+  if (opened === null) {
+    return null;
+  }
+  return liveGroup ?? emptyCustodyGroup(opened);
+};
+
+interface SectionReturnErrorAlertProps {
+  error: string | null;
+  dialogOpen: boolean;
+  onDismiss: () => void;
+}
+
+/**
+ * The section-level fallback for a return error whose dialog has already closed:
+ * renders the error as an Alert only while no return dialog is open, so the
+ * message is never silently dropped.
+ */
+const SectionReturnErrorAlert: React.FC<SectionReturnErrorAlertProps> = ({ error, dialogOpen, onDismiss }) => {
+  if (error === null || dialogOpen) {
+    return null;
+  }
+  return (
+    <Alert severity="error" onClose={onDismiss}>
+      {error}
+    </Alert>
+  );
+};
+
+interface ReturnStockFlowProps {
+  returnError: string | null;
+  onClearReturnError: () => void;
+  openedReturnGroup: ScoutCustodyGroup | null;
+  returningGroup: ScoutCustodyGroup | null;
+  returning: boolean;
+  returnRefreshing: boolean;
+  onClose: () => void;
+  onReturn: (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => Promise<void>;
+}
+
+/**
+ * The section's return-stock flow: the fallback error Alert (when no dialog is
+ * open) plus the ReturnStockDialog, gated on an opened group so a concurrent
+ * refresh that drains custody to 0 keeps the dialog mounted (with a clean "no
+ * stock" state and any error) instead of unmounting it. isLoading also covers
+ * the onChanged refresh a failed write triggers, so a retry cannot submit a
+ * stale expectedCustodyVersion while fresh versions are still loading.
+ */
+const ReturnStockFlow: React.FC<ReturnStockFlowProps> = ({
+  returnError,
+  onClearReturnError,
+  openedReturnGroup,
+  returningGroup,
+  returning,
+  returnRefreshing,
+  onClose,
+  onReturn,
+}) => {
+  const dialogGroup = resolveReturnDialogGroup(returningGroup, openedReturnGroup);
+  return (
+    <>
+      <SectionReturnErrorAlert
+        error={returnError}
+        dialogOpen={openedReturnGroup !== null}
+        onDismiss={onClearReturnError}
+      />
+      {dialogGroup !== null && (
+        <ReturnStockDialog
+          group={dialogGroup}
+          isLoading={returning || returnRefreshing}
+          returnError={returnError}
+          onClearReturnError={onClearReturnError}
+          onClose={onClose}
+          onReturn={onReturn}
+        />
+      )}
+    </>
+  );
+};
+
 export interface ScoutCustodySectionProps {
   unitCampaignId: string;
   scoutCustody: GqlScoutCustodyBalanceFieldsFragment[];
   products: ProductOption[];
   roster: RosterMember[];
-  /** Refreshes the parent's inventory snapshot after a successful write. */
-  onChanged: () => void;
+  /** Refreshes the parent's inventory snapshot after a write (may be async). */
+  onChanged: () => void | Promise<unknown>;
 }
 
 export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
@@ -493,18 +861,25 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
   onChanged,
 }) => {
   const [issueOpen, setIssueOpen] = useState(false);
+  const [issueProfileId, setIssueProfileId] = useState<string | undefined>(undefined);
+  const [returningProfileId, setReturningProfileId] = useState<string | null>(null);
+  const [openedReturnGroup, setOpenedReturnGroup] = useState<ScoutCustodyGroup | null>(null);
   const [returnError, setReturnError] = useState<string | null>(null);
+  const [returnRefreshing, setReturnRefreshing] = useState(false);
   const returnKeySlotRef = useRef<IdempotencyKeySlot | null>(null);
 
   const [returnStock, { loading: returning }] = useMutation(RETURN_STOCK_FROM_SCOUT, {
     onCompleted: () => {
       returnKeySlotRef.current = null;
       setReturnError(null);
-      onChanged();
+      void onChanged();
     },
     onError: (error: Error) => {
       setReturnError(error.message);
-      onChanged();
+      // Track the onChanged refresh so a retry cannot submit a stale
+      // expectedCustodyVersion while fresh custody versions are still loading.
+      setReturnRefreshing(true);
+      void Promise.resolve(onChanged()).finally(() => setReturnRefreshing(false));
     },
   });
 
@@ -512,9 +887,22 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
     scoutCustody.filter((row) => row.withScoutQty > 0).map(toCustodyRow),
   );
 
+  // The dialog drafts against the CURRENT group lookup, so the onChanged
+  // refresh a failed write triggers hands the retry fresh custody versions.
+  const returningGroup = findReturningGroup(groups, returningProfileId);
+
   const handleReturn = async (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => {
     setReturnError(null);
-    const fingerprint = JSON.stringify([group.profileId, group.campaignId, items, reason]);
+    // Fingerprint only the logical submission (products, quantities, reason),
+    // never the per-item expectedCustodyVersion: a version-only refresh from
+    // onChanged must reuse the EXACT same idempotency key, or an ambiguous
+    // network timeout could be retried as a duplicate return.
+    const fingerprint = JSON.stringify([
+      group.profileId,
+      group.campaignId,
+      items.map(({ productId, quantity }) => [productId, quantity]),
+      reason,
+    ]);
     const idempotencyKey = resolveIdempotencyKey(returnKeySlotRef, fingerprint);
     await returnStock({
       variables: {
@@ -530,16 +918,33 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
     });
   };
 
+  const handleOpenIssue = () => {
+    setIssueProfileId(undefined);
+    setIssueOpen(true);
+  };
+
+  const handleOpenIssueFor = (group: ScoutCustodyGroup) => {
+    setIssueProfileId(group.profileId);
+    setIssueOpen(true);
+  };
+
+  const handleOpenReturn = (group: ScoutCustodyGroup) => {
+    returnKeySlotRef.current = null;
+    setReturnError(null);
+    setReturningProfileId(group.profileId);
+    setOpenedReturnGroup(group);
+  };
+
+  const handleCloseReturn = () => {
+    setReturnError(null);
+    setReturningProfileId(null);
+    setOpenedReturnGroup(null);
+  };
+
   return (
     <Stack spacing={2}>
-      {returnError !== null && (
-        <Alert severity="error" onClose={() => setReturnError(null)}>
-          {returnError}
-        </Alert>
-      )}
-
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-        <Button variant="contained" onClick={() => setIssueOpen(true)}>
+        <Button variant="contained" size="small" startIcon={<AddBox />} onClick={handleOpenIssue} disabled={returning}>
           Issue Stock to Scout
         </Button>
       </Stack>
@@ -549,16 +954,7 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
           No stock is in scouts&apos; custody yet.
         </Typography>
       ) : (
-        <Stack spacing={0}>
-          {groups.map((group) => (
-            <ScoutCustodyGroupView
-              key={group.profileId}
-              group={group}
-              isLoading={returning}
-              onReturn={handleReturn}
-            />
-          ))}
-        </Stack>
+        <CustodyTable groups={groups} roster={roster} onIssueMore={handleOpenIssueFor} onReturn={handleOpenReturn} />
       )}
 
       {issueOpen && (
@@ -566,10 +962,22 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
           unitCampaignId={unitCampaignId}
           roster={roster}
           products={products}
+          initialProfileId={issueProfileId}
           onChanged={onChanged}
           onClose={() => setIssueOpen(false)}
         />
       )}
+
+      <ReturnStockFlow
+        returnError={returnError}
+        onClearReturnError={() => setReturnError(null)}
+        openedReturnGroup={openedReturnGroup}
+        returningGroup={returningGroup}
+        returning={returning}
+        returnRefreshing={returnRefreshing}
+        onClose={handleCloseReturn}
+        onReturn={handleReturn}
+      />
     </Stack>
   );
 };

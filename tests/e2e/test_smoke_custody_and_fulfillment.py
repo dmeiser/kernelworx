@@ -3,9 +3,9 @@
 Walkthrough coverage (docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md):
 
 * SS-SM-04 — a BATCH issue of two products moves stock from kernel stock into
-  the scout's custody card (issue), and a partial return moves it back
-  (return-to-unit-stock); the order view stays PII-redacted for the unit
-  admin watching the fulfillment.
+  the scout's custody row (issue), and a partial return through the row's
+  *Return Stock* dialog moves it back (return-to-unit-stock); the order view
+  stays PII-redacted for the unit admin watching the fulfillment.
 * SS-SM-10 — the council-need basis is a unit setting; switching it to
   *After Assignments* swaps the positions table's primary/secondary need
   readings, and fulfilling an order line from *Kernel Stock* draws the stock
@@ -40,8 +40,8 @@ Units have no delete operation, so everything created here is run-scoped
 Tab topology (post-redesign)
 ---------------------------
 The campaign detail page keeps the active section in ``?tab=``.  The ledger
-positions live on the **Stock** tab (default) and the scout custody cards on
-their own **Scout Custody** tab, so every custody issue/return crosses both:
+positions live on the **Stock** tab (default) and the scout custody table on
+its own **Scout Custody** tab, so every custody issue/return crosses both:
 :meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.issue_stock_batch`
 (and the single-product :meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.issue_stock`
 wrapper) and
@@ -423,7 +423,7 @@ def test_issue_to_scout_moves_stock_to_custody(owner_page: Page, _module_state: 
     ONE *Issue Stock to Scout* dialog issues 4 Butter Popcorn and 2 Caramel
     Corn to Avery.  The Butter position drops to Kernel 6 / Unassigned 6 while
     With Scout reads 4 and Total Unit-Owned stays 10; the Caramel position
-    drops to Kernel 4; Avery's custody card reads ``6 in custody`` (4 + 2) and
+    drops to Kernel 4; Avery's custody row reads Total Held 6 (4 + 2) and
     lists 4 of the Butter; and the campaign's order list is still empty (no
     sales yet).
     """
@@ -442,9 +442,9 @@ def test_issue_to_scout_moves_stock_to_custody(owner_page: Page, _module_state: 
     assert campaign.position_metric(_SECOND_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 4
     # The custody card lives on its own tab, so this read crosses back over.
     campaign.switch_to_tab(UnitCampaignPage.TAB_CUSTODY)
-    assert campaign.has_custody_card(avery_name), "Avery's custody card must render after the issue"
-    assert campaign.custody_total(avery_name) == 6, "The custody card header must read 6 in custody"
-    assert campaign.custody_product_qty(avery_name, _PRODUCT) == 4, "The card must list 4 of the product"
+    assert campaign.has_custody_card(avery_name), "Avery's custody row must render after the issue"
+    assert campaign.custody_total(avery_name) == 6, "The custody row's Total Held must read 6"
+    assert campaign.custody_product_qty(avery_name, _PRODUCT) == 4, "The row must list 4 of the product"
     campaign.switch_to_tab(UnitCampaignPage.TAB_ORDERS)
     assert campaign.has_empty_orders(), "Issuing stock must not create an order"
 
@@ -454,10 +454,10 @@ def test_more_issues_and_partial_return(owner_page: Page, _module_state: dict[st
     """SS-SM-04: two more issues then a partial return keep the totals intact.
 
     Issuing 2 more Butter to Avery moves its With Scout to 6 and Kernel to 4;
-    returning 1 through the card's inline form moves them back to 5 / 5 while
-    Total Unit-Owned stays 10 throughout — stock only changes hands, it is
-    never created or destroyed by custody movements.  The card's header total
-    also carries the 2 Caramel from the batch issue (8, then 7).
+    returning 1 through the row's *Return Stock* dialog moves them back to 5 /
+    5 while Total Unit-Owned stays 10 throughout — stock only changes hands,
+    it is never created or destroyed by custody movements.  The row's Total
+    Held also carries the 2 Caramel from the batch issue (8, then 7).
     """
     unit_id = _require(_module_state, "unit_id")
     avery_name = _require(_module_state, "avery_name")
