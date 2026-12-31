@@ -245,6 +245,47 @@ export function isValidationError(error: ApolloLikeError | unknown): boolean {
 }
 
 /**
+ * Structured GraphQL error codes guaranteed to reject before DynamoDB's
+ * `TransactWriteItems` commits (so no `IDEM#` replay marker was stored).
+ *
+ * Fail-safe allowlist: any other code — including `DATABASE_ERROR` (which
+ * `classify_dynamodb_error` emits for DynamoDB HTTP 500 `InternalServerError`),
+ * `INTERNAL_ERROR`, `SERVICE_UNAVAILABLE`, AppSync/Lambda invocation faults
+ * (`Lambda:Timeout`, `Lambda:Unhandled`, `InternalServerError`), unknown codes,
+ * or transport errors with no code — defaults to ambiguous so an unchanged
+ * retry replays its frozen `(idempotencyKey, expectedVersion)` payload instead
+ * of minting a fresh key and double-committing.
+ */
+const DEFINITIVE_PRE_COMMIT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'CONFLICT',
+  'RESOURCE_BUSY',
+  'INVALID_INPUT',
+  'VALIDATION_ERROR',
+  'FORBIDDEN',
+  'UNAUTHORIZED',
+  'UNAUTHENTICATED',
+  'NOT_FOUND',
+  'PROFILE_NOT_FOUND',
+  'CAMPAIGN_NOT_FOUND',
+  'ORDER_NOT_FOUND',
+  'ALREADY_EXISTS',
+  'DUPLICATE_ENTRY',
+  'CAMPAIGN_LOCKED',
+  'ORDER_ALREADY_DELETED',
+]);
+
+/**
+ * True only when the error carries a known pre-commit backend rejection code
+ * (where `TransactWriteItems` definitely did not commit and no idempotency
+ * marker was written). Unknown, 5xx, DynamoDB `DATABASE_ERROR`, Lambda
+ * timeout/unhandled, and transport errors all return `false` (ambiguous).
+ */
+export function isDefinitivePreCommitRejection(error: ApolloLikeError | unknown): boolean {
+  const code = getErrorCode(error);
+  return code !== undefined && DEFINITIVE_PRE_COMMIT_ERROR_CODES.has(code);
+}
+
+/**
  * Public checkout error mapping (SEC-11).
  *
  * The public order pages are anonymous: they carry no session, and the person

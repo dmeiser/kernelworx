@@ -26,8 +26,17 @@
  *   drafts do) and validated with buildReturnStockItems (rejecting invalid /
  *   over-custody / empty batches and an over-long reason before submitting)
  *   and sends ALL entered products in one call. A failed write keeps the
- *   dialog open with its draft and calls onChanged, so the retry reuses the
- *   same idempotency key and drafts against fresh custody versions.
+ *   dialog open with its draft and calls onChanged, and the retry follows a
+ *   two-case rule keyed on the user's raw draft: when the draft and reason are
+ *   unchanged, the retry replays the exact frozen (idempotency key, attempted
+ *   items) pair — bypassing custody re-filtering and re-validation, because
+ *   the onChanged refresh may have drained or version-bumped the products the
+ *   draft names — so the backend's requestFingerprint matches byte-for-byte.
+ *   A definitive pre-commit rejection (a structured GraphQL error code whose
+ *   transaction never committed, which never stored an idempotency marker) or
+ *   any draft edit clears the slot, so the retry re-validates against the
+ *   refreshed custody and mints a fresh key carrying the refreshed
+ *   expectedCustodyVersions.
  */
 
 import React, { useRef, useState } from 'react';
@@ -67,6 +76,7 @@ import {
   type ReturnStockItem,
   type ReturnStockDraftResult,
 } from '../../lib/inventoryMath';
+import { getErrorMessage, isDefinitivePreCommitRejection } from '../../lib/api-utils';
 import { createIdempotencyKey } from '../../lib/idempotency';
 import type {
   GqlIssueStockBatchToScoutMutation,
@@ -114,6 +124,36 @@ const resolveIdempotencyKey = (slot: { current: IdempotencyKeySlot | null }, fin
   const key = createIdempotencyKey();
   slot.current = { fingerprint, key };
   return key;
+};
+
+interface ReturnAttemptSlot {
+  /** Fingerprint of the raw draft + reason that produced this attempt. */
+  draftFingerprint: string;
+  key: string;
+  attemptedItems: ReturnStockItem[];
+  attemptedReason: string;
+}
+
+/**
+ * Fingerprints one return draft from the user's RAW inputs only: the
+ * normalized (trimmed, explicit zeros blanked) non-empty entries sorted by
+ * productId, plus the trimmed reason and the (profileId, campaignId) pair.
+ * It never reads group.items or any expectedCustodyVersion, so a refresh that
+ * drains or version-bumps the held products cannot change it — an unchanged
+ * draft after an ambiguous failure still fingerprints identically and replays
+ * its frozen attempt, while any edit or reason change mints a fresh one.
+ */
+const buildReturnDraftFingerprint = (
+  profileId: string,
+  campaignId: string,
+  draft: Record<string, string>,
+  reason: string,
+): string => {
+  const normalized = normalizeReturnDraft(draft);
+  const entries = Object.entries(normalized)
+    .filter(([, value]) => value !== '')
+    .sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([profileId, campaignId, entries, reason.trim()]);
 };
 
 /** Maximum trimmed reason length accepted by the custody dialogs. */
@@ -209,7 +249,14 @@ interface ReturnStockDialogProps {
   returnError: string | null;
   onClearReturnError: () => void;
   onClose: () => void;
-  onReturn: (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => Promise<void>;
+  /** Replays the frozen attempt when the live slot matches this draft's fingerprint. */
+  onReplayPendingReturn: (group: ScoutCustodyGroup, draftFingerprint: string) => Promise<boolean>;
+  onReturn: (
+    group: ScoutCustodyGroup,
+    items: ReturnStockItem[],
+    reason: string,
+    draftFingerprint: string,
+  ) => Promise<void>;
 }
 
 /**
@@ -217,8 +264,12 @@ interface ReturnStockDialogProps {
  * one shared optional reason, and a live unit/product summary of the entered
  * rows. The parent mounts it only while a scout group is selected, so every
  * open starts with a fresh draft; a mutation error keeps it open (quantities
- * preserved) and the parent's onChanged refresh, so an unchanged retry reuses
- * the same idempotency key and drafts against fresh custody versions.
+ * preserved) and the parent's onChanged refresh hands the retry fresh custody
+ * versions. An unchanged retry replays the frozen attempt behind the original
+ * key WITHOUT re-filtering or re-validating against the refreshed custody (a
+ * drained or version-bumped product must not block or mutate the replay),
+ * while a definitive pre-commit rejection or any draft edit re-validates and
+ * sends under a fresh key.
  */
 const ReturnStockDialog: React.FC<ReturnStockDialogProps> = ({
   group,
@@ -226,6 +277,7 @@ const ReturnStockDialog: React.FC<ReturnStockDialogProps> = ({
   returnError,
   onClearReturnError,
   onClose,
+  onReplayPendingReturn,
   onReturn,
 }) => {
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -246,14 +298,24 @@ const ReturnStockDialog: React.FC<ReturnStockDialogProps> = ({
   };
 
   const handleSubmit = async () => {
-    const submission = validateReturnDraft(draft, group, reason);
-    if (!submission.ok) {
-      setFormError(submission.error);
-      return;
-    }
     setFormError(null);
+    onClearReturnError();
+    const draftFingerprint = buildReturnDraftFingerprint(group.profileId, group.campaignId, draft, reason);
     try {
-      await onReturn(group, submission.items, submission.trimmedReason);
+      // An unchanged draft replays the parent's frozen attempt (same key, same
+      // items, same versions) and skips custody re-filtering and validation:
+      // the onChanged refresh may have drained or version-bumped the products
+      // the draft names, which must not block or mutate the replay.
+      if (await onReplayPendingReturn(group, draftFingerprint)) {
+        onClose();
+        return;
+      }
+      const submission = validateReturnDraft(draft, group, reason);
+      if (!submission.ok) {
+        setFormError(submission.error);
+        return;
+      }
+      await onReturn(group, submission.items, submission.trimmedReason, draftFingerprint);
       onClose();
     } catch {
       // The parent surfaces the mutation error inside this dialog; keep the draft for a retry.
@@ -801,7 +863,13 @@ interface ReturnStockFlowProps {
   returning: boolean;
   returnRefreshing: boolean;
   onClose: () => void;
-  onReturn: (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => Promise<void>;
+  onReplayPendingReturn: (group: ScoutCustodyGroup, draftFingerprint: string) => Promise<boolean>;
+  onReturn: (
+    group: ScoutCustodyGroup,
+    items: ReturnStockItem[],
+    reason: string,
+    draftFingerprint: string,
+  ) => Promise<void>;
 }
 
 /**
@@ -820,6 +888,7 @@ const ReturnStockFlow: React.FC<ReturnStockFlowProps> = ({
   returning,
   returnRefreshing,
   onClose,
+  onReplayPendingReturn,
   onReturn,
 }) => {
   const dialogGroup = resolveReturnDialogGroup(returningGroup, openedReturnGroup);
@@ -837,6 +906,7 @@ const ReturnStockFlow: React.FC<ReturnStockFlowProps> = ({
           returnError={returnError}
           onClearReturnError={onClearReturnError}
           onClose={onClose}
+          onReplayPendingReturn={onReplayPendingReturn}
           onReturn={onReturn}
         />
       )}
@@ -866,7 +936,7 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
   const [openedReturnGroup, setOpenedReturnGroup] = useState<ScoutCustodyGroup | null>(null);
   const [returnError, setReturnError] = useState<string | null>(null);
   const [returnRefreshing, setReturnRefreshing] = useState(false);
-  const returnKeySlotRef = useRef<IdempotencyKeySlot | null>(null);
+  const returnKeySlotRef = useRef<ReturnAttemptSlot | null>(null);
 
   const [returnStock, { loading: returning }] = useMutation(RETURN_STOCK_FROM_SCOUT, {
     onCompleted: () => {
@@ -875,7 +945,14 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
       void onChanged();
     },
     onError: (error: Error) => {
-      setReturnError(error.message);
+      if (isDefinitivePreCommitRejection(error)) {
+        // The rejection failed before the transaction committed, so no
+        // idempotency marker exists: clear the slot so the retry re-validates
+        // against the refreshed custody and mints a fresh key carrying the
+        // refreshed expectedCustodyVersions.
+        returnKeySlotRef.current = null;
+      }
+      setReturnError(getErrorMessage(error));
       // Track the onChanged refresh so a retry cannot submit a stale
       // expectedCustodyVersion while fresh custody versions are still loading.
       setReturnRefreshing(true);
@@ -891,19 +968,53 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
   // refresh a failed write triggers hands the retry fresh custody versions.
   const returningGroup = findReturningGroup(groups, returningProfileId);
 
-  const handleReturn = async (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => {
+  /**
+   * Replays the live attempt's exact frozen (key, items, reason) pair when the
+   * dialog's current raw draft still fingerprints identically, so the backend's
+   * requestFingerprint matches byte-for-byte even though the onChanged refresh
+   * moved custody. Returns false when no slot is live or the draft/reason
+   * changed, leaving the caller to validate and submit fresh.
+   */
+  const handleReplayPendingReturn = async (
+    group: ScoutCustodyGroup,
+    draftFingerprint: string,
+  ): Promise<boolean> => {
+    const slot = returnKeySlotRef.current;
+    if (slot === null || slot.draftFingerprint !== draftFingerprint) {
+      return false;
+    }
     setReturnError(null);
-    // Fingerprint only the logical submission (products, quantities, reason),
-    // never the per-item expectedCustodyVersion: a version-only refresh from
-    // onChanged must reuse the EXACT same idempotency key, or an ambiguous
-    // network timeout could be retried as a duplicate return.
-    const fingerprint = JSON.stringify([
-      group.profileId,
-      group.campaignId,
-      items.map(({ productId, quantity }) => [productId, quantity]),
-      reason,
-    ]);
-    const idempotencyKey = resolveIdempotencyKey(returnKeySlotRef, fingerprint);
+    await returnStock({
+      variables: {
+        input: {
+          unitCampaignId,
+          profileId: group.profileId,
+          campaignId: group.campaignId,
+          items: slot.attemptedItems,
+          reason: slot.attemptedReason || undefined,
+          idempotencyKey: slot.key,
+        },
+      },
+    });
+    return true;
+  };
+
+  /**
+   * Submits a fresh attempt under a fresh key, freezing the (fingerprint,
+   * key, items, reason) tuple in the slot for an unchanged-draft replay. Only
+   * reached when no matching live slot exists (a definitive pre-commit
+   * rejection cleared it, or the dialog was reopened) or the user edited the
+   * draft/reason, so minting here is always exact.
+   */
+  const handleReturn = async (
+    group: ScoutCustodyGroup,
+    items: ReturnStockItem[],
+    reason: string,
+    draftFingerprint: string,
+  ): Promise<void> => {
+    setReturnError(null);
+    const key = createIdempotencyKey();
+    returnKeySlotRef.current = { draftFingerprint, key, attemptedItems: items, attemptedReason: reason };
     await returnStock({
       variables: {
         input: {
@@ -912,7 +1023,7 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
           campaignId: group.campaignId,
           items,
           reason: reason || undefined,
-          idempotencyKey,
+          idempotencyKey: key,
         },
       },
     });
@@ -976,6 +1087,7 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
         returning={returning}
         returnRefreshing={returnRefreshing}
         onClose={handleCloseReturn}
+        onReplayPendingReturn={handleReplayPendingReturn}
         onReturn={handleReturn}
       />
     </Stack>

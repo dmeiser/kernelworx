@@ -1101,7 +1101,12 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
       />
       <SalesStatusNotice event={event} />
       {saleOpen && catalogProducts.length > 0 && (
+        // Keyed by the event id: the pathless layout route can swap
+        // :showAndSellId under a mounted section, and the key forces the
+        // panel (its drafts and attempt records) to remount cleanly per
+        // event instead of re-pointing one event's desk at another's data.
         <SalesDeskBatchPanel
+          key={event.showAndSellId}
           event={event}
           catalogProducts={catalogProducts}
           unitPaymentMethods={unitPaymentMethods}

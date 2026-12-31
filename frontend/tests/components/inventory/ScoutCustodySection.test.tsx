@@ -16,8 +16,14 @@
  * Zero-balance rows are filtered out before grouping, and a removed scout
  * (off the roster) still renders a clean Return Stock action. Issue and
  * return each carry the roster member's campaign and one reused idempotency
- * key per logical submission. Errors call onChanged so OCC conflicts recover;
- * both dialogs render their errors inside the dialog.
+ * key per logical submission. Errors call onChanged so OCC conflicts recover:
+ * an ambiguous (transport/5xx, DATABASE_ERROR) return failure replays the
+ * frozen (key, items) pair under the same key whenever the user's raw draft
+ * is unchanged — bypassing custody re-filtering and validation, so a drained
+ * or version-bumped product cannot block or mutate the replay — while a
+ * definitive pre-commit rejection or a draft edit re-validates against the
+ * refreshed custody and mints a fresh key; both dialogs render their errors
+ * inside the dialog.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -37,6 +43,7 @@ import type {
 } from '../../../src/types';
 import type { RosterMember, ProductOption } from '../../../src/components/inventory/ScoutCustodySection';
 import { createIdempotencyKey } from '../../../src/lib/idempotency';
+import { GraphQLError } from 'graphql';
 
 // Controllable idempotency key mock so key reuse across retries is testable.
 vi.mock('../../../src/lib/idempotency', () => ({
@@ -220,6 +227,25 @@ const openReturnDialog = async (rowIndex = 0) => {
 /** The return dialog's quantity field for one product (matched by its aria-label). */
 const returnQuantityField = (dialog: HTMLElement, productName: string): HTMLElement =>
   within(dialog).getByLabelText(`${productName} to return`);
+
+/**
+ * Re-renders with every custody version bumped once per onChanged refresh,
+ * simulating the parent's refetch handing the dialog fresh versions between
+ * submissions (shared by the return-retry idempotency tests).
+ */
+const VersionHarness = () => {
+  const [refreshCount, setRefreshCount] = useState(0);
+  const custody = DEFAULT_CUSTODY.map((row) => ({ ...row, version: row.version + refreshCount }));
+  return (
+    <ScoutCustodySection
+      unitCampaignId="uc-1"
+      scoutCustody={custody}
+      products={DEFAULT_PRODUCTS}
+      roster={DEFAULT_ROSTER}
+      onChanged={() => setRefreshCount((count) => count + 1)}
+    />
+  );
+};
 
 describe('ScoutCustodySection', () => {
   beforeEach(() => {
@@ -862,11 +888,13 @@ describe('ScoutCustodySection', () => {
     expect(inputs[2]?.idempotencyKey).toBe('return-key-2');
   });
 
-  test('an unchanged retry after expectedCustodyVersion changes reuses the exact same idempotency key', async () => {
-    mockCreateIdempotencyKey
-      .mockReturnValueOnce('return-key-1')
-      .mockReturnValueOnce('return-key-2');
+  test('an ambiguous transport failure replays the frozen (key, items) pair even after custody versions move', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('return-key-1');
     const inputs: Record<string, unknown>[] = [];
+    // A transport-level failure carries no GraphQL errorCode: the server's
+    // commit outcome may still be ambiguous (the version bump below shows the
+    // server-side state may already have moved), so the retry must replay the
+    // exact frozen payload under the same key.
     const captureReturnError: MockedResponse = {
       request: {
         query: RETURN_STOCK_FROM_SCOUT,
@@ -875,25 +903,9 @@ describe('ScoutCustodySection', () => {
           return true;
         },
       },
-      error: new Error('occ conflict'),
+      error: new Error('Network timeout'),
     };
 
-    // The harness re-renders with every custody version bumped once per
-    // onChanged refresh, simulating the parent's refetch handing the dialog
-    // fresh versions between the two submissions.
-    const VersionHarness = () => {
-      const [refreshCount, setRefreshCount] = useState(0);
-      const custody = DEFAULT_CUSTODY.map((row) => ({ ...row, version: row.version + refreshCount }));
-      return (
-        <ScoutCustodySection
-          unitCampaignId="uc-1"
-          scoutCustody={custody}
-          products={DEFAULT_PRODUCTS}
-          roster={DEFAULT_ROSTER}
-          onChanged={() => setRefreshCount((count) => count + 1)}
-        />
-      );
-    };
     render(
       <MockedProvider mocks={[captureReturnError, captureReturnError]}>
         <VersionHarness />
@@ -907,7 +919,7 @@ describe('ScoutCustodySection', () => {
     const submit = within(dialog).getByRole('button', { name: /^return to unit stock$/i });
 
     await user.click(submit);
-    await waitFor(() => expect(within(dialog).getByText('occ conflict')).toBeInTheDocument());
+    await waitFor(() => expect(within(dialog).getByText('Network timeout')).toBeInTheDocument());
     // The refresh bumped prod-1's custody version; wait for the retry to re-enable.
     await waitFor(() => expect(submit).toBeEnabled());
 
@@ -915,8 +927,10 @@ describe('ScoutCustodySection', () => {
     await user.click(submit);
     await waitFor(() => expect(inputs).toHaveLength(2));
 
-    // The version-only refresh reused the EXACT same key: one key minted, both
-    // submissions carry it, even though expectedCustodyVersion moved 2 -> 3.
+    // The ambiguous failure replayed the EXACT same key AND the frozen items:
+    // one key minted, both submissions carry it, and the retry's
+    // expectedCustodyVersion stayed at the original 2 (not the refreshed 3)
+    // so the backend's requestFingerprint matches byte-for-byte.
     expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
     expect(inputs[0]).toMatchObject({
       idempotencyKey: 'return-key-1',
@@ -924,12 +938,197 @@ describe('ScoutCustodySection', () => {
     });
     expect(inputs[1]).toMatchObject({
       idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 }],
+    });
+  });
+
+  test('an ambiguous INTERNAL_ERROR (5xx) failure replays the frozen pair under the same key', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('return-key-1');
+    const inputs: Record<string, unknown>[] = [];
+    const captureVariables = (vars: { input: Record<string, unknown> }) => {
+      inputs.push(vars.input);
+      return true;
+    };
+    // A 5xx backend fault keeps the commit outcome ambiguous (the idempotency
+    // marker may already be stored), so the retry replays the frozen pair.
+    const ambiguousFaultMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        errors: [new GraphQLError('Transient backend fault', { extensions: { errorCode: 'INTERNAL_ERROR' } })],
+      },
+    };
+    const successMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        data: {
+          returnStockFromScout: {
+            positions: [makePosition()],
+            custodyBalances: [makeCustody()],
+          },
+        },
+      },
+    };
+
+    render(
+      <MockedProvider mocks={[ambiguousFaultMock, successMock]}>
+        <VersionHarness />
+      </MockedProvider>,
+    );
+
+    const user = userEvent.setup();
+    await user.click(returnStockButtons()[0] as HTMLElement);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(returnQuantityField(dialog, 'Popcorn'), '2');
+    const submit = within(dialog).getByRole('button', { name: /^return to unit stock$/i });
+
+    await user.click(submit);
+    await waitFor(() => expect(within(dialog).getByText('Transient backend fault')).toBeInTheDocument());
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    // Unchanged retry: same key, frozen expectedCustodyVersion 2 (not 3).
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+    expect(inputs[0]).toMatchObject({
+      idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 }],
+    });
+    expect(inputs[1]).toMatchObject({
+      idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 }],
+    });
+    // The replayed request committed, so the dialog closes.
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  test('an ambiguous DATABASE_ERROR (DynamoDB 5xx) failure replays the frozen pair under the same key', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('return-key-1');
+    const inputs: Record<string, unknown>[] = [];
+    const captureVariables = (vars: { input: Record<string, unknown> }) => {
+      inputs.push(vars.input);
+      return true;
+    };
+    // DynamoDB's HTTP 500 surfaces as DATABASE_ERROR, whose commit outcome is
+    // unknown (the transaction may have committed and stored the idempotency
+    // marker): it must NOT be treated as a definitive pre-commit rejection, so
+    // the unchanged retry replays the frozen (key, items) pair instead of
+    // minting a fresh key and double-committing.
+    const databaseErrorMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        errors: [new GraphQLError('Database error', { extensions: { errorCode: 'DATABASE_ERROR' } })],
+      },
+    };
+    const successMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        data: {
+          returnStockFromScout: {
+            positions: [makePosition()],
+            custodyBalances: [makeCustody()],
+          },
+        },
+      },
+    };
+
+    render(
+      <MockedProvider mocks={[databaseErrorMock, successMock]}>
+        <VersionHarness />
+      </MockedProvider>,
+    );
+
+    const user = userEvent.setup();
+    await user.click(returnStockButtons()[0] as HTMLElement);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(returnQuantityField(dialog, 'Popcorn'), '2');
+    const submit = within(dialog).getByRole('button', { name: /^return to unit stock$/i });
+
+    await user.click(submit);
+    await waitFor(() => expect(within(dialog).getByText('Database error')).toBeInTheDocument());
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    // Unchanged retry: same key, frozen expectedCustodyVersion 2 (not 3).
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+    expect(inputs[0]).toMatchObject({
+      idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 }],
+    });
+    expect(inputs[1]).toMatchObject({
+      idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 }],
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  test('a definitive backend CONFLICT rejection clears the slot so the retry mints a fresh key with refreshed versions', async () => {
+    mockCreateIdempotencyKey
+      .mockReturnValueOnce('return-key-1')
+      .mockReturnValueOnce('return-key-2');
+    const inputs: Record<string, unknown>[] = [];
+    const captureVariables = (vars: { input: Record<string, unknown> }) => {
+      inputs.push(vars.input);
+      return true;
+    };
+    // A structured non-5xx rejection failed before the transaction committed,
+    // so no idempotency marker exists: the retry must mint a fresh key and
+    // carry the refreshed expectedCustodyVersion (3), not replay the old one.
+    const conflictMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        errors: [new GraphQLError('Version mismatch', { extensions: { errorCode: 'CONFLICT' } })],
+      },
+    };
+    const successMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        data: {
+          returnStockFromScout: {
+            positions: [makePosition()],
+            custodyBalances: [makeCustody()],
+          },
+        },
+      },
+    };
+
+    render(
+      <MockedProvider mocks={[conflictMock, successMock]}>
+        <VersionHarness />
+      </MockedProvider>,
+    );
+
+    const user = userEvent.setup();
+    await user.click(returnStockButtons()[0] as HTMLElement);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(returnQuantityField(dialog, 'Popcorn'), '2');
+    const submit = within(dialog).getByRole('button', { name: /^return to unit stock$/i });
+
+    await user.click(submit);
+    await waitFor(() => expect(within(dialog).getByText('Version mismatch')).toBeInTheDocument());
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    // Unchanged retry: a fresh key (return-key-2) with the refreshed version.
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(2);
+    expect(inputs[0]).toMatchObject({
+      idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 }],
+    });
+    expect(inputs[1]).toMatchObject({
+      idempotencyKey: 'return-key-2',
       items: [{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 3 }],
     });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   test('a product that drops to 0 custody mid-dialog is filtered from the draft so the rest submits cleanly', async () => {
     const inputs: Record<string, unknown>[] = [];
+    // A concurrent admin's write surfacing as a definitive CONFLICT is the
+    // exact scenario where the drained product must be filtered out of the
+    // draft and the rest submitted cleanly under a fresh key: the rejection
+    // committed nothing, so the slot is cleared and the retry re-validates.
     const captureError: MockedResponse = {
       request: {
         query: RETURN_STOCK_FROM_SCOUT,
@@ -938,7 +1137,9 @@ describe('ScoutCustodySection', () => {
           return true;
         },
       },
-      error: new Error('occ conflict'),
+      result: {
+        errors: [new GraphQLError('occ conflict', { extensions: { errorCode: 'CONFLICT' } })],
+      },
     };
 
     // The harness drains Cookies (prod-2) to 0 custody on each onChanged
@@ -993,6 +1194,170 @@ describe('ScoutCustodySection', () => {
     ]);
     expect(inputs[1]?.items).toEqual([{ productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 }]);
     expect(screen.queryByText(/No custody balance found/)).not.toBeInTheDocument();
+  });
+
+  test('an ambiguous timeout replays the frozen pair when a product drains to 0 custody on the refresh', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('return-key-1');
+    const inputs: Record<string, unknown>[] = [];
+    const captureVariables = (vars: { input: Record<string, unknown> }) => {
+      inputs.push(vars.input);
+      return true;
+    };
+    const timeoutMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      error: new Error('Network timeout'),
+    };
+    const successMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        data: {
+          returnStockFromScout: {
+            positions: [makePosition()],
+            custodyBalances: [makeCustody()],
+          },
+        },
+      },
+    };
+
+    // The refresh after the ambiguous failure drains Cookies (prod-2) to 0
+    // custody and bumps Popcorn to 3/v3: the server-side state moved, but the
+    // user's raw draft has not, so the unchanged retry must replay the exact
+    // frozen pair instead of re-filtering the draft (which would drop Cookies
+    // and change the fingerprint) or re-validating against the moved custody.
+    const DrainOneHarness = () => {
+      const [custody, setCustody] = useState<GqlScoutCustodyBalanceFieldsFragment[]>([
+        makeCustody({ productId: 'prod-1', productName: 'Popcorn', withScoutQty: 5, version: 2 }),
+        makeCustody({ productId: 'prod-2', productName: 'Cookies', withScoutQty: 5, version: 3 }),
+      ]);
+      return (
+        <ScoutCustodySection
+          unitCampaignId="uc-1"
+          scoutCustody={custody}
+          products={DEFAULT_PRODUCTS}
+          roster={DEFAULT_ROSTER}
+          onChanged={() =>
+            setCustody((previous) =>
+              previous.map((row) =>
+                row.productId === 'prod-1'
+                  ? { ...row, withScoutQty: 3, version: 3 }
+                  : { ...row, withScoutQty: 0 },
+              ),
+            )
+          }
+        />
+      );
+    };
+    render(
+      <MockedProvider mocks={[timeoutMock, successMock]}>
+        <DrainOneHarness />
+      </MockedProvider>,
+    );
+
+    const user = userEvent.setup();
+    await user.click(returnStockButtons()[0] as HTMLElement);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(returnQuantityField(dialog, 'Popcorn'), '2');
+    await user.type(returnQuantityField(dialog, 'Cookies'), '1');
+    const submit = within(dialog).getByRole('button', { name: /^return to unit stock$/i });
+
+    await user.click(submit);
+    await waitFor(() => expect(within(dialog).getByText('Network timeout')).toBeInTheDocument());
+    // The refresh drained Cookies to 0 (its row unmounts) and bumped Popcorn;
+    // wait for the retry to re-enable.
+    await waitFor(() => expect(submit).toBeEnabled());
+    await waitFor(() => expect(within(dialog).queryByLabelText('Cookies to return')).toBeNull());
+
+    // Unchanged draft: the replay sends the EXACT frozen pair — both products
+    // under the original versions and key — not a Popcorn-only resubmission
+    // under a fresh key.
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+    const frozenPair = [
+      { productId: 'prod-1', quantity: 2, expectedCustodyVersion: 2 },
+      { productId: 'prod-2', quantity: 1, expectedCustodyVersion: 3 },
+    ];
+    expect(inputs[0]).toMatchObject({ idempotencyKey: 'return-key-1', items: frozenPair });
+    expect(inputs[1]).toMatchObject({ idempotencyKey: 'return-key-1', items: frozenPair });
+    expect(screen.queryByText(/Cannot return/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  test('an ambiguous timeout replays the frozen pair when remaining custody drops below the entered quantity', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('return-key-1');
+    const inputs: Record<string, unknown>[] = [];
+    const captureVariables = (vars: { input: Record<string, unknown> }) => {
+      inputs.push(vars.input);
+      return true;
+    };
+    const timeoutMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      error: new Error('Network timeout'),
+    };
+    const successMock: MockedResponse = {
+      request: { query: RETURN_STOCK_FROM_SCOUT, variables: captureVariables },
+      result: {
+        data: {
+          returnStockFromScout: {
+            positions: [makePosition()],
+            custodyBalances: [makeCustody()],
+          },
+        },
+      },
+    };
+
+    // The refresh after the ambiguous failure drops Popcorn's custody from 5
+    // to 2 (version 3) — below the entered 3. Re-validating against the
+    // refreshed group would reject the replay with "Cannot return 3"; the
+    // unchanged-draft replay must bypass that and resend the frozen pair.
+    const DropBelowHarness = () => {
+      const [custody, setCustody] = useState<GqlScoutCustodyBalanceFieldsFragment[]>([
+        makeCustody({ withScoutQty: 5, version: 2 }),
+      ]);
+      return (
+        <ScoutCustodySection
+          unitCampaignId="uc-1"
+          scoutCustody={custody}
+          products={DEFAULT_PRODUCTS}
+          roster={DEFAULT_ROSTER}
+          onChanged={() =>
+            setCustody((previous) => previous.map((row) => ({ ...row, withScoutQty: 2, version: 3 })))
+          }
+        />
+      );
+    };
+    render(
+      <MockedProvider mocks={[timeoutMock, successMock]}>
+        <DropBelowHarness />
+      </MockedProvider>,
+    );
+
+    const user = userEvent.setup();
+    await user.click(returnStockButtons()[0] as HTMLElement);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(returnQuantityField(dialog, 'Popcorn'), '3');
+    const submit = within(dialog).getByRole('button', { name: /^return to unit stock$/i });
+
+    await user.click(submit);
+    await waitFor(() => expect(within(dialog).getByText('Network timeout')).toBeInTheDocument());
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    // Unchanged draft: the replay resends the exact frozen pair (quantity 3 at
+    // the ORIGINAL version 2) under the same key, without the over-custody
+    // validation firing against the refreshed custody of 2.
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+    expect(inputs[0]).toMatchObject({
+      idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 3, expectedCustodyVersion: 2 }],
+    });
+    expect(inputs[1]).toMatchObject({
+      idempotencyKey: 'return-key-1',
+      items: [{ productId: 'prod-1', quantity: 3, expectedCustodyVersion: 2 }],
+    });
+    expect(screen.queryByText(/Cannot return 3/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   test('a failed return that drains all custody keeps the dialog mounted with the error and a no-stock message', async () => {

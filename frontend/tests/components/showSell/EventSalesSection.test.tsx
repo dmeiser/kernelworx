@@ -20,10 +20,13 @@
  * The quick-entry batch contract: per-entry idempotency keyed by the draft
  * groupKey (two identical rows in one batch get distinct keys and both
  * commit; a later identical batch mints fresh; an unchanged failed entry
- * replays its original key AND attempted version), the no-latch validation
+ * replays its original key AND attempted version when the failure was
+ * ambiguous, while a definitive backend rejection drops the attempt slot so
+ * the retry mints a fresh key at the refetched version, and the batch
+ * cursor never advances backwards after a replay), the no-latch validation
  * alerts, the empty-batch hint lifecycle, the "Could not save" wording,
- * and the shared busy state that disables every overlapping write while a
- * batch (or its async refresh) is in flight.
+ * the per-event panel key, and the shared busy state that disables every
+ * overlapping write while a batch (or its async refresh) is in flight.
  */
 
 // The deactivated-snapshot fixture's id token (pm-oldpay) is not a dictionary word.
@@ -366,6 +369,31 @@ const renderSection = (
   );
   return { ...result, onChanged };
 };
+
+/**
+ * The EventSalesSection element for a `rerender`: the same tree shape
+ * `renderSection` renders, so a test can swap the `event` prop - a version
+ * bump landing from `onChanged()`'s refresh, or a different `showAndSellId`
+ * under the pathless layout route - without remounting anything the first
+ * render did not.
+ */
+const sectionElement = (
+  event: EventRow,
+  overrides: { allocations?: AllocationRow[] } = {},
+  onChanged = vi.fn(),
+) => (
+  <MockedProvider mocks={[]}>
+    <EventSalesSection
+      event={event}
+      unitTimezone="America/Chicago"
+      catalogProducts={DEFAULT_PRODUCTS}
+      unitPaymentMethods={PAYMENT_METHODS}
+      allocations={overrides.allocations ?? DEFAULT_ALLOCATIONS}
+      sales={[]}
+      onChanged={onChanged}
+    />
+  </MockedProvider>
+);
 
 /** The Record Sale trigger button, by its accessible name. */
 const recordButton = (): HTMLElement => screen.getByRole('button', { name: /^Record Sale$/ });
@@ -1016,13 +1044,16 @@ describe('EventSalesSection', () => {
  * Tallied Totals grid with live sums and sequential per-column saves, the
  * Spreadsheet Entry mode with running totals and method chips, the
  * mid-batch failure contract (saved entries clear, the rest stay and retry
- * alone, replaying the failed entry's key and attempted version), the
- * aggregate allocation pre-validation, the per-entry idempotency contract
- * (distinct keys per draft group, fresh keys per later batch), the no-latch
- * validation alerts, the status gates that hide the panel, row removal and
- * per-row Other details, the dismissible batch-error alert, the non-Error
- * rejection fallback, the busy-gated Save click and the null mode-toggle
- * click, and the unmount-mid-batch refresh contract.
+ * alone; an ambiguous failure replays the failed entry's key and attempted
+ * version while a definitive backend rejection drops the attempt slot for a
+ * fresh key at the refetched version, and the batch cursor never advances
+ * backwards after a replay), the aggregate allocation pre-validation, the
+ * per-entry idempotency contract (distinct keys per draft group, fresh keys
+ * per later batch), the no-latch validation alerts, the status gates that
+ * hide the panel, row removal and per-row Other details, the dismissible
+ * batch-error alert, bare non-Error rejection handling, the per-event panel
+ * key, the busy-gated Save click and the null mode-toggle click, and the
+ * unmount-mid-batch refresh contract.
  */
 describe('EventSalesSection quick entry', () => {
   beforeEach(() => {
@@ -1420,6 +1451,268 @@ describe('EventSalesSection quick entry', () => {
     expect(screen.getByLabelText('Cookie — Venmo')).toHaveValue('');
   });
 
+  test('a definitive backend CONFLICT clears the attempt slot: the unchanged retry mints a fresh key at the refreshed version', async () => {
+    const user = userEvent.setup();
+    // Attempt 1 resolves with the structured GraphQL error the backend emits
+    // for the OCC version guard: a definitive rejection (no IDEM# marker was
+    // stored), so the frozen (key, version) pair must NOT be replayed.
+    let attempt = 0;
+    deskMutation.active = true;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          data: undefined,
+          error: {
+            message: 'Show & Sell event version changed; re-read and retry',
+            errors: [
+              { message: 'Show & Sell event version changed; re-read and retry', extensions: { errorCode: 'CONFLICT' } },
+            ],
+          },
+        };
+      }
+      return { data: { createShowAndSellSale: makeSale() } };
+    };
+    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    // Attempt 1 fails at event.version 3 with the definitive CONFLICT.
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    expect(await screen.findByText(/Could not save: Show & Sell event version changed/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+    });
+
+    // onChanged()'s refresh landed: the event moved from v3 to v5.
+    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
+
+    // Saving again WITHOUT editing any cell: the dropped attempt record
+    // mints a FRESH key at the refreshed version 5 - replaying the frozen
+    // (key-1, version 3) pair could only fail the same OCC check forever.
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(2);
+    });
+    expect(capturedCreateInputs[1]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 5,
+    });
+    expect(capturedCreateInputs[1].idempotencyKey).toBe('test-idempotency-key-2');
+
+    // The retry commits: the batch error clears and the draft resets.
+    await waitFor(() => {
+      expect(screen.queryByText(/Could not save/)).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('');
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test('an ambiguous INTERNAL_ERROR preserves the frozen (key, version) for an exact replay', async () => {
+    const user = userEvent.setup();
+    // A 5xx-shaped rejection is ambiguous: the commit outcome is unknown, so
+    // the attempt record survives and the unchanged retry replays exactly.
+    let attempt = 0;
+    deskMutation.active = true;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          data: undefined,
+          error: {
+            message: 'The service is temporarily unavailable',
+            errors: [{ message: 'The service is temporarily unavailable', extensions: { errorCode: 'INTERNAL_ERROR' } }],
+          },
+        };
+      }
+      return { data: { createShowAndSellSale: makeSale() } };
+    };
+    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+    });
+
+    // The refresh moved the event to v5, but the ambiguous 5xx keeps the
+    // frozen pair: the unchanged retry replays (key-1, version 3) exactly,
+    // which the backend's replay cache answers cleanly if the write
+    // committed, or the OCC check passes against an untouched v3 if not.
+    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
+
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(2);
+    });
+    expect(capturedCreateInputs[1]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    expect(capturedCreateInputs[1].idempotencyKey).toBe(capturedCreateInputs[0].idempotencyKey);
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test('a DATABASE_ERROR (DynamoDB HTTP 500) is ambiguous: the unchanged retry replays the frozen pair', async () => {
+    const user = userEvent.setup();
+    // `classify_dynamodb_error` maps DynamoDB HTTP 500 to DATABASE_ERROR; the
+    // commit outcome is unknown, so the old non-5xx denylist failed open on
+    // it. The fail-safe pre-commit allowlist must keep the attempt record and
+    // replay the frozen (key, version) instead of minting a fresh key.
+    let attempt = 0;
+    deskMutation.active = true;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          data: undefined,
+          error: {
+            message: 'A DynamoDB error occurred',
+            errors: [{ message: 'A DynamoDB error occurred', extensions: { errorCode: 'DATABASE_ERROR' } }],
+          },
+        };
+      }
+      return { data: { createShowAndSellSale: makeSale() } };
+    };
+    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+    });
+
+    // The refresh moved the event to v5, but DATABASE_ERROR is not on the
+    // pre-commit allowlist: the unchanged retry replays (key-1, version 3)
+    // exactly instead of minting a fresh key at the refetched version.
+    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
+
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(2);
+    });
+    expect(capturedCreateInputs[1]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    expect(capturedCreateInputs[1].idempotencyKey).toBe(capturedCreateInputs[0].idempotencyKey);
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test('after an ambiguous replay, the next batch entry advances from the refreshed version, not the replayed one', async () => {
+    const user = userEvent.setup();
+    let call = 0;
+    deskMutation.active = true;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      call += 1;
+      if (call === 1) {
+        // The ambiguous transport timeout: no structured code, the commit
+        // outcome is unknown, and the (key, version) pair stays frozen.
+        throw new Error('network timeout');
+      }
+      return { data: { createShowAndSellSale: makeSale() } };
+    };
+    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    // Two entries - Cash and Check - both against the OPEN allocations.
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Cookie — Check'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+
+    // Entry 1 (Cash) fails ambiguously at v3; the batch stops, nothing saved.
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    expect(await screen.findByText(/Could not save: network timeout/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+    });
+
+    // The refresh moved the event to v5 (the timed-out write committed and
+    // another writer landed on top of it).
+    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
+
+    // The unchanged retry replays Cash with (key-1, version 3) - clean
+    // against the committed write - and Check must then advance from the
+    // REFRESHED v5, not v3+1=4, or its OCC check would fail.
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(3);
+    });
+    expect(capturedCreateInputs[1]).toMatchObject({
+      paymentMethodCode: 'CASH',
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    expect(capturedCreateInputs[2]).toMatchObject({
+      paymentMethodCode: 'CHECK',
+      expectedEventVersion: 5,
+      idempotencyKey: 'test-idempotency-key-2',
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test('switching the event under a mounted section remounts the panel and resets the draft', async () => {
+    const { rerender } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '2' } });
+    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('2');
+
+    // ShowAndSellDetailPage's pathless layout can swap :showAndSellId under
+    // a mounted EventSalesSection; the panel's key={event.showAndSellId}
+    // forces a clean remount, so the old event's draft (and its attempt
+    // records) can never leak into the new event's desk.
+    rerender(sectionElement(makeEvent({ showAndSellId: 'ss-2' }), { allocations: OPEN_ALLOCATIONS }));
+
+    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('');
+    expect(screen.getByRole('table', { name: 'Tallied sales entry' })).toBeInTheDocument();
+  });
+
   test('a batch that saves nothing says "Could not save", never "No sales were saved"', async () => {
     const user = userEvent.setup();
     const { onChanged } = renderSection(
@@ -1629,7 +1922,13 @@ describe('EventSalesSection quick entry', () => {
     // must be active before the first render so every render takes the same
     // hook path.
     deskMutation.active = true;
-    deskMutation.run = async () => ({ data: undefined, error: { message: 'the allocation moved' } });
+    deskMutation.run = async () => ({
+      data: undefined,
+      // Apollo v4's resolved-with-error shape: the error carries the GraphQL
+      // error list (CombinedGraphQLErrors has `message` plus `errors`), which
+      // is what the panel now throws through for getErrorMessage/getErrorCode.
+      error: { message: 'the allocation moved', errors: [{ message: 'the allocation moved' }] },
+    });
     const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
     fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
@@ -1642,8 +1941,10 @@ describe('EventSalesSection quick entry', () => {
   test('a bare non-Error rejection still reports the plain failure message', async () => {
     const user = userEvent.setup();
     // A transport can reject with a bare value; the batch message must not
-    // depend on the rejection being an Error instance. Active before render,
-    // like the resolved-error test above.
+    // depend on the rejection being an Error instance. getErrorMessage
+    // surfaces a bare string verbatim (every other non-Apollo shape falls
+    // back to the plain failure message). Active before render, like the
+    // resolved-error test above.
     deskMutation.active = true;
     deskMutation.run = async () => {
       throw 'the transport exploded';
@@ -1653,7 +1954,7 @@ describe('EventSalesSection quick entry', () => {
     fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
     await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
 
-    expect(await screen.findByText('Could not save: the write failed')).toBeInTheDocument();
+    expect(await screen.findByText('Could not save: the transport exploded')).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 

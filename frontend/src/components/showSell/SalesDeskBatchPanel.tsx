@@ -28,12 +28,26 @@
  * code or a spreadsheet row id) - never by payload content, so two
  * identical drafts in one batch (two Cash rows) are two distinct logical
  * writes with distinct keys. Each entry's attempt record also replays the
- * `expectedEventVersion` its previous attempt used: an ambiguous timeout
- * (committed server-side, response dropped) retries the exact same
- * (key, version) pair and the backend's replay cache answers cleanly,
- * while an edited payload or a fresh groupKey mints a fresh key. Attempt
- * records are deleted when their entry commits, when its row is removed,
- * and on a successful batch's draft reset. `onChanged()` fires once per
+ * `expectedEventVersion` its previous attempt used, and its fate on failure
+ * follows the backend's two-case idempotency contract: the `IDEM#` marker
+ * is written atomically inside `TransactWriteItems` and its fingerprint
+ * covers the whole input, `expectedEventVersion` included.
+ * - A DEFINITIVE backend rejection (a structured GraphQL error whose code
+ *   sits on the fail-safe pre-commit allowlist of
+ *   `isDefinitivePreCommitRejection`: CONFLICT, RESOURCE_BUSY,
+ *   INVALID_INPUT, ...) failed before the transaction committed, so no
+ *   marker was stored and the frozen pair could only fail the same OCC
+ *   check forever - the attempt record is dropped and the retry mints a
+ *   FRESH (key, expectedEventVersion) against the refetched event version.
+ * - An AMBIGUOUS failure - anything NOT on that allowlist: `DATABASE_ERROR`
+ *   (DynamoDB HTTP 500), `Lambda:Timeout`, `Lambda:Unhandled`,
+ *   `InternalServerError`, other 5xx, unknown codes, and transport/timeout
+ *   failures with no code - may have committed server-side, so the frozen
+ *   (key, version) pair is preserved and the unchanged retry replays
+ *   exactly, which the backend's replay cache answers cleanly.
+ * An edited payload or a fresh groupKey always mints a fresh key. Attempt
+ * records are also deleted when their entry commits, when its row is
+ * removed, and on a successful batch's draft reset. `onChanged()` fires once per
  * completed batch and once after a mid-batch failure, never per
  * individual sale; the panel stays busy (gating its own Save button, the
  * mode toggle, and - through `onBusyChange` - the section's Record,
@@ -70,6 +84,7 @@ import {
 import DeleteOutline from '@mui/icons-material/DeleteOutline';
 
 import { CREATE_SHOW_AND_SELL_SALE } from '../../lib/showAndSellGraphql';
+import { getErrorMessage, isDefinitivePreCommitRejection } from '../../lib/api-utils';
 import { createIdempotencyKey } from '../../lib/idempotency';
 import { formatCents } from '../../lib/money';
 import {
@@ -545,10 +560,13 @@ const BatchAlert: React.FC<{
  * stopped mid-way, and the plain "could not save" when nothing did. It
  * must never claim "no sales were saved" - a retry of a batch that had
  * already partially saved (e.g. after an ambiguous timeout) would then
- * contradict the sales on the server.
+ * contradict the sales on the server. `getErrorMessage` reads the message
+ * from every shape the mutation can hand back: Apollo's GraphQL-error
+ * objects (v4's `CombinedGraphQLErrors` and the plain `{ errors: [...] }`
+ * shape), standard Errors, and bare string rejections.
  */
 const batchErrorMessage = (caught: unknown, saved: number, total: number): string => {
-  const detail = caught instanceof Error ? caught.message : 'the write failed';
+  const detail = getErrorMessage(caught, 'the write failed');
   if (saved === 0) {
     return `Could not save: ${detail}`;
   }
@@ -694,10 +712,13 @@ export const SalesDeskBatchPanel: React.FC<SalesDeskBatchPanelProps> = ({
    * tally payment code or a spreadsheet row id) - never by payload content:
    * two identical drafts in one batch (two Cash rows) are two distinct
    * logical writes and must get distinct keys. An unchanged payload replays
-   * its key AND the expectedEventVersion its previous attempt used, so an
-   * ambiguous timeout (committed server-side, response dropped) retries the
-   * exact same (key, version) pair and the backend's replay cache answers
-   * cleanly; a fresh groupKey or an edited payload mints a fresh key.
+   * its key AND the expectedEventVersion its previous attempt used - the
+   * exact-replay contract for AMBIGUOUS failures (anything outside
+   * `isDefinitivePreCommitRejection`'s allowlist, commit outcome unknown),
+   * which the backend's replay cache answers
+   * cleanly. A fresh groupKey, an edited payload, or a record dropped after
+   * a DEFINITIVE backend rejection (no `IDEM#` marker was stored) mints a
+   * fresh key against the current `event.version`.
    */
   const resolveAttempt = (
     entry: DeskSaleEntry,
@@ -713,6 +734,23 @@ export const SalesDeskBatchPanel: React.FC<SalesDeskBatchPanelProps> = ({
     const key = createIdempotencyKey();
     entryAttemptRef.current.set(entry.groupKey, { fingerprint, key, attemptedVersion: fallbackVersion });
     return { key, expectedEventVersion: fallbackVersion };
+  };
+
+  /**
+   * Drops the failed entry's attempt record when the backend rejected it
+   * DEFINITIVELY (`isDefinitivePreCommitRejection`'s fail-safe allowlist:
+   * CONFLICT, RESOURCE_BUSY, INVALID_INPUT, ...): the transaction never
+   * committed, so no idempotency marker was stored, and replaying the frozen
+   * (key, expectedEventVersion) against the refetched event version could
+   * only fail the same OCC check again - wedging the entry. Everything else
+   * - `DATABASE_ERROR`, `Lambda:Timeout`, `Lambda:Unhandled`, 5xx, unknown
+   * codes, and transport errors - defaults to ambiguous and keeps its record
+   * for an exact replay.
+   */
+  const clearAttemptIfDefinitive = (groupKey: string, failure: unknown): void => {
+    if (isDefinitivePreCommitRejection(failure)) {
+      entryAttemptRef.current.delete(groupKey);
+    }
   };
 
   const commitEntry = async (
@@ -733,14 +771,21 @@ export const SalesDeskBatchPanel: React.FC<SalesDeskBatchPanelProps> = ({
       },
     });
     if (result.error !== undefined) {
-      throw new Error(result.error.message);
+      // Throw the structured error itself (Apollo's GraphQL-error object),
+      // never a re-wrapped bare Error: `commitBatch` classifies it through
+      // `isDefinitivePreCommitRejection` to tell a definitive backend
+      // rejection (no `IDEM#` marker stored) from an ambiguous failure.
+      throw result.error;
     }
   };
 
   /**
    * Commits one entry, returning the caught failure (null on success) so the
-   * batch loop stays free of try/catch branches. A failed entry's attempt
-   * record survives untouched, so a retry replays the exact same key and
+   * batch loop stays free of try/catch branches. The failure carries
+   * Apollo's structured GraphQL metadata intact, so `commitBatch` can
+   * classify it: a definitive backend rejection drops the entry's attempt
+   * record for a fresh (key, version) retry, while an ambiguous failure
+   * keeps the frozen pair, so the retry replays the exact same key and
    * version even if `event.version` moved on in the meantime.
    */
   const commitEntrySafely = async (
@@ -783,9 +828,11 @@ export const SalesDeskBatchPanel: React.FC<SalesDeskBatchPanelProps> = ({
    * `expectedEventVersion`, clearing every committed entry (and its attempt
    * record) from the draft as it lands. A mid-batch failure keeps the unsaved
    * entries in the draft, refreshes via `onChanged()`, and explains the saved
-   * count without ever claiming nothing saved; a clean finish resets both
-   * drafts and calls `onChanged()` once. Every post-await state write is
-   * guarded by the mounted ref.
+   * count without ever claiming nothing saved; it also drops the failed
+   * entry's attempt record when the rejection was definitive, so the retry
+   * mints a fresh (key, version) against the refetched event. A clean finish
+   * resets both drafts and calls `onChanged()` once. Every post-await state
+   * write is guarded by the mounted ref.
    */
   const commitBatch = async (plan: DeskSalesPlan, clearEntry: (groupKey: string) => void): Promise<void> => {
     let nextVersion = event.version;
@@ -800,11 +847,15 @@ export const SalesDeskBatchPanel: React.FC<SalesDeskBatchPanelProps> = ({
       const attempt = resolveAttempt(entry, nextVersion);
       const failure = await commitEntrySafely(entry, attempt);
       if (failure !== null) {
+        clearAttemptIfDefinitive(entry.groupKey, failure);
         updateIfMounted(() => setBatchError(batchErrorMessage(failure, saved, plan.sales.length)));
         await refreshAfterBatch(saved);
         return;
       }
-      nextVersion = attempt.expectedEventVersion + 1;
+      // An ambiguous replay can commit at a version BELOW the refetched
+      // `event.version`; the local cursor must never move backwards, or the
+      // next entry would send a stale expectedEventVersion.
+      nextVersion = Math.max(nextVersion, attempt.expectedEventVersion + 1);
       saved += 1;
       entryAttemptRef.current.delete(entry.groupKey);
       updateIfMounted(() => clearEntry(entry.groupKey));
