@@ -13,7 +13,7 @@
   </div>
 
   {% if events %}
-  <div class="kw-hub-grid kw-stack kw-stack--md">
+  <div class="kw-hub-grid">
     {% for ev in events %}
     {% set ev_bare = ev.showAndSellId | url_id %}
     <article class="kw-ss-card" data-testid="hub-event-{{ ev_bare }}">

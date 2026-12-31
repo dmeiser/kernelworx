@@ -834,8 +834,17 @@ def format_we_owe(item: Mapping[str, Any]) -> dict[str, Any]:
     return _copy_opt(out, item, _OPT_WE_OWE_KEYS)
 
 
+def _finalization_confirmed_minutes(item: Mapping[str, Any]) -> int:
+    raw = item.get("totalConfirmedMinutes")
+    if raw is not None and not isinstance(raw, bool):
+        return ledger.as_int(raw)
+    return sum(ledger.as_int(c.get("actualMinutes")) for c in as_list(item, "credits") if isinstance(c, Mapping))
+
+
 def format_finalization(item: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in item.items() if k not in {"pk", "sk"}}
+    out = {k: v for k, v in item.items() if k not in {"pk", "sk"}}
+    out["totalConfirmedMinutes"] = _finalization_confirmed_minutes(item)
+    return out
 
 
 def format_split_preview(preview: ss.EventSplitPreview) -> dict[str, Any]:
@@ -1024,15 +1033,20 @@ def _detail_products(
     ]
 
 
+def _print_line_label(ln: Mapping[str, Any], prods: Mapping[str, Mapping[str, Any]]) -> str:
+    pid = str(ln.get("productId", ""))
+    name = str(prods.get(pid, {}).get("productName") or ln.get("productNameSnapshot") or pid)
+    imm = ledger.as_int(ln.get("immediateQty"))
+    owe = ledger.as_int(ln.get("weOweQty"))
+    if imm > 0 and owe > 0:
+        return f"{imm}x + {owe} We Owe {name}"
+    if owe > 0:
+        return f"{owe}x (We Owe) {name}"
+    return f"{imm}x {name}"
+
+
 def _print_sale_summary(lines: Sequence[Any], prods: Mapping[str, Mapping[str, Any]]) -> str:
-    parts: list[str] = []
-    for ln in lines:
-        if isinstance(ln, Mapping):
-            pid = str(ln.get("productId", ""))
-            name = str(prods.get(pid, {}).get("productName") or ln.get("productNameSnapshot") or pid)
-            qty = ledger.as_int(ln.get("immediateQty")) + ledger.as_int(ln.get("weOweQty"))
-            parts.append(f"{qty}x {name}")
-    return ", ".join(parts)
+    return ", ".join(_print_line_label(ln, prods) for ln in lines if isinstance(ln, Mapping))
 
 
 def _print_active_sale_row(sale: Mapping[str, Any], prods: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:

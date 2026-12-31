@@ -19,7 +19,7 @@
   <div id="kw-hub-error" class="kw-error-slot"></div>
 
   {% if slots %}
-  <div class="kw-hub-grid kw-stack kw-stack--md">
+  <div class="kw-hub-grid">
     {% for slot in slots %}
     <div class="kw-slot-card kw-hub-slot-row" data-testid="hub-slot-{{ slot.slotId | url_id }}">
       <div class="kw-slot-card__header">
@@ -97,6 +97,7 @@
         >Sign Up {{ scout.sellerName }}</button>
         {% else %}
         <form
+          class="kw-row kw-row--sm"
           data-testid="hub-signup-form-{{ slot.slotId | url_id }}"
           hx-post="/api/ui/show-and-sells/hub/{{ ev_bare }}/slots/{{ slot.slot_bare }}/signup"
           hx-target="#kw-hub-event-detail"

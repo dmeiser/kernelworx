@@ -182,6 +182,7 @@ def _uc_header_ctx(
         "unitId": str(meta["unitId"]),
         "displayName": str(meta.get("displayName", "")),
         "timezone": str(meta.get("timezone", "UTC")),
+        "councilNeedBasis": str(meta.get("councilNeedBasis") or "PHYSICAL_STOCK"),
     }
     uc_ctx = {
         "unitCampaignId": str(uc["unitCampaignId"]),
@@ -1654,7 +1655,9 @@ def _ui_event_print(req: HttpRequest) -> HttpResponse:
         "unitTimezone": tz_name,
         "products": _print_products(detail["products"], detail["allocations"]),
         "paymentMethods": _print_payment_methods(detail["paymentMethods"]),
-        "activeSales": [dict(s) for s in detail["activeSales"]],
+        "activeSales": [
+            {**dict(s), "saleAt": format_unit_local_datetime(str(s["saleAt"]), tz_name)} for s in detail["activeSales"]
+        ],
     }
     return render_ui(
         "show_and_sell/print.html",

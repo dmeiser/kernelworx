@@ -6,7 +6,7 @@
 {% elif preview %}
 <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-join-preview-heading">
   <div>
-    <h2 id="kw-join-preview-heading" class="kw-h5">{{ preview.unitDisplayName }} — {{ preview.campaignName }} ({{ preview.campaignYear }})</h2>
+    <h2 id="kw-join-preview-heading" class="kw-h5">{{ preview.unitDisplayName }} — {% if preview.campaignYear and (preview.campaignYear | string) not in preview.campaignName %}{{ preview.campaignName }} ({{ preview.campaignYear }}){% else %}{{ preview.campaignName }}{% endif %}</h2>
     <p class="kw-body2 kw-text-muted">{{ preview.unitType }} {{ preview.unitNumber }} — {{ preview.city }}, {{ preview.state }}</p>
     <p class="kw-body2">Catalog: <strong>{{ preview.catalogName }}</strong></p>
   </div>

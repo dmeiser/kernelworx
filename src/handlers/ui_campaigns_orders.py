@@ -949,6 +949,51 @@ def delete_order_ui(req: HttpRequest) -> HttpResponse:
     return _toast_response(render_ui("campaigns/orders.html", cache_control=NO_STORE, **context), "Order deleted.")
 
 
+def _summary_custody_entries(
+    uc_pk: str, profile_id: str, campaign_id: str, products_map: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    prefix = f"CUSTODY#{profile_id}#"
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "KeyConditionExpression": Key("pk").eq(uc_pk) & Key("sk").begins_with(prefix),
+            "ConsistentRead": True,
+        },
+    )
+    entries = [
+        entry
+        for row in rows
+        if (not row.get("campaignId") or row.get("campaignId") == campaign_id)
+        and (entry := _custody_balance_entry(row, prefix, products_map)) is not None
+    ]
+    entries.sort(key=lambda b: (str(b["productName"]).casefold(), str(b["productId"])))
+    return entries
+
+
+def _summary_unit_context(campaign: Mapping[str, Any], total_revenue_cents: int) -> dict[str, Any]:
+    from . import rest_campaigns_orders
+
+    campaign_id = str(campaign["campaignId"])
+    profile_id = str(campaign["profileId"])
+    uc_pk = _resolve_campaign_uc_pk(campaign_id, campaign, profile_id)
+    if not uc_pk:
+        return {"is_unit_joined": False}
+    credit_row = tables.unit_campaign_ledger.get_item(
+        Key={"pk": uc_pk, "sk": f"CREDIT_SUMMARY#{campaign_id}"},
+        ConsistentRead=True,
+    ).get("Item")
+    approved_credit_cents = (
+        parse_stored_cents(credit_row.get("approvedAmountCents")) if isinstance(credit_row, Mapping) else 0
+    )
+    products_map = rest_campaigns_orders._catalog_products_map(campaign)
+    return {
+        "is_unit_joined": True,
+        "approved_credit_cents": approved_credit_cents,
+        "combined_sales_cents": total_revenue_cents + approved_credit_cents,
+        "custody_balances": _summary_custody_entries(uc_pk, profile_id, campaign_id, products_map),
+    }
+
+
 def campaign_summary_ui(req: HttpRequest) -> HttpResponse:
     from . import rest_campaigns_orders
 
@@ -958,14 +1003,16 @@ def campaign_summary_ui(req: HttpRequest) -> HttpResponse:
     owner_key = rest_campaigns_orders._profile_owner_key(profile_id)
     orders = _load_all_orders(req, str(campaign["campaignId"]), verified_campaign=campaign)
     active_keys = {m.lower() for m in _available_payment_methods(owner_key)}
+    total_revenue_cents = sum(parse_stored_cents(o.get("totalAmountCents")) for o in orders)
     return render_ui(
         "campaigns/summary.html",
         cache_control=NO_STORE,
         total_orders=len(orders),
-        total_revenue_cents=sum(parse_stored_cents(o.get("totalAmountCents")) for o in orders),
+        total_revenue_cents=total_revenue_cents,
         unique_customers=len({str(o.get("customerName") or "") for o in orders}),
         payment_totals=_payment_totals(orders, active_keys),
         top_products=_top_products(orders),
+        **_summary_unit_context(campaign, total_revenue_cents),
     )
 
 

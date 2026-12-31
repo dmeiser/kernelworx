@@ -27,6 +27,7 @@ from tests.e2e.floci_helpers import seg as _seg
 from tests.e2e.pages.inventory_page import UC_TABS, InventoryPage
 from tests.e2e.pages.show_sell_page import ShowSellPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.ui_geometry import assert_buttons_have_spacing, assert_dialog_padding_clean
 
 _BUTTER_PRICE_CENTS = 2000
 _DENVER = ZoneInfo("America/Denver")
@@ -792,12 +793,14 @@ def test_phase8_stock_switch_modals_and_inline_errors(contributor_page: Page) ->
         assert inv.council_on_order_qty(butter_id) == 6
 
         on_order_dialog = inv.open_stock_dialog("on-order", butter_id)
+        assert_dialog_padding_clean(contributor_page, on_order_dialog, "Council on-order dialog")
         expect(on_order_dialog.locator("[data-stock-dialog-current]")).to_have_text("6")
         expect(on_order_dialog.locator("#kw-stock-on-order-delta")).to_have_value("")
         on_order_dialog.get_by_role("button", name="Cancel", exact=True).click()
         expect(on_order_dialog).to_be_hidden(timeout=10_000)
 
         adjust_dialog = inv.open_stock_dialog("adjust", butter_id)
+        assert_dialog_padding_clean(contributor_page, adjust_dialog, "Adjust stock dialog")
         adjust_dialog.locator("#kw-stock-adjust-delta").fill("0")
         adjust_dialog.locator("#kw-stock-adjust-reason").fill("Zero delta rejected probe")
         inv.submit_stock_dialog("adjust", butter_id, expect_status=422)
@@ -844,11 +847,17 @@ def test_phase8_unassigned_stock_guard_custody_and_fulfill(
 
         inv = InventoryPage(contributor_page)
         inv.goto_stock(unit_id, uc_id)
+        assert_buttons_have_spacing(contributor_page, "Unit Campaign Stock tab")
+        receipt_dialog = inv.open_stock_dialog("receipt", butter_id)
+        assert_dialog_padding_clean(contributor_page, receipt_dialog, "Record receipt dialog")
+        receipt_dialog.get_by_role("button", name="Cancel", exact=True).click()
+        expect(receipt_dialog).to_be_hidden(timeout=10_000)
         metrics = inv.get_position_metrics(butter_id)
         assert metrics["kernel_physical"] == 10 and metrics["unassigned"] == 2 and metrics["assigned_open"] == 8
 
         inv.issue_custody(butter_id, scout_pid, 5, reason="Over unassigned probe", expect_status=409)
         issue_dialog = inv.issue_custody_dialog()
+        assert_dialog_padding_clean(contributor_page, issue_dialog, "Issue custody dialog")
         expect(issue_dialog.locator("#kw-issue-custody-quantity")).to_have_value("5")
         expect(inv.issue_custody_error_slot().get_by_role("alert")).to_contain_text(
             "Insufficient unassigned Kernel stock"
@@ -871,6 +880,7 @@ def test_phase8_unassigned_stock_guard_custody_and_fulfill(
 
         inv.goto_uc_tab(unit_id, uc_id, "orders")
         inv.fulfill_order_line(order_id, line_id, source="KERNEL_STOCK", quantity=5, expect_status=409)
+        assert_dialog_padding_clean(contributor_page, inv.fulfill_dialog(), "Fulfill order line dialog")
         expect(inv.fulfill_dialog().locator("#kw-fulfill-quantity")).to_have_value("5")
         expect(inv.fulfill_dialog_error().get_by_role("alert")).to_contain_text("Insufficient unassigned Kernel stock")
         _close_dialog_via_cancel(contributor_page, "kw-fulfill-line-dialog")

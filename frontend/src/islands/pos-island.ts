@@ -3,7 +3,7 @@ import htmx from 'htmx.org';
 import { formatCents, formatCentsDecimal } from '../lib/reportExport';
 import { createZoneFormatter, localInputToIso, readDateParts, toLocalInputValue } from '../lib/timezone';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
-import { clearEl, createCallout, el } from '../shell/dom';
+import { clearEl, createCallout, createIcon, el } from '../shell/dom';
 import { authenticatedFetch, awaitPendingTargetRetry, extractErrorMessage, getAuthEpoch } from '../shell/htmxBridge';
 import { getCurrentRenderSeq, seedTargetRenderSeq } from '../shell/router';
 import { showToast } from '../shell/toast';
@@ -1944,18 +1944,29 @@ export class KwFinalizationForm extends HTMLElement {
       attrs: { type: 'submit' },
     });
     const closeBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined',
+      className: 'kw-btn kw-btn--text',
       text: 'Cancel',
       attrs: { type: 'button', 'data-close-reopen-dialog': '' },
     });
+    const closeIconBtn = el('button', {
+      className: 'kw-dialog__close',
+      attrs: { type: 'button', 'aria-label': 'Close', 'data-close-reopen-icon': '' },
+      children: [createIcon('Close', 'kw-icon')],
+    });
+    const header = el('div', {
+      className: 'kw-dialog__header',
+      children: [
+        el('h2', { className: 'kw-dialog__title', text: 'Reopen Event', attrs: { id: 'kw-reopen-dialog-title' } }),
+        closeIconBtn,
+      ],
+    });
     const form = el('form', {
-      className: 'kw-finalization kw-stack',
+      className: 'kw-dialog__body kw-stack',
       attrs: { novalidate: true, 'data-reopen-form': '' },
       children: [
-        el('h3', { className: 'kw-h6', text: 'Reopen Event', attrs: { id: 'kw-reopen-dialog-title' } }),
         this.errorSlot,
         buildLabeledField('Reason for Reopening', this.reopenReasonInput, 'kw-reopen-reason'),
-        el('div', { className: 'kw-sales-desk__actions', children: [closeBtn, this.reopenBtn] }),
+        el('div', { className: 'kw-dialog__actions', children: [closeBtn, this.reopenBtn] }),
       ],
     });
     const dialog = el('dialog', {
@@ -1966,8 +1977,9 @@ export class KwFinalizationForm extends HTMLElement {
         'aria-modal': 'true',
         'aria-labelledby': 'kw-reopen-dialog-title',
       },
-      children: [form],
+      children: [header, form],
     });
+    closeIconBtn.addEventListener('click', () => closeModalDialog(dialog));
     closeBtn.addEventListener('click', () => closeModalDialog(dialog));
     form.addEventListener('submit', (evt) => {
       evt.preventDefault();

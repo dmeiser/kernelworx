@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -127,6 +128,13 @@ def _opt_str(raw: Any) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
+def _campaign_display_label(name: str, year: int) -> str:
+    suffix = str(year) if year else ""
+    if not suffix or re.search(rf"\b{re.escape(suffix)}\b", name):
+        return name
+    return f"{name} {suffix}".strip()
+
+
 def _uc_sort_key(uc: Mapping[str, Any]) -> tuple[int, str, str]:
     return (
         -ledger.as_int(uc.get("campaignYear")),
@@ -181,6 +189,9 @@ def _unit_uc_options(unit_pk: str) -> list[dict[str, Any]]:
                     "unitCampaignId": uc_id,
                     "campaignName": _opt_str(row.get("campaignName")),
                     "campaignYear": ledger.as_int(row.get("campaignYear")),
+                    "displayLabel": _campaign_display_label(
+                        _opt_str(row.get("campaignName")), ledger.as_int(row.get("campaignYear"))
+                    ),
                     "href": f"/campaign-reports/unit/{url_id(unit_pk)}/{url_id(uc_id)}",
                 },
             )
@@ -232,6 +243,9 @@ def _profile_campaigns(pid: str) -> list[dict[str, Any]]:
             "campaignId": str(r["campaignId"]),
             "campaignName": _opt_str(r.get("campaignName")),
             "campaignYear": ledger.as_int(r.get("campaignYear")),
+            "displayLabel": _campaign_display_label(
+                _opt_str(r.get("campaignName")), ledger.as_int(r.get("campaignYear"))
+            ),
             "href": f"/campaign-reports/scout/{url_id(pid)}/{url_id(str(r['campaignId']))}",
         }
         for r in rows

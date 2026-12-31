@@ -1015,7 +1015,7 @@ def test_fulfillment_tab_redaction_modals_clean_urls_and_actions() -> None:
         assert err_target is not None and err_target.has_attr("data-dialog-error")
     src_sel = f_dlg.select('select[name="source"] option')
     assert [o["value"] for o in src_sel] == ["", "KERNEL_STOCK", "COUNCIL_DIRECT"]
-    assert [o.get_text() for o in src_sel] == ["", "Kernel Stock", "Council Direct"]
+    assert [o.get_text() for o in src_sel] == ["Select stock source…", "Kernel Stock", "Council Direct"]
     assert f_dlg.select_one("[data-fulfill-dialog-summary]") is not None
     for name in ("lineItemId", "expectedFulfillmentVersion", "idempotencyKey"):
         assert f_dlg.select_one(f'input[type="hidden"][name="{name}"]') is not None

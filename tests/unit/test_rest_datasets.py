@@ -1799,6 +1799,22 @@ def test_cross_partition_helper_edge_branches(ddb: Any, monkeypatch: pytest.Monk
         [{"profileId": "P1", "campaignId": "C1"}, {"profileId": "P2"}, {"campaignId": "C3"}, {}]
     ) == [{"profileId": "P1", "campaignId": "C1"}]
     assert rest_datasets._campaign_display_name({"campaignName": "Fall"}) == "Fall"
+    assert rest_datasets._campaign_display_name({"campaignName": "Fall 2026", "campaignYear": 2026}) == "Fall 2026"
+    assert rest_datasets._campaign_display_name({"campaignName": "Fall", "campaignYear": 2026}) == "Fall 2026"
+    from src.handlers import show_sell_common
+
+    assert (
+        show_sell_common.format_finalization({"pk": "p", "sk": "s", "totalConfirmedMinutes": 75})[
+            "totalConfirmedMinutes"
+        ]
+        == 75
+    )
+    assert (
+        show_sell_common.format_finalization(
+            {"pk": "p", "sk": "s", "credits": [{"actualMinutes": 30}, {"actualMinutes": 45}, "skip"]}
+        )["totalConfirmedMinutes"]
+        == 75
+    )
     members = [
         {"profileId": PID_1, "campaignId": "CAMPAIGN#nonexistent-camp"},
         {"profileId": PID_1, "campaignId": CID_1},

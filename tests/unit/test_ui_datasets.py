@@ -660,6 +660,9 @@ def test_unit_campaign_and_show_and_sell_report_ui_coverage() -> None:
 
 
 def test_campaign_report_template_has_no_inline_styles_or_unsafe_filters() -> None:
+    assert ui_datasets._campaign_display_label("Fall 2026 Pack 3149", 2026) == "Fall 2026 Pack 3149"
+    assert ui_datasets._campaign_display_label("Fall Sale", 2026) == "Fall Sale 2026"
+    assert ui_datasets._campaign_display_label("Fall Sale", 0) == "Fall Sale"
     for path in (
         "show_and_sell/hub.html",
         "show_and_sell/hub_detail.html",

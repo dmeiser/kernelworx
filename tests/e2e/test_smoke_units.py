@@ -26,6 +26,7 @@ from tests.e2e.floci_helpers import (
     seg as _seg,
 )
 from tests.e2e.pages.units_page import UnitsPage, assert_clean_page_url
+from tests.e2e.ui_geometry import assert_buttons_have_spacing, assert_dialog_padding_clean
 
 _QR_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "payment_qr.png"
 _SOLE_ADMIN_CAPTION = (
@@ -127,6 +128,13 @@ def test_ss_sm_01_units_invites_duplicates_and_admin_guards(
     _assert_clean_url(contributor_page, "/show-sells")
 
     alex.goto_units()
+    assert_buttons_have_spacing(contributor_page, "/units header actions")
+    contributor_page.get_by_role("button", name="Create Unit", exact=True).first.click()
+    create_dialog = contributor_page.locator("#kw-create-unit-dialog")
+    expect(create_dialog).to_be_visible(timeout=10_000)
+    assert_dialog_padding_clean(contributor_page, create_dialog, "Create Unit dialog")
+    create_dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(create_dialog).to_be_hidden(timeout=10_000)
     alex.submit_create_unit("Pack", 3149, city, "CO")
     pack_3149_id = alex.open_unit_card(f"{city}, CO")
     assert "#" not in pack_3149_id
@@ -208,7 +216,11 @@ def test_ss_sm_01_units_invites_duplicates_and_admin_guards(
     expect(alex_row).to_contain_text("(You)")
     sole_revoke = alex_row.locator("button", has_text="Revoke")
     expect(sole_revoke).to_be_disabled()
-    expect(alex_row.get_by_text(_SOLE_ADMIN_CAPTION, exact=True)).to_be_visible()
+    expect(
+        contributor_page.locator('section[aria-labelledby="kw-unit-admins-heading"]').get_by_text(
+            _SOLE_ADMIN_CAPTION, exact=True
+        )
+    ).to_be_visible()
     del_status, del_body = _browser_api_fetch(
         contributor_page,
         "DELETE",
@@ -317,6 +329,13 @@ def test_ss_sm_02_unit_campaign_join_roster_and_removal(
     city = f"Aurora-{run}"
     alex = UnitsPage(contributor_page)
     alex.goto_units()
+    assert_buttons_have_spacing(contributor_page, "/units header actions")
+    contributor_page.get_by_role("button", name="Create Unit", exact=True).first.click()
+    create_dialog = contributor_page.locator("#kw-create-unit-dialog")
+    expect(create_dialog).to_be_visible(timeout=10_000)
+    assert_dialog_padding_clean(contributor_page, create_dialog, "Create Unit dialog")
+    create_dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(create_dialog).to_be_hidden(timeout=10_000)
     alex.submit_create_unit("Pack", 3149, city, "CO")
     unit_id = alex.open_unit_card(f"{city}, CO")
     alex.goto_unit(unit_id, tab="campaigns")
@@ -479,7 +498,7 @@ def test_ss_sm_02_unit_campaign_join_roster_and_removal(
     expect(qr_img).to_be_visible(timeout=10_000)
     expect(qr_img).to_have_attribute("width", "220")
     expect(qr_img).to_have_attribute("height", "220")
-    expect(qr_img).to_have_attribute("alt", "Join invite QR code for Fall 2026 (2026)")
+    expect(qr_img).to_have_attribute("alt", "Join invite QR code for Fall 2026")
     expect(qr_img).to_have_attribute("src", re.compile(r"^data:image/png;base64,"))
     box = qr_img.bounding_box()
     assert box is not None and round(box["width"], 1) == 220 and round(box["height"], 1) == 220, box
@@ -489,7 +508,7 @@ def test_ss_sm_02_unit_campaign_join_roster_and_removal(
     expect(invite_url_el).to_have_text(f"{origin}/join/{join_code}", timeout=10_000)
     expect(dialog.get_by_role("button", name="Copy Code", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Copy Link", exact=True)).to_be_visible()
-    dialog.get_by_role("button", name="Close", exact=True).click()
+    dialog.get_by_role("button", name="Close", exact=True).first.click()
     expect(dialog).to_be_hidden(timeout=10_000)
 
 
@@ -598,6 +617,13 @@ def test_ss_sm_03_shared_unit_payment_methods_and_qr(
     city = f"Arvada-{run}"
     alex = UnitsPage(contributor_page)
     alex.goto_units()
+    assert_buttons_have_spacing(contributor_page, "/units header actions")
+    contributor_page.get_by_role("button", name="Create Unit", exact=True).first.click()
+    create_dialog = contributor_page.locator("#kw-create-unit-dialog")
+    expect(create_dialog).to_be_visible(timeout=10_000)
+    assert_dialog_padding_clean(contributor_page, create_dialog, "Create Unit dialog")
+    create_dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(create_dialog).to_be_hidden(timeout=10_000)
     alex.submit_create_unit("Pack", 3149, city, "CO")
     unit_id = alex.open_unit_card(f"{city}, CO")
     alex.goto_unit(unit_id, tab="payments")
@@ -694,6 +720,13 @@ def test_units_wcag_aaa_accessibility(
     city = f"Littleton-{run}"
     alex = UnitsPage(contributor_page)
     alex.goto_units()
+    assert_buttons_have_spacing(contributor_page, "/units header actions")
+    contributor_page.get_by_role("button", name="Create Unit", exact=True).first.click()
+    create_dialog = contributor_page.locator("#kw-create-unit-dialog")
+    expect(create_dialog).to_be_visible(timeout=10_000)
+    assert_dialog_padding_clean(contributor_page, create_dialog, "Create Unit dialog")
+    create_dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(create_dialog).to_be_hidden(timeout=10_000)
     alex.submit_create_unit("Pack", 3149, city, "CO")
     unit_id = alex.open_unit_card(f"{city}, CO")
     alex.goto_unit(unit_id, tab="access")
@@ -755,7 +788,7 @@ def test_units_wcag_aaa_accessibility(
         contributor_page,
         selector=f"#{join_dialog.get_attribute('id')}",
     )
-    join_dialog.get_by_role("button", name="Close", exact=True).click()
+    join_dialog.get_by_role("button", name="Close", exact=True).first.click()
     expect(join_dialog).to_be_hidden(timeout=10_000)
     alex.wait_for_settled()
 

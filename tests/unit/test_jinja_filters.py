@@ -54,3 +54,18 @@ def test_render_template_default_env(tmp_path: Path, monkeypatch: pytest.MonkeyP
     (tmp_path / "clean.html").write_text("{{ value | url_id }}", encoding="utf-8")
     monkeypatch.setattr(jinja_utils, "_default_env", jinja_utils.build_environment(tmp_path))
     assert jinja_utils.render_template("clean.html", value="UC#uc-42") == "uc-42"
+
+
+@pytest.mark.parametrize(
+    ("name", "year", "expected"),
+    [
+        ("Fall 2026 Pack 3149", 2026, "Fall 2026 Pack 3149"),
+        ("Fall 2026", 2026, "Fall 2026"),
+        ("Fall Popcorn", 2026, "Fall Popcorn 2026"),
+        ("Fall Popcorn", None, "Fall Popcorn"),
+        ("Fall Popcorn", "", "Fall Popcorn"),
+        ("", 2026, "2026"),
+    ],
+)
+def test_campaign_title_global_deduplicates_year(name: Any, year: Any, expected: str) -> None:
+    assert jinja_utils.campaign_title(name, year) == expected

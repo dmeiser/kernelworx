@@ -19,7 +19,7 @@
       <span class="kw-label">Unit Campaign</span>
       <select id="report-unit-campaign-select" class="kw-select" data-nav-select data-testid="report-unit-campaign-select" aria-label="Unit Campaign">
         {% for uc in unit_campaigns %}
-        <option value="{{ uc.href }}"{% if uc.unitCampaignId == selected_uc_id %} selected{% endif %}>{{ uc.campaignName }}{% if uc.campaignYear %} {{ uc.campaignYear }}{% endif %}</option>
+        <option value="{{ uc.href }}"{% if uc.unitCampaignId == selected_uc_id %} selected{% endif %}>{{ uc.displayLabel }}</option>
         {% endfor %}
       </select>
     </label>
@@ -43,7 +43,7 @@
       <span class="kw-label">Campaign</span>
       <select id="report-campaign-select" class="kw-select" data-nav-select data-testid="report-campaign-select" aria-label="Campaign">
         {% for c in profile_campaigns %}
-        <option value="{{ c.href }}"{% if c.campaignId == selected_campaign_id %} selected{% endif %}>{{ c.campaignName }}{% if c.campaignYear %} {{ c.campaignYear }}{% endif %}</option>
+        <option value="{{ c.href }}"{% if c.campaignId == selected_campaign_id %} selected{% endif %}>{{ c.displayLabel }}</option>
         {% endfor %}
       </select>
     </label>

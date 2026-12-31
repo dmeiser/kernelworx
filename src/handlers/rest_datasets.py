@@ -274,9 +274,12 @@ def _member_campaign_keys(members: Sequence[Mapping[str, Any]]) -> list[dict[str
 
 
 def _campaign_display_name(camp: Mapping[str, Any]) -> str:
+    name = _first_str(camp.get("campaignName"))
     year = camp.get("campaignYear")
     suffix = str(year) if year is not None else ""
-    return f"{_first_str(camp.get('campaignName'))} {suffix}".strip()
+    if not suffix or re.search(rf"\b{re.escape(suffix)}\b", name):
+        return name
+    return f"{name} {suffix}".strip()
 
 
 def _attach_member_campaign_names(members: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -1,15 +1,16 @@
 {# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel #}
 {% from 'partials/macros.html' import breadcrumbs, chip, page_header %}
 {% macro uc_shell_header(unit, campaign, oob=False) -%}
+{% set uc_heading = campaign_title(campaign.campaignName, campaign.campaignYear) %}
 <div id="kw-uc-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {{ breadcrumbs([
     {'label': 'Units', 'href': '/units'},
     {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | url_id)},
-    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear}
+    {'label': uc_heading}
   ]) }}
 
   {% call page_header(
-    campaign.campaignName ~ ' ' ~ campaign.campaignYear,
+    uc_heading,
     subtitle=unit.displayName,
     back_href='/units/' ~ (unit.unitId | url_id) ~ '/campaigns',
     back_label='Back',

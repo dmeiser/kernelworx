@@ -19,7 +19,7 @@ from tests.e2e.floci_helpers import CleanupTracker, browser_api_fetch, ddb_table
 from tests.e2e.pages.inventory_page import InventoryPage
 from tests.e2e.pages.show_sell_page import ShowSellPage
 from tests.e2e.pages.units_page import UnitsPage
-from tests.e2e.ui_geometry import assert_clean_url
+from tests.e2e.ui_geometry import assert_buttons_have_spacing, assert_clean_url, assert_dialog_padding_clean
 
 _DENVER = ZoneInfo("America/Denver")
 _CARAMEL_PRICE_CENTS = 3000
@@ -1243,7 +1243,9 @@ def test_phase9_single_day_create_bulk_slots_reschedule_cancel_and_urls(
         expect(trigger).to_have_text("Create Show & Sell")
 
         # Create dialog contract: single-day date/time inputs, default unchecked We Owe, hidden idempotencyKey.
+        assert_buttons_have_spacing(contributor_page, "Show & Sells tab header")
         create_form = ss.open_create_dialog()
+        assert_dialog_padding_clean(contributor_page, ss.create_dialog(), "Create Show & Sell dialog")
         expect(create_form.locator('input[name="date"]')).to_have_attribute("type", "date")
         expect(create_form.locator('input[name="startTime"]')).to_have_attribute("type", "time")
         expect(create_form.locator('input[name="endTime"]')).to_have_attribute("type", "time")
@@ -1298,6 +1300,7 @@ def test_phase9_single_day_create_bulk_slots_reschedule_cancel_and_urls(
         expect(contributor_page).to_have_url(re.compile(r".*/sales$"), timeout=15_000)
         expect(ss.print_sheets_dialog()).to_be_visible(timeout=15_000)
         expect(ss.print_sheets()).to_be_visible(timeout=15_000)
+        assert_dialog_padding_clean(contributor_page, ss.print_sheets_dialog(), "Printable Sheets dialog")
         expect(contributor_page.locator("#kw-ss-tab-sales")).to_have_attribute("aria-selected", "true")
         ss.close_print_sheets_modal()
 
@@ -1315,6 +1318,7 @@ def test_phase9_single_day_create_bulk_slots_reschedule_cancel_and_urls(
         ss.goto_event(unit_id, uc_id, event_id, tab="slots")
         expect(ss.slot_cards()).to_have_count(0)
         bulk_form = ss.open_generate_slots_dialog()
+        assert_dialog_padding_clean(contributor_page, ss.generate_slots_dialog(), "Generate Slots dialog")
         presets = bulk_form.locator("#kw-bulk-duration option").evaluate_all("els => els.map(el => el.value)")
         assert presets == ["30", "60", "90", "120", "180", "custom"]
         ss.fill_bulk_slot_generator(
@@ -1390,6 +1394,7 @@ def test_phase9_single_day_create_bulk_slots_reschedule_cancel_and_urls(
 
         # Edit dialog Cancel close button discards unsaved field edits.
         edit_form = ss.open_edit_event_dialog(event_id=event_id)
+        assert_dialog_padding_clean(contributor_page, ss.edit_event_dialog(), "Edit Show & Sell dialog")
         edit_form.locator('input[name="locationName"]').fill("Should Not Persist")
         edit_form.get_by_role("button", name="Cancel", exact=True).click()
         expect(ss.edit_event_dialog()).to_be_hidden(timeout=10_000)
@@ -1397,6 +1402,7 @@ def test_phase9_single_day_create_bulk_slots_reschedule_cancel_and_urls(
 
         # Cancel dialog Keep Event closes without cancelling; blank reason omits Reason paragraph on card.
         cancel_form = ss.open_cancel_event_dialog(event_id=event_id)
+        assert_dialog_padding_clean(contributor_page, ss.cancel_event_dialog(), "Cancel Show & Sell dialog")
         expect(ss.cancel_event_dialog().locator("strong[data-ss-cancel-title]")).to_have_text(
             f"Rescheduled Booth {run}"
         )
@@ -1966,6 +1972,9 @@ def test_phase9_finalization_gates_variance_snapshot_and_reopen_modal(
 
         # Approved Snapshot card + #kw-reopen-dialog modal reopen.
         ss.open_reopen_dialog()
+        assert_dialog_padding_clean(
+            contributor_page, contributor_page.locator("#kw-reopen-dialog"), "Reopen Event dialog"
+        )
         expect(contributor_page.locator("#kw-reopen-reason")).to_be_visible()
         ss.reopen_event("Review return variance record")
         expect(ss.fin_history_row(1)).to_contain_text("SUSPENDED")

@@ -618,7 +618,7 @@ def test_get_detail_enrichment_and_sections_and_list() -> None:
             ],
             {CARAMEL: {"productName": "Caramel"}},
         )
-        == "3x PRODUCT#unknown, 1x Caramel"
+        == "2x + 1 We Owe PRODUCT#unknown, 1x Caramel"
     )
 
     # Clean detail without over-assignment & with member names hydrated.
@@ -901,7 +901,7 @@ def test_common_pure_helpers_and_formatters_branches(monkeypatch: pytest.MonkeyP
     assert "closeReason" not in ow_min
 
     fin_fmt = common.format_finalization({"pk": "x", "sk": "y", "versionNumber": 1})
-    assert fin_fmt == {"versionNumber": 1}
+    assert fin_fmt == {"versionNumber": 1, "totalConfirmedMinutes": 0}
     prev = ss.compute_event_split_preview(1000, "EQUAL", {"p": 10})
     sp_fmt = common.format_split_preview(prev)
     assert sp_fmt["wholePoolCents"] == 1000
@@ -2716,9 +2716,20 @@ def test_leftover_common_and_events_ops_micro_branches() -> None:
     assert "otherDetails" not in sale_row and sale_row["paymentDisplayName"] == "Venmo"
     # Direct _print_active_sale_row with missing product & missing productNameSnapshot -> pid fallback in summary.
     r_direct = common._print_active_sale_row(
-        {"saleAt": "t", "lineItems": [{"productId": "P9", "immediateQty": 1}], "totalCents": 100}, {}
+        {
+            "saleAt": "t",
+            "lineItems": [
+                {"productId": "P9", "immediateQty": 1},
+                {"productId": "P10", "immediateQty": 1, "weOweQty": 2},
+                {"productId": "P11", "immediateQty": 0, "weOweQty": 3},
+            ],
+            "totalCents": 100,
+        },
+        {},
     )
-    assert r_direct["itemsSummary"] == "1x P9" and r_direct["buyerName"] == "Walk-up"
+    assert (
+        r_direct["itemsSummary"] == "1x P9, 1x + 2 We Owe P10, 3x (We Owe) P11" and r_direct["buyerName"] == "Walk-up"
+    )
 
     # _plan_scout_slot_ops branches (spec None, op None, op appended).
     spec_c = ss.SlotSpec("SLOT#c", None, "2026-10-10T15:00:00Z", "2026-10-10T16:00:00Z", 2)

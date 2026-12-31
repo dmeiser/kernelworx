@@ -8,7 +8,7 @@
   {{ callout(stale_warning, severity='warning') }}
   {% endif %}
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-slots-heading">
-    <div class="kw-row kw-row--sm">
+    <div class="kw-row kw-row--between">
       <h2 id="kw-ss-slots-heading" class="kw-h6">Slots &amp; Signups</h2>
       {% if can_edit_slots %}
       <div class="kw-row kw-row--sm">
@@ -321,14 +321,16 @@
       <div class="kw-unit-form-grid">
         <div class="kw-field">
           <label class="kw-label" for="kw-bulk-duration">Slot Duration</label>
-          <select id="kw-bulk-duration" class="kw-select" x-model="durationPreset">
-            <option value="30">30 min</option>
-            <option value="60">1 hr</option>
-            <option value="90">1.5 hr</option>
-            <option value="120">2 hr</option>
-            <option value="180">3 hr</option>
-            <option value="custom">Custom (minutes)</option>
-          </select>
+          <div class="kw-input-box">
+            <select id="kw-bulk-duration" class="kw-select" x-model="durationPreset">
+              <option value="30">30 min</option>
+              <option value="60">1 hr</option>
+              <option value="90">1.5 hr</option>
+              <option value="120">2 hr</option>
+              <option value="180">3 hr</option>
+              <option value="custom">Custom (minutes)</option>
+            </select>
+          </div>
         </div>
         <template x-if="isCustomDuration()">
           <div class="kw-field">
@@ -345,7 +347,7 @@
           </div>
         </div>
       </div>
-      <fieldset class="kw-field kw-stack kw-stack--sm">
+      <fieldset class="kw-field kw-stack kw-stack--sm kw-bulk-fieldset">
         <legend class="kw-label">Remainder Handling</legend>
         <label class="kw-checkbox-label">
           <input type="radio" name="remainderMode" value="SKIP" x-model="remainderMode">

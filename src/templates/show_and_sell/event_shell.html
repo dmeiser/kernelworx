@@ -8,7 +8,7 @@
   {{ breadcrumbs([
     {'label': 'Units', 'href': '/units'},
     {'label': unit.displayName, 'href': '/units/' ~ unit_enc},
-    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear, 'href': '/units/' ~ unit_enc ~ '/campaigns/' ~ uc_enc ~ '/show-sells'},
+    {'label': campaign_title(campaign.campaignName, campaign.campaignYear), 'href': '/units/' ~ unit_enc ~ '/campaigns/' ~ uc_enc ~ '/show-sells'},
     {'label': event.locationName}
   ]) }}
 
@@ -90,10 +90,12 @@
     </div>
     <div class="kw-field">
       <label class="kw-label" for="kw-ss-edit-split">Default Split Method</label>
-      <select id="kw-ss-edit-split" class="kw-select" name="splitMethod">
-        <option value="EQUAL">Equal</option>
-        <option value="TIME_WORKED">Time Worked</option>
-      </select>
+      <div class="kw-input-box">
+        <select id="kw-ss-edit-split" class="kw-select" name="splitMethod">
+          <option value="EQUAL">Equal</option>
+          <option value="TIME_WORKED">Time Worked</option>
+        </select>
+      </div>
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-ss-edit-dialog">Cancel</button>

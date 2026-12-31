@@ -1903,3 +1903,75 @@ def test_order_editor_template_has_no_inline_style_or_unsafe_filter() -> None:
     assert "| safe" not in template_text
     assert 'style="' not in template_text
     assert "style=" not in template_text
+
+
+def test_campaign_summary_ui_unit_joined_includes_credits_and_custody(ddb: Any) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#sum-joined")
+    _seed_order(ddb, campaign_id="CAMPAIGN#sum-joined", order_id="ORDER#sum-joined#o1", totalAmountCents=4000)
+
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#sum-joined"},
+        UpdateExpression="SET unitCampaignId = :uc, unitId = :u",
+        ExpressionAttributeValues={":uc": "UC#sum-uc", ":u": "UNIT#sum-u"},
+    )
+    ledger_tbl = ddb.Table("kernelworx-unit-campaign-ledger-ue1-dev")
+    ledger_tbl.put_item(
+        Item={
+            "pk": "UC#sum-uc",
+            "sk": "CREDIT_SUMMARY#CAMPAIGN#sum-joined",
+            "approvedAmountCents": 5000,
+        }
+    )
+    ledger_tbl.put_item(
+        Item={
+            "pk": "UC#sum-uc",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1",
+            "productId": "PRODUCT#p1",
+            "campaignId": "CAMPAIGN#sum-joined",
+            "withScoutQty": 3,
+        }
+    )
+    ledger_tbl.put_item(
+        Item={
+            "pk": "UC#sum-uc",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p2",
+            "productId": "PRODUCT#p2",
+            "campaignId": "CAMPAIGN#other",
+            "withScoutQty": 9,
+        }
+    )
+    ledger_tbl.put_item(
+        Item={
+            "pk": "UC#sum-uc",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p3",
+            "productId": "PRODUCT#p3",
+            "withScoutQty": 0,
+        }
+    )
+
+    status, html, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23sum-joined/summary")
+    assert status == 200
+    assert "Individual Sales" in html
+    assert "Show &amp; Sell Credits" in html
+    assert "$50.00" in html
+    assert "Combined Total" in html
+    assert "$90.00" in html
+    assert "Inventory in Custody" in html
+    assert "Caramel Corn" in html or "Popcorn" in html
+    assert ">3<" in html
+    assert ">9<" not in html
+
+    # Joined campaign with no credit summary and no custody renders quiet empty note.
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#sum-empty")
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#sum-empty"},
+        UpdateExpression="SET unitCampaignId = :uc, unitId = :u",
+        ExpressionAttributeValues={":uc": "UC#sum-empty", ":u": "UNIT#sum-u"},
+    )
+    status_empty, html_empty, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23sum-empty/summary")
+    assert status_empty == 200
+    assert "No products currently in custody" in html_empty
+    assert "$0.00" in html_empty

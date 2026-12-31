@@ -199,9 +199,15 @@ function saleItemsSummary(items: ReportSaleLine[]): string {
   return items.map(saleItemSummary).join(', ');
 }
 
-function buildActiveSalesTable(sales: ReportSale[], fileName: string): ReportTableModel {
+function formatSaleAt(raw: string, timezone?: string): string {
+  if (!timezone) return raw;
+  const formatted = formatTimestampInTimezone(new Date(raw), timezone);
+  return formatted || raw;
+}
+
+function buildActiveSalesTable(sales: ReportSale[], fileName: string, timezone?: string): ReportTableModel {
   const rows = sales.map((sale) => [
-    sale.saleAt,
+    formatSaleAt(sale.saleAt, timezone),
     txt(sale.buyerName, '-'),
     paymentLabel(sale),
     saleItemsSummary(sale.lineItems),
@@ -330,6 +336,7 @@ function buildShowAndSellSummary(
   statusVersion: string,
   poolCents: number,
   cash: ReportCashSummary,
+  isPending = false,
 ): ReportSummaryMetric[] {
   return [
     { label: 'Event Status / Version', value: statusVersion, detail: dataset.event.locationName },
@@ -337,9 +344,13 @@ function buildShowAndSellSummary(
     { label: 'Calculated Expected Cash', value: formatCents(cash.calculatedExpectedCashCents) },
     { label: 'Manual Adjustment', value: formatCents(cash.manualAdjustmentCents) },
     { label: 'Adjusted Expected Cash', value: formatCents(cash.adjustedExpectedCashCents), emphasis: true },
-    { label: 'Actual Cash', value: formatCents(cash.actualCashCents), emphasis: true },
-    { label: 'Discrepancy', value: formatCents(cash.discrepancyCents), emphasis: true },
+    { label: 'Actual Cash', value: isPending ? 'Pending' : formatCents(cash.actualCashCents), emphasis: true },
+    { label: 'Discrepancy', value: isPending ? 'Pending' : formatCents(cash.discrepancyCents), emphasis: true },
   ];
+}
+
+function datasetTimezone(dataset: ShowAndSellDataset): string | undefined {
+  return dataset.event.timezone ?? dataset.unit.timezone;
 }
 
 function buildSnapshotShowAndSell(
@@ -358,7 +369,7 @@ function buildSnapshotShowAndSell(
     tables: [
       buildCreditsTable(snapshotCredits(snap), dataset.members, fileName),
       buildReturnLinesTable(arrOf(snap.returnLines), fileName),
-      buildActiveSalesTable(arrOf(snap.saleSnapshots), fileName),
+      buildActiveSalesTable(arrOf(snap.saleSnapshots), fileName, datasetTimezone(dataset)),
     ],
   };
 }
@@ -373,6 +384,7 @@ function buildLiveShowAndSell(dataset: ShowAndSellDataset): {
 } {
   const activeSales = arrOf(dataset.sales).filter(isActiveSale);
   const fileName = `show-and-sell-${dataset.event.showAndSellId}`;
+  const tz = datasetTimezone(dataset);
   const fin = arrOf(dataset.finalizations)[0];
   if (usesApprovedFinalization(dataset, fin) && fin) {
     return {
@@ -385,7 +397,7 @@ function buildLiveShowAndSell(dataset: ShowAndSellDataset): {
       tables: [
         buildCreditsTable(arrOf(fin.credits), dataset.members, fileName),
         buildReturnLinesTable(arrOf(fin.returnLines), fileName),
-        buildActiveSalesTable(activeSales, fileName),
+        buildActiveSalesTable(activeSales, fileName, tz),
       ],
     };
   }
@@ -394,11 +406,17 @@ function buildLiveShowAndSell(dataset: ShowAndSellDataset): {
   const cash = cashFields(undefined, expectedLiveCashCents(activeSales));
   const returns = liveReturnLines(dataset, activeSales, fin?.status === 'SUSPENDED' ? fin : undefined);
   return {
-    summary: buildShowAndSellSummary(dataset, `${dataset.event.status} / v${n(dataset.event.version)}`, pool, cash),
+    summary: buildShowAndSellSummary(
+      dataset,
+      `${dataset.event.status} / v${n(dataset.event.version)}`,
+      pool,
+      cash,
+      true,
+    ),
     tables: [
       buildCreditsTable(liveCredits(dataset), dataset.members, fileName),
       buildReturnLinesTable(returns, fileName),
-      buildActiveSalesTable(activeSales, fileName),
+      buildActiveSalesTable(activeSales, fileName, tz),
     ],
   };
 }
@@ -981,8 +999,10 @@ export interface ScoutReportTablesModel {
 }
 
 export function formatReportTitle(name: string | undefined, year: number | undefined, fallback: string): string {
+  const base = txt(name, fallback);
   const yearText = year === undefined ? '' : String(year);
-  return [txt(name, fallback), yearText].filter(Boolean).join(' ');
+  if (!yearText || new RegExp(`\\b${yearText}\\b`).test(base)) return base;
+  return [base, yearText].filter(Boolean).join(' ');
 }
 
 export function councilNeedBasisLabel(basis: string): string {
@@ -1024,25 +1044,35 @@ function confirmedMinutesForEvent(signups: ReportSignup[], eventId: string): num
 type EventSalesRowStats = {
   row: ReportCell[];
   csvExtra: ReportCell[];
-  salesCents: number;
+  saleCount: number;
   poolCents: number;
   confirmedMin: number;
 };
 
+function approvedConfirmedMinutes(
+  fin: ReportFinalization | undefined,
+  signups: ReportSignup[],
+  eventId: string,
+): number {
+  if (!fin) return 0;
+  if (typeof fin.totalConfirmedMinutes === 'number') return fin.totalConfirmedMinutes;
+  if (Array.isArray(fin.credits)) return sum(fin.credits.map((c) => n(c.actualMinutes)));
+  return confirmedMinutesForEvent(signups, eventId);
+}
+
 function buildEventSalesRowStats(ds: UnitCampaignDataset, event: ReportEvent): EventSalesRowStats {
   const activeSales = ds.sales.filter((sale) => isActiveSale(sale) && sale.showAndSellId === event.showAndSellId);
   const fin = approvedFinalizationForEvent(arrOf(ds.finalizations), event);
-  const salesCents = sum(activeSales.map((sale) => sale.totalCents));
-  const poolCents = fin ? fin.wholePoolCents : salesCents;
-  const cashSales = sum(activeSales.filter(isCashSale).map((sale) => sale.totalCents));
-  const cash = cashFields(fin?.cash, cashSales);
-  const confirmedMin = confirmedMinutesForEvent(arrOf(ds.signups), event.showAndSellId);
+  const saleCount = activeSales.length;
+  const poolCents = fin ? fin.wholePoolCents : 0;
+  const cash = fin ? cashFields(fin.cash, 0) : cashFields(undefined, 0);
+  const confirmedMin = approvedConfirmedMinutes(fin, arrOf(ds.signups), event.showAndSellId);
   const status = titleCaseStatus(txt(event.effectiveStatus, event.status));
   return {
     row: [
       event.locationName,
       status,
-      formatCents(salesCents),
+      saleCount,
       formatCents(poolCents),
       formatCents(cash.adjustedExpectedCashCents),
       formatCents(cash.actualCashCents),
@@ -1051,7 +1081,7 @@ function buildEventSalesRowStats(ds: UnitCampaignDataset, event: ReportEvent): E
       paymentBreakdownForSales(activeSales),
     ],
     csvExtra: [event.startAt, event.endAt, txt(event.splitMethod, ''), formatCents(cash.manualAdjustmentCents)],
-    salesCents,
+    saleCount,
     poolCents,
     confirmedMin,
   };
@@ -1073,7 +1103,7 @@ export function buildUnitShowSellTabReport(ds: UnitCampaignDataset): UnitShowSel
   const stats = ds.events.map((event) => buildEventSalesRowStats(ds, event));
   const summary: ReportSummaryMetric[] = [
     { label: 'Total Pool', value: formatCents(sum(stats.map((s) => s.poolCents))) },
-    { label: 'Total Sales', value: formatCents(sum(stats.map((s) => s.salesCents))), emphasis: true },
+    { label: 'Total Sales', value: String(sum(stats.map((s) => s.saleCount))), emphasis: true },
     { label: 'Confirmed Minutes', value: String(sum(stats.map((s) => s.confirmedMin))) },
   ];
   const headers = [
@@ -1315,21 +1345,28 @@ function buildInventoryNumbers(
   };
 }
 
-const INVENTORY_SCREEN_HEADERS = [
-  'Product',
-  'Kernel Physical',
-  'Sold In Possession',
-  'Sellable Kernel',
-  'Assigned Open',
-  'Unassigned Kernel',
-  'With Scouts',
-  'Total Unit-Owned',
-  'Unfulfilled Orders',
-  'Uncovered We Owe',
-  'Council Need (Physical Stock)',
-  'Council Need (After Assignments)',
-  'Council On Order',
-];
+function inventoryScreenHeaders(basis: string): string[] {
+  const physical =
+    basis === 'PHYSICAL_STOCK' ? 'Council Need (Physical Stock) (Primary)' : 'Council Need (Physical Stock)';
+  const after =
+    basis === 'AFTER_ASSIGNMENTS' ? 'Council Need (After Assignments) (Primary)' : 'Council Need (After Assignments)';
+  return [
+    'Product',
+    'Kernel Physical',
+    'Sold In Possession',
+    'Sellable Kernel',
+    'Assigned Open',
+    'Unassigned Kernel',
+    'With Scouts',
+    'Total Unit-Owned',
+    'Unfulfilled Orders',
+    'Uncovered We Owe',
+    'Actual Demand',
+    physical,
+    after,
+    'Council On Order',
+  ];
+}
 
 function inventoryScreenRow(name: string, n: InventoryNumbers): ReportCell[] {
   return [
@@ -1343,6 +1380,7 @@ function inventoryScreenRow(name: string, n: InventoryNumbers): ReportCell[] {
     n.totalUnitOwned,
     n.unfulfilled,
     n.uncoveredWeOwe,
+    n.demand,
     n.physicalNeed,
     n.afterNeed,
     n.councilOnOrder,
@@ -1377,6 +1415,7 @@ export function buildUnitInventoryTabReport(
 
   const screenRows: ReportCell[][] = [];
   const csvRows: ReportCell[][] = [];
+  const screenHeaders = inventoryScreenHeaders(ds.unit.councilNeedBasis);
   for (const pid of orderedIds) {
     const name = txt(names.get(pid), pid);
     const nums = buildInventoryNumbers(pid, productsById, maps);
@@ -1384,7 +1423,6 @@ export function buildUnitInventoryTabReport(
     csvRows.push([
       ...inventoryScreenRow(name, nums),
       nums.overage,
-      nums.demand,
       ds.unit.councilNeedBasis,
       nums.sellableKernel - nums.demand,
       nums.overage > 0 ? 'Over-assigned' : '',
@@ -1414,23 +1452,16 @@ export function buildUnitInventoryTabReport(
     id: 'unit-inventory-council',
     title: 'Product inventory and council needs',
     fileName: 'inventory-and-council',
-    headers: INVENTORY_SCREEN_HEADERS,
+    headers: screenHeaders,
     rows: screenRows,
-    align: [ALIGN_LEFT, ...INVENTORY_SCREEN_HEADERS.slice(1).map(() => ALIGN_RIGHT)],
+    align: [ALIGN_LEFT, ...screenHeaders.slice(1).map(() => ALIGN_RIGHT)],
     sheetName: 'Inventory & Council',
   };
   const inventoryCsvTable: ReportTableModel = {
     id: 'unit-inventory-council-csv',
     title: 'Product inventory and council needs CSV',
     fileName: 'inventory-and-council',
-    headers: [
-      ...INVENTORY_SCREEN_HEADERS,
-      'Assignment Overage',
-      'Actual Council Demand',
-      'Primary Basis',
-      'Stock Difference',
-      'Notes',
-    ],
+    headers: [...screenHeaders, 'Assignment Overage', 'Primary Basis', 'Stock Difference', 'Notes'],
     rows: csvRows,
     sheetName: 'Inventory & Council',
   };

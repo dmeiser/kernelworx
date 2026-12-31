@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,14 @@ def url_id(value: Any) -> str:
     return strip_prefix(text)
 
 
+def campaign_title(name: Any, year: Any = None) -> str:
+    base = str(name or "").strip()
+    suffix = "" if year is None else str(year).strip()
+    if not suffix or re.search(rf"\b{re.escape(suffix)}\b", base):
+        return base
+    return f"{base} {suffix}".strip()
+
+
 def build_environment(template_dir: Path | None = None) -> Environment:
     loader_dir = template_dir if template_dir is not None else DEFAULT_TEMPLATES_DIR
     env = Environment(
@@ -46,6 +55,7 @@ def build_environment(template_dir: Path | None = None) -> Environment:
         auto_reload=(template_dir is not None),
     )
     env.globals["icon"] = icon
+    env.globals["campaign_title"] = campaign_title
     env.filters["format_cents"] = format_cents
     env.filters["format_cents_decimal"] = format_cents_decimal
     env.filters["url_id"] = url_id

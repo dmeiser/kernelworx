@@ -765,6 +765,8 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         viewer = owner_page.locator('kw-report-viewer[data-mode="unit-campaign"]')
         expect(viewer).to_have_count(1)
         _wait_unit_report_ready(viewer)
+        assert "2026 2026" not in hub.inner_text(), hub.inner_text()
+        assert "2026 2026" not in viewer.inner_text(), viewer.inner_text()
         tz_abbr = datetime.now(ZoneInfo("America/Denver")).strftime("%Z")
         gen_at = viewer.get_by_test_id("report-generated-at").inner_text().strip()
         assert gen_at.startswith("Generated at: ") and tz_abbr in gen_at, gen_at
@@ -783,7 +785,8 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         expect(viewer.locator(".kw-report-subtab--active")).to_have_text("Show & Sell")
         chips_ss = _summary_chips(viewer)
         assert set(chips_ss) == {"Total Pool", "Total Sales", "Confirmed Minutes"}
-        assert chips_ss["Total Sales"] == _fmt_usd(sc.pool_cents), chips_ss
+        assert chips_ss["Total Pool"] == _fmt_usd(sc.pool_cents), chips_ss
+        assert int(chips_ss["Total Sales"]) >= 1, chips_ss
         assert chips_ss["Confirmed Minutes"] == "90", chips_ss
 
         ss_headers = [
@@ -913,8 +916,13 @@ def test_unit_campaign_reports_reconcile_and_aaa(
             "Total Unit-Owned",
             "Unfulfilled Orders",
             "Uncovered We Owe",
-            "Council Need (Physical Stock)",
-            "Council Need (After Assignments)",
+            "Actual Demand",
+            "Council Need (Physical Stock) (Primary)"
+            if basis_chip.inner_text().strip() == "Primary Basis: Council Need (Physical Stock)"
+            else "Council Need (Physical Stock)",
+            "Council Need (After Assignments) (Primary)"
+            if basis_chip.inner_text().strip() == "Primary Basis: Council Need (After Assignments)"
+            else "Council Need (After Assignments)",
             "Council On Order",
         ]
         title_inv, inv_screen = _screen_table_rows(viewer, 0)
@@ -923,8 +931,10 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         assert title_cust == "Scout custody" and cust_screen[0] == ["Scout", "Campaign", "Product", "In Custody"]
         _assert_table_no_pii_headers(inv_screen)
         _assert_table_no_pii_headers(cust_screen)
-        phys_idx = inv_headers_expected.index("Council Need (Physical Stock)")
-        after_idx = inv_headers_expected.index("Council Need (After Assignments)")
+        phys_idx = next(i for i, h in enumerate(inv_headers_expected) if h.startswith("Council Need (Physical Stock)"))
+        after_idx = next(
+            i for i, h in enumerate(inv_headers_expected) if h.startswith("Council Need (After Assignments)")
+        )
         assert after_idx == phys_idx + 1
         with_idx = inv_headers_expected.index("With Scouts")
         coo_idx = inv_headers_expected.index("Council On Order")
@@ -936,7 +946,6 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         inv_csv_headers = [
             *inv_headers_expected,
             "Assignment Overage",
-            "Actual Council Demand",
             "Primary Basis",
             "Stock Difference",
             "Notes",
@@ -952,7 +961,7 @@ def test_unit_campaign_reports_reconcile_and_aaa(
             viewer, owner_page, tmp_path, "download-inventory-xlsx", "inventory-and-council.xlsx", "unit_inv"
         )
         assert [name for name, _ in inv_sheets] == ["Inventory & Council", "Scout Custody"]
-        assert _pad_rows(inv_sheets[0][1], 13) == _pad_rows(_export_expected_rows(inv_screen), 13)
+        assert _pad_rows(inv_sheets[0][1], 14) == _pad_rows(_export_expected_rows(inv_screen), 14)
         assert _pad_rows(inv_sheets[1][1], 4) == _pad_rows(_export_expected_rows(cust_screen), 4)
         _assert_no_xlsx_formulas(tmp_path / "unit_inv-download-inventory-xlsx.xlsx")
         _assert_quiet_viewer(viewer)
@@ -1364,11 +1373,16 @@ def test_scout_campaign_reports_and_ics_and_aaa(
         expect(all_orders).to_contain_text(_FORMULA_PAYLOAD)
         expect(all_orders).to_contain_text(_fmt_usd(sc.scout1_d2d_total_cents))
 
-        # Scout-specific credits, custody, and shifts tables from buildScoutCampaignReport.
+        # Scout-specific credits, pending hours, custody, and shifts tables from buildScoutReportTables.
         sections = viewer.locator("section.kw-report-table-section")
-        expect(sections).to_have_count(3)
-        titles = [sections.nth(i).locator("h6").inner_text().strip() for i in range(3)]
-        assert titles == ["Show & Sell Credits", "Custody", "My Show & Sell Shifts"], titles
+        expect(sections).to_have_count(4)
+        titles = [sections.nth(i).locator("h6").inner_text().strip() for i in range(4)]
+        assert titles == [
+            "Approved Show & Sell Credits",
+            "Pending Show & Sell Hours",
+            "Scout Custody",
+            "My Show & Sell Shifts",
+        ], titles
 
         credits_text = sections.nth(0).inner_text()
         assert sc.event_location in credits_text, f"Expected hydrated event location in {credits_text}"
@@ -1378,15 +1392,15 @@ def test_scout_campaign_reports_and_ics_and_aaa(
         )
         assert _fmt_usd(sc.scout2_v2_credit_cents) not in credits_text
 
-        custody_rows = sections.nth(1).locator("tbody tr")
+        custody_rows = sections.nth(2).locator("tbody tr")
         expect(custody_rows).to_have_count(1)
         custody_cells = [c.inner_text().strip() for c in custody_rows.first.locator("td").all()]
         assert custody_cells == ["Caramel", "3"], custody_cells
 
-        shifts_rows = sections.nth(2).locator("tbody tr")
+        shifts_rows = sections.nth(3).locator("tbody tr")
         expect(shifts_rows).to_have_count(1)
         shift_cells = [c.inner_text().strip() for c in shifts_rows.first.locator("td").all()]
-        assert shift_cells[-2] == "ACTIVE" and shift_cells[-1] == "50", shift_cells
+        assert shift_cells[-3] == "ACTIVE" and shift_cells[-2] == "50", shift_cells
         assert sc.event_location in shift_cells[0]
 
         # Zero admin / other-Scout / cash leaks in the rendered report viewer.
@@ -1425,6 +1439,21 @@ def test_scout_campaign_reports_and_ics_and_aaa(
         violations = run_axe_aaa(contributor_page, "kw-report-viewer")
         assert not violations, f"Axe WCAG AAA violations on Scout campaign reports: {violations}"
         guards.assert_strict_csp_and_clean()
+
+        # Verify joined Scout Campaign Summary includes Show & Sell credits, Combined Total, and Custody.
+        contributor_page.goto(
+            f"{_base_url()}/scouts/{seg(sc.scout1_profile_id.split('#')[-1])}/campaigns/{seg(sc.scout1_campaign_id.split('#')[-1])}/summary",
+            wait_until="domcontentloaded",
+        )
+        summary_page = contributor_page.locator("#kw-campaign-summary-page")
+        expect(summary_page).to_be_visible(timeout=15_000)
+        expect(summary_page).to_contain_text("Individual Sales")
+        expect(summary_page).to_contain_text("Show & Sell Credits")
+        expect(summary_page).to_contain_text("Combined Total")
+        expect(summary_page).to_contain_text(_fmt_usd(sc.scout1_v2_credit_cents))
+        expect(summary_page).to_contain_text(_fmt_usd(sc.scout1_d2d_total_cents + sc.scout1_v2_credit_cents))
+        expect(summary_page).to_contain_text("Inventory in Custody")
+        expect(summary_page).to_contain_text("Caramel")
     finally:
         tracker.teardown()
 
@@ -1532,23 +1561,28 @@ def test_scout_campaign_reports_pre_final_show_and_sell(
         expect(viewer).not_to_contain_text("Unable to load Show & Sell credits and shifts.")
 
         sections = viewer.locator("section.kw-report-table-section")
-        expect(sections).to_have_count(3)
-        titles = [sections.nth(i).locator("h6").inner_text().strip() for i in range(3)]
-        assert titles == ["Show & Sell Credits", "Custody", "My Show & Sell Shifts"], titles
+        expect(sections).to_have_count(4)
+        titles = [sections.nth(i).locator("h6").inner_text().strip() for i in range(4)]
+        assert titles == [
+            "Approved Show & Sell Credits",
+            "Pending Show & Sell Hours",
+            "Scout Custody",
+            "My Show & Sell Shifts",
+        ], titles
 
         credits_section = sections.nth(0)
-        expect(credits_section.locator("tbody tr")).to_have_count(0)
-        assert "$0.00" in credits_section.inner_text()
+        expect(credits_section.locator("p.kw-report-empty-note")).to_have_count(1)
+        expect(sections.nth(1).locator("p.kw-report-empty-note")).to_have_count(1)
 
-        custody_rows = sections.nth(1).locator("tbody tr")
+        custody_rows = sections.nth(2).locator("tbody tr")
         expect(custody_rows).to_have_count(1)
         custody_cells = [c.inner_text().strip() for c in custody_rows.first.locator("td").all()]
         assert custody_cells == ["Caramel", "2"], custody_cells
 
-        shifts_rows = sections.nth(2).locator("tbody tr")
+        shifts_rows = sections.nth(3).locator("tbody tr")
         expect(shifts_rows).to_have_count(1)
         shift_cells = [c.inner_text().strip() for c in shifts_rows.first.locator("td").all()]
-        assert location in shift_cells[0] and shift_cells[-2] == "ACTIVE", shift_cells
+        assert location in shift_cells[0] and shift_cells[-3] == "ACTIVE", shift_cells
 
         ics_btn = viewer.locator("button[data-shifts-ics]")
         expect(ics_btn).to_be_visible()

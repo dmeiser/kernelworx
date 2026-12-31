@@ -265,6 +265,174 @@ def assert_clean_url(page: Page, label: str) -> None:
     assert fragment == "", f"Unexpected URL fragment on {label}: hash={fragment!r} (full URL: {info['href']!r})"
 
 
+def assert_dialog_padding_clean(
+    page: Page,
+    dialog_locator: Locator,
+    label: str,
+    *,
+    min_horizontal_px: float = 16.0,
+    min_vertical_px: float = 8.0,
+    min_action_gap_px: float = 6.0,
+) -> None:
+    target = dialog_locator.first
+    info: dict[str, Any] = target.evaluate(
+        """(dialog, opts) => {
+            const isOpen = dialog.hasAttribute('open') && getComputedStyle(dialog).display !== 'none';
+            if (!isOpen) return { open: false, issues: ['dialog is not open/visible'] };
+            const issues = [];
+            const dr = dialog.getBoundingClientRect();
+            const dcs = getComputedStyle(dialog);
+            const selfPadL = parseFloat(dcs.paddingLeft) || 0;
+            const selfPadR = parseFloat(dcs.paddingRight) || 0;
+            const selfPadT = parseFloat(dcs.paddingTop) || 0;
+            const selfPadB = parseFloat(dcs.paddingBottom) || 0;
+            const sections = Array.from(
+                dialog.querySelectorAll('.kw-dialog__header, .kw-dialog-title, .kw-dialog__body, .kw-dialog-content, .kw-dialog__actions, .kw-dialog-actions')
+            ).filter((node) => {
+                const cs = getComputedStyle(node);
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && node.getBoundingClientRect().height > 0;
+            });
+            for (const sec of sections) {
+                const cs = getComputedStyle(sec);
+                const nestedInHeader = Boolean(sec.parentElement && sec.parentElement.closest('.kw-dialog__header'));
+                const nestedInBody = Boolean(sec.parentElement && sec.parentElement.closest('.kw-dialog__body, .kw-dialog-content'));
+                const pL = parseFloat(cs.paddingLeft) || 0;
+                const pR = parseFloat(cs.paddingRight) || 0;
+                const pT = parseFloat(cs.paddingTop) || 0;
+                const pB = parseFloat(cs.paddingBottom) || 0;
+                const desc = sec.className.toString().slice(0, 60);
+                if (!nestedInHeader && !nestedInBody) {
+                    if (pL + selfPadL < opts.minH || pR + selfPadR < opts.minH) {
+                        issues.push(`${desc} horizontal padding too small: L=${(pL + selfPadL).toFixed(1)}px R=${(pR + selfPadR).toFixed(1)}px`);
+                    }
+                    const allowTopZero = sec.matches('.kw-dialog-content') && Boolean(dialog.querySelector('.kw-dialog-title'));
+                    if ((!allowTopZero && pT + selfPadT < opts.minV) || pB + selfPadB < opts.minV) {
+                        issues.push(`${desc} vertical padding too small: T=${(pT + selfPadT).toFixed(1)}px B=${(pB + selfPadB).toFixed(1)}px`);
+                    }
+                }
+                if (sec.matches('.kw-dialog__actions, .kw-dialog-actions')) {
+                    const btns = Array.from(sec.querySelectorAll('button, a.kw-btn')).filter((b) => {
+                        const r = b.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0 && getComputedStyle(b).display !== 'none';
+                    });
+                    for (let i = 0; i < btns.length; i += 1) {
+                        for (let j = i + 1; j < btns.length; j += 1) {
+                            const a = btns[i].getBoundingClientRect();
+                            const b = btns[j].getBoundingClientRect();
+                            const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                            if (overlapY > 4) {
+                                const gapX = Math.max(b.left - a.right, a.left - b.right);
+                                if (gapX < opts.minGap - 0.5) {
+                                    issues.push(`dialog action buttons too close (${gapX.toFixed(1)}px < ${opts.minGap}px): '${btns[i].innerText.trim()}' vs '${btns[j].innerText.trim()}'`);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (sections.length === 0) {
+                for (const child of Array.from(dialog.children)) {
+                    const r = child.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) continue;
+                    const insetL = r.left - dr.left;
+                    const insetR = dr.right - r.right;
+                    const insetT = r.top - dr.top;
+                    const insetB = dr.bottom - r.bottom;
+                    if (insetL < opts.minH || insetR < opts.minH || insetT < opts.minV || insetB < opts.minV) {
+                        issues.push(`dialog child <${child.tagName.toLowerCase()}> flush with edge: L=${insetL.toFixed(1)} R=${insetR.toFixed(1)} T=${insetT.toFixed(1)} B=${insetB.toFixed(1)}`);
+                    }
+                }
+            }
+            return { open: true, issues };
+        }""",
+        {"minH": min_horizontal_px, "minV": min_vertical_px, "minGap": min_action_gap_px},
+    )
+    issues = info.get("issues", [])
+    assert not issues, f"Dialog padding/spacing violations on {label}:\n  - " + "\n  - ".join(issues)
+
+
+def assert_buttons_have_spacing(
+    page: Page,
+    label: str,
+    *,
+    root_selector: str = "#kw-main-content",
+    min_gap_px: float = 4.0,
+) -> None:
+    result: dict[str, Any] = page.evaluate(
+        """({ rootSelector, minGap }) => {
+            const root = document.querySelector(rootSelector);
+            if (!root) return { missingRoot: true, pairs: [] };
+            const isShown = (el) => {
+                let cur = el;
+                while (cur && cur.nodeType === 1) {
+                    const cs = getComputedStyle(cur);
+                    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+                    if (cur.hasAttribute('hidden')) return false;
+                    if (cur === root) break;
+                    cur = cur.parentElement;
+                }
+                return !el.closest('dialog:not([open])');
+            };
+            const nodes = Array.from(root.querySelectorAll('a.kw-btn, button.kw-btn'));
+            const items = [];
+            for (const el of nodes) {
+                if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                if (el.getAttribute('role') === 'tab' || el.closest('[role="tablist"], .kw-segmented')) continue;
+                if (!isShown(el)) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                if (r.right <= 0 || r.bottom <= 0 || r.left >= window.innerWidth || r.top >= window.innerHeight) continue;
+                items.push({ el, r });
+            }
+            const pairs = [];
+            for (let i = 0; i < items.length; i += 1) {
+                for (let j = i + 1; j < items.length; j += 1) {
+                    const a = items[i];
+                    const b = items[j];
+                    if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+                    const overlapY = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+                    const overlapX = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+                    if (overlapY > 4) {
+                        const gapX = Math.max(b.r.left - a.r.right, a.r.left - b.r.right);
+                        if (gapX >= -1 && gapX < minGap - 0.5) {
+                            pairs.push({
+                                axis: 'x',
+                                gap: gapX,
+                                a: (a.el.innerText || '').trim().slice(0, 40),
+                                b: (b.el.innerText || '').trim().slice(0, 40),
+                                ar: { x: a.r.left, y: a.r.top, width: a.r.width, height: a.r.height, right: a.r.right, bottom: a.r.bottom },
+                                br: { x: b.r.left, y: b.r.top, width: b.r.width, height: b.r.height, right: b.r.right, bottom: b.r.bottom },
+                            });
+                        }
+                    } else if (overlapX > 4) {
+                        const gapY = Math.max(b.r.top - a.r.bottom, a.r.top - b.r.bottom);
+                        if (gapY >= -1 && gapY < minGap - 0.5) {
+                            pairs.push({
+                                axis: 'y',
+                                gap: gapY,
+                                a: (a.el.innerText || '').trim().slice(0, 40),
+                                b: (b.el.innerText || '').trim().slice(0, 40),
+                                ar: { x: a.r.left, y: a.r.top, width: a.r.width, height: a.r.height, right: a.r.right, bottom: a.r.bottom },
+                                br: { x: b.r.left, y: b.r.top, width: b.r.width, height: b.r.height, right: b.r.right, bottom: b.r.bottom },
+                            });
+                        }
+                    }
+                    if (pairs.length >= 15) return { missingRoot: false, pairs };
+                }
+            }
+            return { missingRoot: false, pairs };
+        }""",
+        {"rootSelector": root_selector, "minGap": min_gap_px},
+    )
+    if result.get("missingRoot"):
+        raise AssertionError(f"Root selector {root_selector!r} not found while checking button spacing on {label!r}")
+    pairs = result.get("pairs", [])
+    assert not pairs, f"Adjacent buttons too close on {label} (min gap {min_gap_px}px):\n" + "\n".join(
+        f"  [{p['axis']}-gap={p['gap']:.1f}px] {p['a']!r} [{_format_rect(p['ar'])}] vs {p['b']!r} [{_format_rect(p['br'])}]"
+        for p in pairs
+    )
+
+
 def assert_page_geometry_clean(
     page: Page,
     label: str,
@@ -275,5 +443,6 @@ def assert_page_geometry_clean(
     assert_clean_url(page, label)
     assert_no_horizontal_overflow(page, label)
     assert_elements_do_not_overlap(page, root_selector, label)
+    assert_buttons_have_spacing(page, label, root_selector=root_selector)
     for locator in key_locators:
         assert_actionable_hit_test(page, locator, label)

@@ -914,7 +914,13 @@ def test_full_seed_sequence_payloads_and_flow() -> None:
     assert sum(1 for j in joins if j["token"] == "casey-id-token") == 1
 
     # Orders: 3 door-to-door on Avery, 1 on Jordan, 1 CONSUME_SCOUT_CUSTODY order (2 Butter).
+    # All 3 joins must happen before the first order so every demo order carries unitCampaignId.
     order_calls = [c for c in calls if c["path"].endswith("/orders") and "/campaigns/" in c["path"]]
+    last_join_idx = max(i for i, c in enumerate(calls) if c["method"] == "POST" and c["path"] == "/api/v1/units/join")
+    first_order_idx = min(
+        i for i, c in enumerate(calls) if c["path"].endswith("/orders") and "/campaigns/" in c["path"]
+    )
+    assert last_join_idx < first_order_idx
     assert len(order_calls) == 5
     custody_orders = [c for c in order_calls if c["body"].get("fulfillmentMode") == "CONSUME_SCOUT_CUSTODY"]
     assert len(custody_orders) == 1

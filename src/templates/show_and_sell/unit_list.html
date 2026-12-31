@@ -140,10 +140,12 @@
       </div>
       <div class="kw-field">
         <label class="kw-label" for="kw-ss-split">Default Split Method</label>
-        <select id="kw-ss-split" class="kw-select" name="splitMethod">
-          <option value="EQUAL"{% if default_split_method == 'EQUAL' %} selected{% endif %}>Equal</option>
-          <option value="TIME_WORKED"{% if default_split_method == 'TIME_WORKED' %} selected{% endif %}>Time Worked</option>
-        </select>
+        <div class="kw-input-box">
+          <select id="kw-ss-split" class="kw-select" name="splitMethod">
+            <option value="EQUAL"{% if default_split_method == 'EQUAL' %} selected{% endif %}>Equal</option>
+            <option value="TIME_WORKED"{% if default_split_method == 'TIME_WORKED' %} selected{% endif %}>Time Worked</option>
+          </select>
+        </div>
       </div>
       <div class="kw-field">
         <label class="kw-checkbox-label" for="kw-ss-we-owe">

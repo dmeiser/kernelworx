@@ -258,6 +258,7 @@ export interface ReportFinalization {
   versionNumber: number;
   status: string;
   wholePoolCents: number;
+  totalConfirmedMinutes?: number;
   finalizationId?: string;
   showAndSellId?: string;
   cash?: ReportCashSummary;

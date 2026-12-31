@@ -54,7 +54,6 @@
               >
                 Revoke
               </button>
-              <p class="kw-caption">You are the only unit admin, so access cannot be removed. Create an invite so another admin can take over first.</p>
               {% endif %}
             </td>
           </tr>
@@ -62,6 +61,9 @@
         </tbody>
       </table>
     </div>
+    {% if admin_count == 1 %}
+    <p class="kw-caption kw-mt-2">You are the only unit admin, so access cannot be removed. Create an invite so another admin can take over first.</p>
+    {% endif %}
   </section>
 
   <section class="kw-paper kw-paper--padded" aria-labelledby="kw-unit-invites-heading">
@@ -81,7 +83,7 @@
       hx-target-409="#kw-unit-invites-error"
       hx-target-422="#kw-unit-invites-error"
     >
-      <div class="kw-field">
+      <div class="kw-field kw-field--compact">
         <label class="kw-label" for="kw-unit-invite-days">Expires In (days)</label>
         <div class="kw-input-box">
           <input

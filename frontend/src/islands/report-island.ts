@@ -1,6 +1,5 @@
 import { buildSignupIcsFilename, downloadSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
 import {
-  buildScoutCampaignReport,
   buildScoutReportTables,
   buildShowAndSellReport,
   buildUnitInventoryTabReport,
@@ -942,15 +941,14 @@ export class KwReportViewer extends HTMLElement {
     return el('div', { className: 'kw-reports-table-section', children });
   }
 
-  private buildScoutSection(): HTMLElement {
-    if (this.scoutError) {
-      return buildErrorWithRetry('Unable to load Show & Sell credits and shifts.', () => void this.loadScoutDataset());
-    }
-    if (!this.scoutDataset) {
-      return el('section', { className: 'kw-scout-report-section', children: [createSpinner()] });
-    }
-    const report = buildScoutCampaignReport(this.scoutDataset);
-    const sectionChildren: Node[] = [el('h5', { className: 'kw-h5', text: 'Show & Sell, Custody & Shifts' })];
+  private buildScoutToolbar(report: ScoutReportTablesModel): HTMLDivElement {
+    const csvBtn = buildActionButton('Download Combined CSV', 'download-scout-csv', () =>
+      downloadTablesAsCSV(report.csvTables, report.fileName),
+    );
+    const xlsxBtn = buildActionButton('Download Combined XLSX', 'download-scout-xlsx', () =>
+      void this.handleModelXlsx(report.xlsxTables, report.fileName),
+    );
+    const buttons: HTMLButtonElement[] = [csvBtn, xlsxBtn];
     if (this.canCalendar) {
       const icsBtn = el('button', {
         className: 'kw-btn kw-btn--outlined kw-btn--sm kw-no-print',
@@ -958,12 +956,32 @@ export class KwReportViewer extends HTMLElement {
         attrs: { type: 'button', 'data-shifts-ics': '' },
       });
       icsBtn.addEventListener('click', () => void this.handleDownloadShiftsIcs());
-      sectionChildren.push(el('div', { className: 'kw-report-toolbar kw-no-print', children: [icsBtn] }));
+      buttons.push(icsBtn);
     }
-    sectionChildren.push(tableSection(report.creditsTable));
-    sectionChildren.push(tableSection(report.custodyTable));
-    sectionChildren.push(tableSection(report.shiftsTable));
-    return el('section', { className: 'kw-scout-report-section kw-stack', children: sectionChildren });
+    return buildExportToolbar(buttons);
+  }
+
+  private buildScoutSection(): HTMLElement {
+    if (this.scoutError) {
+      return buildErrorWithRetry('Unable to load Show & Sell credits and shifts.', () => void this.loadScoutDataset());
+    }
+    if (!this.scoutDataset) {
+      return el('section', { className: 'kw-scout-report-section', children: [createSpinner()] });
+    }
+    const merged: ScoutCampaignDataset = { ...this.scoutDataset, orders: this.orders };
+    const report = buildScoutReportTables(merged);
+    return el('section', {
+      className: 'kw-scout-report-section kw-stack',
+      children: [
+        el('h5', { className: 'kw-h5', text: 'Show & Sell, Custody & Shifts' }),
+        buildSummaryChips(report.summary),
+        this.buildScoutToolbar(report),
+        tableSection(report.approvedCreditsTable, '', true),
+        tableSection(report.pendingHoursTable, '', true),
+        tableSection(report.custodyTable, '', true),
+        buildScoutShiftsSection(report),
+      ],
+    });
   }
 
   private isIcsRunCurrent(controller: AbortController, startEpoch: number): boolean {
@@ -1162,7 +1180,7 @@ export class KwReportViewer extends HTMLElement {
       children: [
         el('div', { className: 'kw-report-chips', children: [basisChip] }),
         buildExportToolbar([csvBtn, xlsxBtn]),
-        tableSection(model.inventoryTable, model.basisLabel, true),
+        tableSection(model.inventoryTable, `${model.basisLabel} (Primary)`, true),
         tableSection(model.custodyTable, '', true),
       ],
     });

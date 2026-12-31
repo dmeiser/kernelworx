@@ -9,7 +9,7 @@
   {% endif %}
 
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-we-owe-heading">
-    <div class="kw-row kw-row--sm">
+    <div class="kw-row kw-row--between kw-we-owe-header">
       <h2 id="kw-we-owe-heading" class="kw-h6">We Owe Obligations</h2>
       <form
         class="kw-row kw-row--sm"
@@ -19,11 +19,13 @@
         hx-swap="innerHTML"
       >
         <label class="kw-label" for="kw-we-owe-status">Obligation Status</label>
-        <select id="kw-we-owe-status" class="kw-select" name="status">
-          <option value="ALL"{% if selected_status == 'ALL' %} selected{% endif %}>All</option>
-          <option value="OPEN"{% if selected_status == 'OPEN' %} selected{% endif %}>Open</option>
-          <option value="CLOSED"{% if selected_status == 'CLOSED' %} selected{% endif %}>Closed</option>
-        </select>
+        <div class="kw-input-box kw-input-box--sm">
+          <select id="kw-we-owe-status" class="kw-select" name="status">
+            <option value="ALL"{% if selected_status == 'ALL' %} selected{% endif %}>All</option>
+            <option value="OPEN"{% if selected_status == 'OPEN' %} selected{% endif %}>Open</option>
+            <option value="CLOSED"{% if selected_status == 'CLOSED' %} selected{% endif %}>Closed</option>
+          </select>
+        </div>
         <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Filter</button>
       </form>
     </div>
@@ -81,6 +83,7 @@
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
                   <input type="hidden" name="filterStatus" value="{{ selected_status }}">
+                  <span class="kw-caption kw-we-owe-action-label">Reserve</span>
                   <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.uncoveredQty or 1 }}" aria-label="Reserve quantity for {{ ow.buyerName }}" required>
                   <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Reserve</button>
                 </form>
@@ -101,6 +104,7 @@
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
                   <input type="hidden" name="filterStatus" value="{{ selected_status }}">
+                  <span class="kw-caption kw-we-owe-action-label">Release</span>
                   <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.reservedQty or 1 }}" aria-label="Release quantity for {{ ow.buyerName }}" required>
                   <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Release</button>
                 </form>
@@ -122,6 +126,7 @@
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
                   <input type="hidden" name="filterStatus" value="{{ selected_status }}">
                   <div class="kw-row kw-row--sm">
+                    <span class="kw-caption kw-we-owe-action-label">Fulfill</span>
                     <select class="kw-select" name="source" aria-label="Fulfillment source for {{ ow.buyerName }}" required>
                       <option value="RESERVED_KERNEL"{% if ow.reservedQty > 0 %} selected{% endif %}>Reserved Kernel</option>
                       <option value="COUNCIL_DIRECT"{% if ow.reservedQty <= 0 %} selected{% endif %}>Council Direct</option>

@@ -8,7 +8,8 @@
   aria-labelledby="kw-join-invite-title-{{ uc.unitCampaignId | url_id }}"
 >
   <div class="kw-dialog__header">
-    <h2 id="kw-join-invite-title-{{ uc.unitCampaignId | url_id }}" class="kw-dialog-title">Join Invite — {{ uc.campaignName }} ({{ uc.campaignYear }})</h2>
+    {% set uc_label = (uc.campaignName ~ ' (' ~ uc.campaignYear ~ ')') if (uc.campaignYear and (uc.campaignYear | string) not in uc.campaignName) else uc.campaignName %}
+    <h2 id="kw-join-invite-title-{{ uc.unitCampaignId | url_id }}" class="kw-dialog-title">Join Invite — {{ uc_label }}</h2>
     <button
       type="button"
       class="kw-dialog__close"
@@ -26,7 +27,7 @@
     <kw-join-qr
       class="kw-join-qr"
       data-join-path="/join/{{ uc.joinCode }}"
-      data-alt="Join invite QR code for {{ uc.campaignName }} ({{ uc.campaignYear }})"
+      data-alt="Join invite QR code for {{ uc_label }}"
     ></kw-join-qr>
 
     <div class="kw-stack kw-stack--sm">
@@ -57,5 +58,12 @@
         </button>
       </div>
     </div>
+  </div>
+  <div class="kw-dialog-actions">
+    <button
+      type="button"
+      class="kw-btn kw-btn--text"
+      data-dialog-close="kw-join-invite-dialog-{{ uc.unitCampaignId | url_id }}"
+    >Close</button>
   </div>
 </dialog>

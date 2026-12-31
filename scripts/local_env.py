@@ -715,7 +715,7 @@ def _create_campaign(client: RestClient, token: str, profile_id: str, catalog_id
         body={
             "profileId": profile_id,
             "catalogId": catalog_id,
-            "campaignName": "Fall 2026",
+            "campaignName": "Fall Popcorn",
             "campaignYear": 2026,
         },
         expected_status=201,
@@ -1159,15 +1159,6 @@ def seed_full_demo_data(client: RestClient, tokens: dict[str, str]) -> None:
     avery_cid = _create_campaign(client, alex_token, avery_pid, catalog_id)
     jordan_cid = _create_campaign(client, alex_token, jordan_pid, catalog_id)
 
-    caramel = product_ids["Caramel Corn"]
-    butter = product_ids["Butter Popcorn"]
-    choc = product_ids["Chocolate Drizzle"]
-    white = product_ids["White Cheddar"]
-    _create_order(client, alex_token, avery_cid, "Morgan Lee", [(caramel, 2), (butter, 1)], payment_method="Cash")
-    _create_order(client, alex_token, avery_cid, "Sam Patel", [(choc, 2)], payment_method="Venmo")
-    _create_order(client, alex_token, avery_cid, "Riley Chen", [(white, 3)], payment_method="Cash")
-    _create_order(client, alex_token, jordan_cid, "Dana Brooks", [(caramel, 1), (butter, 2)], payment_method="Cash")
-
     _create_invite_and_redeem(client, alex_token, avery_pid, ["READ", "WRITE"], casey_token)
 
     blake_pid = _create_profile(client, casey_token, "Blake Morgan")
@@ -1226,6 +1217,17 @@ def seed_full_demo_data(client: RestClient, tokens: dict[str, str]) -> None:
             body={"joinCode": join_code, "profileId": profile_id, "campaignId": campaign_id},
             expected_status=201,
         )
+
+    # Create Scout orders after joining so every demo order carries unitCampaignId
+    # and reconciles across Seller Report, Inventory & Council Needs, and Fulfillment.
+    caramel = product_ids["Caramel Corn"]
+    butter = product_ids["Butter Popcorn"]
+    choc = product_ids["Chocolate Drizzle"]
+    white = product_ids["White Cheddar"]
+    _create_order(client, alex_token, avery_cid, "Morgan Lee", [(caramel, 2), (butter, 1)], payment_method="Cash")
+    _create_order(client, alex_token, avery_cid, "Sam Patel", [(choc, 2)], payment_method="Venmo")
+    _create_order(client, alex_token, avery_cid, "Riley Chen", [(white, 3)], payment_method="Cash")
+    _create_order(client, alex_token, jordan_cid, "Dana Brooks", [(caramel, 1), (butter, 2)], payment_method="Cash")
 
     _seed_inventory_and_custody(client, alex_token, uc_id, product_ids, avery_pid, jordan_pid, avery_cid)
     _seed_show_and_sells(

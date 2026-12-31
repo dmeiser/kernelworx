@@ -26,7 +26,7 @@
       <article class="kw-card kw-unit-card" data-testid="unit-campaign-card">
         <div class="kw-card-content kw-stack kw-stack--sm">
           <div class="kw-row kw-row--between">
-            <h3 class="kw-h6">{{ uc.campaignName }} ({{ uc.campaignYear }})</h3>
+            <h3 class="kw-h6">{% if uc.campaignYear and (uc.campaignYear | string) not in uc.campaignName %}{{ uc.campaignName }} ({{ uc.campaignYear }}){% else %}{{ uc.campaignName }}{% endif %}</h3>
             {% if uc.isActive %}
             {{ chip('Active', variant='success') }}
             {% else %}
@@ -148,24 +148,26 @@
 
   <dialog
     id="kw-create-uc-dialog"
-    class="kw-dialog"
+    class="kw-dialog kw-dialog--unit"
     role="dialog"
     aria-modal="true"
     aria-labelledby="kw-create-uc-dialog-title"
     data-reset-on-close="true"
   >
-    <h2 id="kw-create-uc-dialog-title" class="kw-dialog-title">Create Unit Campaign</h2>
-    <div class="kw-dialog-content kw-stack">
-      <div id="kw-create-uc-error" class="kw-error-slot"></div>
-      <form
-        class="kw-stack"
-        hx-post="/api/ui/units/{{ unit.unitId | url_id }}/campaigns"
-        hx-target="#kw-unit-tab-panel"
-        hx-swap="innerHTML"
-        hx-target-404="#kw-create-uc-error"
-        hx-target-409="#kw-create-uc-error"
-        hx-target-422="#kw-create-uc-error"
-      >
+    <div class="kw-dialog__header">
+      <h2 id="kw-create-uc-dialog-title" class="kw-dialog-title">Create Unit Campaign</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-create-uc-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      hx-post="/api/ui/units/{{ unit.unitId | url_id }}/campaigns"
+      hx-target="#kw-unit-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-404="#kw-create-uc-error"
+      hx-target-409="#kw-create-uc-error"
+      hx-target-422="#kw-create-uc-error"
+    >
+      <div class="kw-dialog-content kw-stack">
+        <div id="kw-create-uc-error" class="kw-error-slot"></div>
         <div class="kw-field">
           <label class="kw-label" for="kw-create-uc-name">Campaign Name</label>
           <div class="kw-input-box">
@@ -210,40 +212,42 @@
             </select>
           </div>
         </div>
-        <div class="kw-dialog-actions">
-          <button
-            type="button"
-            class="kw-btn kw-btn--text"
-            data-dialog-close="kw-create-uc-dialog"
-          >
-            Cancel
-          </button>
-          <button type="submit" class="kw-btn kw-btn--primary">Create Unit Campaign</button>
-        </div>
-      </form>
-    </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--text"
+          data-dialog-close="kw-create-uc-dialog"
+        >
+          Cancel
+        </button>
+        <button type="submit" class="kw-btn kw-btn--primary">Create Unit Campaign</button>
+      </div>
+    </form>
   </dialog>
 
   {% for uc in campaigns %}
   <dialog
     id="kw-uc-edit-dialog-{{ uc.unitCampaignId | url_id }}"
-    class="kw-dialog"
+    class="kw-dialog kw-dialog--unit"
     role="dialog"
     aria-modal="true"
     aria-labelledby="kw-uc-edit-title-{{ uc.unitCampaignId | url_id }}"
     data-reset-on-close="true"
   >
-    <h2 id="kw-uc-edit-title-{{ uc.unitCampaignId | url_id }}" class="kw-dialog-title">Edit {{ uc.campaignName }}</h2>
-    <div class="kw-dialog-content kw-stack">
-      <div id="kw-uc-edit-error-{{ uc.unitCampaignId | url_id }}" class="kw-error-slot"></div>
-      <form
-        class="kw-stack"
-        hx-post="/api/ui/units/{{ unit.unitId | url_id }}/campaigns/{{ uc.unitCampaignId | url_id }}"
-        hx-target="#kw-unit-tab-panel"
-        hx-swap="innerHTML"
-        hx-target-409="#kw-uc-edit-error-{{ uc.unitCampaignId | url_id }}"
-        hx-target-422="#kw-uc-edit-error-{{ uc.unitCampaignId | url_id }}"
-      >
+    <div class="kw-dialog__header">
+      <h2 id="kw-uc-edit-title-{{ uc.unitCampaignId | url_id }}" class="kw-dialog-title">Edit {{ uc.campaignName }}</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-uc-edit-dialog-{{ uc.unitCampaignId | url_id }}">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      hx-post="/api/ui/units/{{ unit.unitId | url_id }}/campaigns/{{ uc.unitCampaignId | url_id }}"
+      hx-target="#kw-unit-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-409="#kw-uc-edit-error-{{ uc.unitCampaignId | url_id }}"
+      hx-target-422="#kw-uc-edit-error-{{ uc.unitCampaignId | url_id }}"
+    >
+      <div class="kw-dialog-content kw-stack">
+        <div id="kw-uc-edit-error-{{ uc.unitCampaignId | url_id }}" class="kw-error-slot"></div>
         <input type="hidden" name="context" value="unit_campaigns">
         <input type="hidden" name="expectedVersion" value="{{ uc.version }}">
         <div class="kw-field">
@@ -275,18 +279,18 @@
             >
           </div>
         </div>
-        <div class="kw-dialog-actions">
-          <button
-            type="button"
-            class="kw-btn kw-btn--text"
-            data-dialog-close="kw-uc-edit-dialog-{{ uc.unitCampaignId | url_id }}"
-          >
-            Cancel
-          </button>
-          <button type="submit" class="kw-btn kw-btn--primary">Save Campaign</button>
-        </div>
-      </form>
-    </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--text"
+          data-dialog-close="kw-uc-edit-dialog-{{ uc.unitCampaignId | url_id }}"
+        >
+          Cancel
+        </button>
+        <button type="submit" class="kw-btn kw-btn--primary">Save Campaign</button>
+      </div>
+    </form>
   </dialog>
 
   {% include 'units/_join_invite_dialog.html' %}

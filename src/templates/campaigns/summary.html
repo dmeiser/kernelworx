@@ -2,7 +2,7 @@
   <div>
     <h5 class="kw-h5 kw-gutter-bottom">Campaign Summary</h5>
 
-    <div class="kw-stat-grid-4">
+    <div class="kw-stat-grid-4{% if is_unit_joined %} kw-stat-grid-5{% endif %}">
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
         {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg kw-stat-icon--primary') }}
@@ -17,10 +17,30 @@
         {{ icon('AttachMoney', class_name='kw-icon kw-icon--lg kw-stat-icon--success') }}
         <div>
           <h4 class="kw-h4">{{ total_revenue_cents | format_cents }}</h4>
-          <p class="kw-body2 kw-text-muted">Total Sales</p>
+          <p class="kw-body2 kw-text-muted">{% if is_unit_joined %}Individual Sales{% else %}Total Sales{% endif %}</p>
         </div>
       </div>
     </div>
+    {%- if is_unit_joined %}
+    <div class="kw-paper">
+      <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
+        {{ icon('Storefront', class_name='kw-icon kw-icon--lg kw-stat-icon--primary') }}
+        <div>
+          <h4 class="kw-h4">{{ approved_credit_cents | format_cents }}</h4>
+          <p class="kw-body2 kw-text-muted">Show &amp; Sell Credits</p>
+        </div>
+      </div>
+    </div>
+    <div class="kw-paper">
+      <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
+        {{ icon('Assessment', class_name='kw-icon kw-icon--lg kw-stat-icon--success') }}
+        <div>
+          <h4 class="kw-h4">{{ combined_sales_cents | format_cents }}</h4>
+          <p class="kw-body2 kw-text-muted">Combined Total</p>
+        </div>
+      </div>
+    </div>
+    {%- endif %}
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
         {{ icon('People', class_name='kw-icon kw-icon--lg kw-stat-icon--info') }}
@@ -75,4 +95,24 @@
       {% endif %}
     </div>
   </div>
+  {%- if is_unit_joined %}
+
+  <div class="kw-paper">
+    <div class="kw-card-content kw-card-content--padded">
+      <h6 class="kw-h6 kw-gutter-bottom">Inventory in Custody</h6>
+      {% if custody_balances %}
+      <div class="kw-stack">
+        {% for item in custody_balances %}
+        <div class="kw-row kw-row--between">
+          <span class="kw-body1">{{ item.productName }}</span>
+          <strong class="kw-body1">{{ item.withScoutQty }}</strong>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="kw-body2 kw-text-muted">No products currently in custody</p>
+      {% endif %}
+    </div>
+  </div>
+  {%- endif %}
 </div>

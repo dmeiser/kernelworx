@@ -2252,6 +2252,9 @@ describe('islands/pos-island phase 9 wave 1 parity', () => {
     expect(showModalMock).toHaveBeenCalledTimes(1);
     fin.querySelector<HTMLButtonElement>('[data-close-reopen-dialog]')!.click();
     expect(closeMock).toHaveBeenCalledTimes(1);
+    opener.click();
+    fin.querySelector<HTMLButtonElement>('[data-close-reopen-icon]')!.click();
+    expect(closeMock).toHaveBeenCalledTimes(2);
 
     opener.click();
     const form = fin.querySelector<HTMLFormElement>('form[data-reopen-form]')!;

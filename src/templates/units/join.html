@@ -75,7 +75,7 @@
           <tr>
             <td>{{ m.sellerName }}</td>
             <td>{{ m.unitDisplayName }}</td>
-            <td>{{ m.campaignName }} ({{ m.campaignYear }})</td>
+            <td>{% if m.campaignYear and (m.campaignYear | string) not in m.campaignName %}{{ m.campaignName }} ({{ m.campaignYear }}){% else %}{{ m.campaignName }}{% endif %}</td>
             <td>
               {% if m.status == 'ACTIVE' %}
               {{ chip('ACTIVE', variant='success') }}

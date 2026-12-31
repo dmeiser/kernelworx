@@ -33,7 +33,9 @@
           <h2 class="kw-h5">{{ u.displayName }}</h2>
           {{ chip(u.adminCount ~ (' Unit Admin' if u.adminCount == 1 else ' Unit Admins'), variant='primary') }}
         </div>
+        {% if u.displayName != (u.unitType ~ ' ' ~ u.unitNumber) %}
         <p class="kw-body2 kw-text-muted">{{ u.unitType }} {{ u.unitNumber }}</p>
+        {% endif %}
         <p class="kw-body2">{{ u.city }}, {{ u.state }}</p>
         <div class="kw-unit-actions">
           <button
@@ -65,24 +67,26 @@
 
   <dialog
     id="kw-create-unit-dialog"
-    class="kw-dialog kw-dialog--sm"
+    class="kw-dialog kw-dialog--sm kw-dialog--unit"
     role="dialog"
     aria-modal="true"
     aria-labelledby="kw-create-unit-dialog-title"
     data-reset-on-close="true"
   >
-    <h2 id="kw-create-unit-dialog-title" class="kw-dialog-title">Create Unit</h2>
-    <div class="kw-dialog-content kw-stack">
-      <div id="kw-create-unit-error" class="kw-error-slot"></div>
-      <form
-        class="kw-stack"
-        hx-post="/api/ui/units"
-        hx-target="#kw-main-content"
-        hx-swap="innerHTML"
-        hx-target-404="#kw-create-unit-error"
-        hx-target-409="#kw-create-unit-error"
-        hx-target-422="#kw-create-unit-error"
-      >
+    <div class="kw-dialog__header">
+      <h2 id="kw-create-unit-dialog-title" class="kw-dialog-title">Create Unit</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-create-unit-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      hx-post="/api/ui/units"
+      hx-target="#kw-main-content"
+      hx-swap="innerHTML"
+      hx-target-404="#kw-create-unit-error"
+      hx-target-409="#kw-create-unit-error"
+      hx-target-422="#kw-create-unit-error"
+    >
+      <div class="kw-dialog-content kw-stack">
+        <div id="kw-create-unit-error" class="kw-error-slot"></div>
         <input type="hidden" name="idempotencyKey" value="{{ idempotency_key }}">
         <div class="kw-grid-2">
           <div class="kw-field">
@@ -192,17 +196,17 @@
           </div>
         </div>
 
-        <div class="kw-dialog-actions">
-          <button
-            type="button"
-            class="kw-btn kw-btn--text"
-            data-dialog-close="kw-create-unit-dialog"
-          >
-            Cancel
-          </button>
-          <button type="submit" class="kw-btn kw-btn--primary">Create Unit</button>
-        </div>
-      </form>
-    </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--text"
+          data-dialog-close="kw-create-unit-dialog"
+        >
+          Cancel
+        </button>
+        <button type="submit" class="kw-btn kw-btn--primary">Create Unit</button>
+      </div>
+    </form>
   </dialog>
 </div>

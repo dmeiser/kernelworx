@@ -433,8 +433,13 @@ class UnitsPage(BasePage):
         expect(img).to_be_visible(timeout=20_000)
         self.wait_for_image_loaded(img, timeout=15_000)
 
+    @staticmethod
+    def _unit_campaign_heading(campaign_name: str, campaign_year: int) -> str:
+        year_str = str(campaign_year)
+        return f"{campaign_name} ({year_str})" if campaign_year and year_str not in campaign_name else campaign_name
+
     def unit_campaign_card(self, campaign_name: str, campaign_year: int) -> Locator:
-        heading = f"{campaign_name} ({campaign_year})"
+        heading = self._unit_campaign_heading(campaign_name, campaign_year)
         return (
             self.campaigns_section()
             .locator('article[data-testid="unit-campaign-card"]')
@@ -500,7 +505,11 @@ class UnitsPage(BasePage):
         card = self.unit_campaign_card(campaign_name, campaign_year).first
         expect(card).to_be_visible(timeout=15_000)
         card.get_by_role("button", name="Join Invite", exact=True).click()
-        dialog = self.page.get_by_role("dialog", name=f"Join Invite — {campaign_name} ({campaign_year})", exact=True)
+        dialog = self.page.get_by_role(
+            "dialog",
+            name=f"Join Invite — {self._unit_campaign_heading(campaign_name, campaign_year)}",
+            exact=True,
+        )
         expect(dialog).to_be_visible(timeout=10_000)
         return dialog
 

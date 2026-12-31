@@ -529,7 +529,11 @@ describe('islands/report-island', () => {
 
     await vi.waitFor(() => expect(node.querySelector('[data-testid="reports-retry"]')).not.toBeNull());
     node.querySelector<HTMLButtonElement>('[data-testid="reports-retry"]')!.click();
-    await vi.waitFor(() => expect(node.querySelectorAll('.kw-scout-report-section .kw-table').length).toBe(3));
+    await vi.waitFor(() => expect(node.querySelectorAll('.kw-scout-report-section .kw-report-table-section').length).toBe(4));
+
+    node.querySelector<HTMLButtonElement>('[data-testid="download-scout-csv"]')!.click();
+    node.querySelector<HTMLButtonElement>('[data-testid="download-scout-xlsx"]')!.click();
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalled());
 
     node.querySelector<HTMLButtonElement>('[data-shifts-ics]')!.click();
     await vi.waitFor(() =>
@@ -1441,7 +1445,7 @@ describe('report-island remaining branch coverage', () => {
     node.setAttribute('data-campaign-id', 'c-nocal');
     node.setAttribute('data-unit-campaign-id', 'UC-nocal');
     document.body.appendChild(node);
-    await vi.waitFor(() => expect(node.querySelectorAll('.kw-scout-report-section .kw-table').length).toBe(3));
+    await vi.waitFor(() => expect(node.querySelectorAll('.kw-scout-report-section .kw-report-table-section').length).toBe(4));
     expect(node.querySelector('[data-shifts-ics]')).toBeNull();
 
     // Call calendar-data with missing entries key through a node that has canCalendar, using stored spy response
@@ -1562,7 +1566,7 @@ describe('report-island round 2 hardening', () => {
     node.setAttribute('data-can-calendar', 'true');
     document.body.appendChild(node);
 
-    await vi.waitFor(() => expect(node.querySelectorAll('.kw-scout-report-section .kw-table')).toHaveLength(3));
+    await vi.waitFor(() => expect(node.querySelectorAll('.kw-scout-report-section .kw-report-table-section')).toHaveLength(4));
     expect(scoutAttempts).toBe(2);
     expect(node.textContent).toContain('Caramel');
     expect(node.textContent).toContain('Park Tent');
@@ -2368,7 +2372,7 @@ describe('Phase 10 report island modes', () => {
     document.body.appendChild(node);
 
     await vi.waitFor(() => expect(node.querySelector('[data-testid="report-generated-at"]')).not.toBeNull());
-    expect(node.querySelector('h5.kw-h5')!.textContent).toBe('Fall 2026 2026');
+    expect(node.querySelector('h5.kw-h5')!.textContent).toBe('Fall 2026');
     expect(node.querySelector('[data-testid="report-generated-at"]')!.textContent).toMatch(/^Generated at: .+/);
     expect(testIdBtn(node, 'report-refresh-btn').textContent).toBe('Refresh');
     expect(node.querySelector('.kw-report-empty-note')).toBeNull();
@@ -2440,7 +2444,7 @@ describe('Phase 10 report island modes', () => {
     expect(node.querySelector('[data-testid="council-need-basis-chip"]')!.textContent).toContain('Primary Basis');
     const invSections = node.querySelectorAll('.kw-report-table-section');
     expect(invSections).toHaveLength(2);
-    expect(tableHeaders(invSections[0])).toHaveLength(13);
+    expect(tableHeaders(invSections[0])).toHaveLength(14);
     expect(tableHeaders(invSections[1])).toEqual(['Scout', 'Campaign', 'Product', 'In Custody']);
     testIdBtn(node, 'download-inventory-csv').click();
     expect(vi.mocked(reportExport.downloadTableAsCSV).mock.lastCall![0].headers).toHaveLength(18);
