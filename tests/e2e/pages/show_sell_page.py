@@ -1137,55 +1137,151 @@ class ShowSellPage(BasePage):
     def we_owe_history(self, we_owe_id: str) -> Locator:
         return self.page.get_by_test_id(f"we-owe-history-{_we_owe_dom_id(we_owe_id)}")
 
-    def goto_opportunities(self, campaign_id: str) -> None:
-        cid = urllib.parse.quote(_bare_id(campaign_id), safe="")
-        self.navigate(f"/campaigns/{cid}/opportunities")
-        expect(self.opportunities_root()).to_be_visible(timeout=15_000)
+    def hub_root(self) -> Locator:
+        return self.page.locator("#kw-show-sells-hub")
+
+    def hub_event_cards(self) -> Locator:
+        return self.hub_root().locator('article[data-testid^="hub-event-"]')
+
+    def hub_event_card(self, event_id: str) -> Locator:
+        return self.hub_root().get_by_test_id(f"hub-event-{_bare_id(event_id)}")
+
+    def hub_event_availability(self, event_id: str) -> Locator:
+        return self.hub_event_card(event_id).get_by_test_id("hub-event-availability")
+
+    def hub_include_past_switch(self) -> Locator:
+        return self.page.get_by_test_id("hub-include-past-switch")
+
+    def goto_hub(self, *, include_past: bool = False) -> None:
+        path = "/show-sells/past" if include_past else "/show-sells"
+        expected_flag = "true" if include_past else "false"
+        self.navigate(path)
+        expect(self.hub_root()).to_be_visible(timeout=15_000)
+        expect(self.hub_root()).to_have_attribute("data-include-past", expected_flag, timeout=15_000)
         self.wait_for_settled()
 
-    def opportunities_root(self) -> Locator:
-        return self.page.get_by_test_id("ss-opportunities-page")
+    def toggle_include_past(self, include_past: bool) -> None:
+        expected_path = "/show-sells/past" if include_past else "/show-sells"
+        expected_flag = "true" if include_past else "false"
+        switch = self.hub_include_past_switch()
+        expect(switch).to_be_visible(timeout=10_000)
+        if switch.is_checked() != include_past:
+            switch.set_checked(include_past)
+        self.page.wait_for_url(lambda u: _url_path(u) == expected_path, timeout=15_000)
+        expect(self.hub_root()).to_have_attribute("data-include-past", expected_flag, timeout=15_000)
+        if include_past:
+            expect(self.hub_include_past_switch()).to_be_checked(timeout=10_000)
+        else:
+            expect(self.hub_include_past_switch()).not_to_be_checked(timeout=10_000)
+        self.wait_for_settled()
 
-    def opp_event_card(self, event_id: str) -> Locator:
-        return self.opportunities_root().get_by_test_id(f"opp-event-{event_id}")
-
-    def opp_slot_card(self, slot_id: str) -> Locator:
-        return self.opportunities_root().get_by_test_id(f"opp-slot-{slot_id}")
-
-    def opp_join_slot(self, slot_id: str, *, expect_status: int = 200) -> Response:
-        card = self.opp_slot_card(slot_id)
+    def open_hub_event(self, event_id: str) -> None:
+        card = self.hub_event_card(event_id)
         expect(card).to_be_visible(timeout=15_000)
+        expected_path = f"/show-sells/{_bare_id(event_id)}"
+        card.get_by_role("link", name="View Shifts", exact=True).click()
+        self.page.wait_for_url(lambda u: _url_path(u) == expected_path, timeout=15_000)
+        expect(self.hub_detail_root()).to_be_visible(timeout=15_000)
+        self.wait_for_settled()
+
+    def goto_hub_detail(self, event_id: str) -> None:
+        eid = urllib.parse.quote(_bare_id(event_id), safe="")
+        self.navigate(f"/show-sells/{eid}")
+        expect(self.hub_detail_root()).to_be_visible(timeout=15_000)
+        self.wait_for_settled()
+
+    def hub_detail_root(self) -> Locator:
+        return self.page.locator("#kw-hub-event-detail")
+
+    def hub_slot_card(self, slot_id: str) -> Locator:
+        return self.hub_detail_root().get_by_test_id(f"hub-slot-{_bare_id(slot_id)}")
+
+    def hub_slot_cards(self) -> Locator:
+        return self.hub_detail_root().locator('div.kw-slot-card[data-testid^="hub-slot-"]')
+
+    def hub_signup_form(self, slot_id: str) -> Locator:
+        return self.hub_slot_card(slot_id).get_by_test_id(f"hub-signup-form-{_bare_id(slot_id)}")
+
+    def hub_signup_btn(self, slot_id: str) -> Locator:
+        return self.hub_slot_card(slot_id).get_by_test_id(f"hub-signup-btn-{_bare_id(slot_id)}")
+
+    def hub_scout_row(self, slot_id: str, profile_id: str) -> Locator:
+        card = self.hub_slot_card(slot_id)
+        ics_match = self.page.locator(f'kw-ics-button[data-profile-id$="{_bare_id(profile_id)}"]')
+        return card.locator('div[data-testid^="hub-slot-scout-"]').filter(has=ics_match)
+
+    def _is_hub_write_response(self, response: Response, action: str) -> bool:
+        return self._is_method_matching(response, "POST", "/api/ui/show-and-sells/hub/") and _url_path(
+            response.url
+        ).endswith(f"/{action}")
+
+    def hub_signup_from_form(self, slot_id: str, profile_id: str, *, expect_status: int = 200) -> Response:
+        form = self.hub_signup_form(slot_id)
+        expect(form).to_be_visible(timeout=15_000)
+        form.locator('select[name="profileId"]').select_option(value=profile_id)
+        btn = form.get_by_role("button", name="Sign Up", exact=True)
         with self.page.expect_response(
-            lambda r: self._is_method_matching(r, "POST", "/signup"),
+            lambda r: self._is_hub_write_response(r, "signup"),
             timeout=15_000,
         ) as resp_info:
-            card.get_by_role("button", name="Join", exact=True).click()
+            btn.click()
         assert resp_info.value.status == expect_status, (
-            f"Expected {expect_status} joining slot, got {resp_info.value.status}: {resp_info.value.text()}"
+            f"Expected {expect_status} hub form signup, got {resp_info.value.status}: {resp_info.value.text()}"
         )
         self.wait_for_settled()
+        if expect_status == 200:
+            expect(self.hub_detail_root()).to_be_visible(timeout=15_000)
         return resp_info.value
 
-    def opp_leave_slot(self, slot_id: str, *, expect_status: int = 200) -> Response:
-        card = self.opp_slot_card(slot_id)
-        expect(card).to_be_visible(timeout=15_000)
+    def hub_quick_signup(
+        self,
+        slot_id: str,
+        *,
+        expect_name: str | None = None,
+        expect_status: int = 200,
+    ) -> Response:
+        btn = self.hub_signup_btn(slot_id)
+        expect(btn).to_be_visible(timeout=15_000)
+        if expect_name is not None:
+            expect(btn).to_have_text(f"Sign Up {expect_name}", timeout=10_000)
         with self.page.expect_response(
-            lambda r: self._is_method_matching(r, "POST", "/cancel"),
+            lambda r: self._is_hub_write_response(r, "signup"),
             timeout=15_000,
         ) as resp_info:
-            card.get_by_role("button", name="Leave", exact=True).click()
+            btn.click()
         assert resp_info.value.status == expect_status, (
-            f"Expected {expect_status} leaving slot, got {resp_info.value.status}: {resp_info.value.text()}"
+            f"Expected {expect_status} hub quick signup, got {resp_info.value.status}: {resp_info.value.text()}"
         )
         self.wait_for_settled()
+        if expect_status == 200:
+            expect(self.hub_detail_root()).to_be_visible(timeout=15_000)
         return resp_info.value
 
-    def download_ics_from_opportunity_slot(self, slot_id: str) -> bytes:
-        card = self.opp_slot_card(slot_id)
-        btn = card.locator("kw-ics-button button[data-ics-download]")
+    def hub_cancel_signup(self, slot_id: str, profile_id: str, *, expect_status: int = 200) -> Response:
+        row = self.hub_scout_row(slot_id, profile_id)
+        expect(row).to_be_visible(timeout=15_000)
+        btn = row.get_by_role("button", name="Cancel", exact=True)
+        with self.page.expect_response(
+            lambda r: self._is_hub_write_response(r, "cancel"),
+            timeout=15_000,
+        ) as resp_info:
+            btn.click()
+        assert resp_info.value.status == expect_status, (
+            f"Expected {expect_status} hub inline cancel, got {resp_info.value.status}: {resp_info.value.text()}"
+        )
+        self.wait_for_settled()
+        if expect_status == 200:
+            expect(self.hub_detail_root()).to_be_visible(timeout=15_000)
+        return resp_info.value
+
+    def download_ics_from_hub_slot(self, slot_id: str, profile_id: str) -> tuple[str, bytes]:
+        row = self.hub_scout_row(slot_id, profile_id)
+        expect(row).to_be_visible(timeout=15_000)
+        btn = row.locator("kw-ics-button button[data-ics-download]")
         expect(btn).to_be_visible(timeout=15_000)
         with self.page.expect_download(timeout=15_000) as dl_info:
             btn.click()
-        dl_path = dl_info.value.path()
+        dl = dl_info.value
+        dl_path = dl.path()
         assert dl_path is not None, "Expected downloaded .ics file path"
-        return pathlib.Path(dl_path).read_bytes()
+        return dl.suggested_filename, pathlib.Path(dl_path).read_bytes()
