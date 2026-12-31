@@ -1027,7 +1027,7 @@ def test_ss_sm_09_reopen_02_deferred_stock_and_superseded_history(
 
         bal_before_reopen = _balance_snapshot(uc_id)
         ss.reopen_event("Correct rounding cent recipient")
-        expect(ss.fin_history_row(1)).to_contain_text("SUSPENDED")
+        expect(ss.fin_history_row(1)).to_contain_text("Suspended")
         assert _balance_snapshot(uc_id) == bal_before_reopen
         blake_summary = _credit_summary_by_campaign(uc_id, blake_cid)
         assert blake_summary is None or int(blake_summary.get("approvedAmountCents", 0)) == 0
@@ -1978,7 +1978,7 @@ def test_phase9_finalization_gates_variance_snapshot_and_reopen_modal(
         )
         expect(contributor_page.locator("#kw-reopen-reason")).to_be_visible()
         ss.reopen_event("Review return variance record")
-        expect(ss.fin_history_row(1)).to_contain_text("SUSPENDED")
+        expect(ss.fin_history_row(1)).to_contain_text("Suspended")
         expect(ss.approved_snapshot_card()).to_have_count(0)
         expect(ss.finalize_button()).to_be_visible(timeout=15_000)
 
@@ -2369,8 +2369,8 @@ def test_phase10_multi_kid_parent_hub_signups_switches_and_clean_urls(
         ro_row = ro_ss.hub_scout_row(first_slot, kid1_pid)
         expect(ro_row).to_contain_text(kid1_name, timeout=10_000)
         expect(ro_row.locator("kw-ics-button button[data-ics-download]")).to_contain_text("Download .ics")
-        assert ro_row.get_by_role("button", name="Cancel Shift", exact=True).count() == 0
-        assert ro_ss.hub_detail_root().get_by_role("button", name="Cancel Shift", exact=True).count() == 0
+        assert ro_row.locator("button", has_text="Cancel Shift").count() == 0
+        assert ro_ss.hub_detail_root().locator("button", has_text="Cancel Shift").count() == 0
         assert ro_ss.hub_detail_root().get_by_role("button", name=re.compile(r"^Sign Up")).count() == 0
         assert ro_ss.hub_detail_root().locator('form[data-testid^="hub-signup-form-"]').count() == 0
         assert ro_ss.hub_detail_root().locator('button[data-testid^="hub-signup-btn-"]').count() == 0

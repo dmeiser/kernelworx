@@ -3229,7 +3229,7 @@ describe('Phase-Polish-R3 joined campaign report polish', () => {
     // Initial loading state: format note and collapsed data placeholders render inside cards.
     const exportsCard = node.querySelector('.kw-reports-exports-card') as HTMLElement;
     expect(exportsCard).not.toBeNull();
-    expect(exportsCard.querySelector('h6')!.textContent).toBe('Reports & Exports');
+    expect(exportsCard.querySelector('h6')!.textContent).toBe('Combined Exports');
     expect(exportsCard.querySelector('.kw-reports-format-note')!.textContent).toBeTruthy();
     expect(exportsCard.querySelector('[data-testid="download-scout-csv"]')).toBeNull();
     expect(node.textContent).not.toContain('About Reports');

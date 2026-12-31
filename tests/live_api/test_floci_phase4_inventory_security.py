@@ -1539,7 +1539,7 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     _assert_no_store(issue_html)
     assert "Scout custody issued" in issue_html.raw
     assert f'id="kw-custody-scout-{bare_profile}"' in issue_html.raw
-    assert '<td class="kw-text-right kw-mono">3</td>' in issue_html.raw
+    assert '<td class="kw-text-right kw-mono" data-label="With Scout">3</td>' in issue_html.raw
 
     issue_replay = _form_request(
         ctx,
@@ -1551,7 +1551,7 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     _assert_html_ok(issue_replay)
     _assert_no_store(issue_replay)
     assert f'id="kw-custody-scout-{bare_profile}"' in issue_replay.raw
-    assert '<td class="kw-text-right kw-mono">3</td>' in issue_replay.raw
+    assert '<td class="kw-text-right kw-mono" data-label="With Scout">3</td>' in issue_replay.raw
     after_ui_issue_replay = ctx.request(
         "GET", f"/api/v1/inventory/unit-campaigns/{uc_seg}", token=scenario.owner.id_token
     )
@@ -1579,7 +1579,7 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     _assert_no_store(return_html)
     assert "Scout custody returned" in return_html.raw
     assert f'id="kw-custody-scout-{bare_profile}"' in return_html.raw
-    assert '<td class="kw-text-right kw-mono">2</td>' in return_html.raw
+    assert '<td class="kw-text-right kw-mono" data-label="With Scout">2</td>' in return_html.raw
 
     movements_html = _form_request(ctx, "GET", f"{ui_base}/movements", token=scenario.owner.id_token)
     _assert_html_ok(movements_html)

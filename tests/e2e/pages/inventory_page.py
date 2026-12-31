@@ -673,10 +673,11 @@ class InventoryPage(BasePage):
     def order_fulfillment_version(self, order_id: str) -> int:
         article = self.order_article(order_id)
         expect(article).to_be_visible(timeout=15_000)
-        subtitle = article.locator(".kw-caption.kw-text-muted").first.inner_text().strip()
-        match = re.search(r"Version\s+(\d+)", subtitle)
-        assert match, f"Expected 'Version N' in order subtitle for {order_id}, got: {subtitle!r}"
-        return int(match.group(1))
+        raw = article.locator("button[data-expected-version]").first.get_attribute("data-expected-version")
+        assert raw is not None and raw.isdigit(), (
+            f"Expected numeric data-expected-version on order {order_id}, got: {raw!r}"
+        )
+        return int(raw)
 
     def get_order_line_quantities(
         self,
@@ -748,7 +749,9 @@ class InventoryPage(BasePage):
         )
         if expect_status == 200:
             expect(dialog).to_be_hidden(timeout=15_000)
-            expect(self.order_article(order_id)).to_contain_text(f"Version {prev_version + 1}", timeout=15_000)
+            expect(self.order_article(order_id).locator("button[data-expected-version]").first).to_have_attribute(
+                "data-expected-version", str(prev_version + 1), timeout=15_000
+            )
         else:
             expect(dialog).to_be_visible(timeout=10_000)
             expect(self.fulfill_dialog_error().get_by_role("alert")).to_be_visible(timeout=10_000)
@@ -831,7 +834,9 @@ class InventoryPage(BasePage):
         if expect_status == 200:
             expect(dialog).to_be_hidden(timeout=15_000)
             expect(self.page.get_by_test_id(f"reverse-btn-{fulfillment_id}")).to_have_count(0, timeout=15_000)
-            expect(self.order_article(order_id)).to_contain_text(f"Version {prev_version + 1}", timeout=15_000)
+            expect(self.order_article(order_id).locator("button[data-expected-version]").first).to_have_attribute(
+                "data-expected-version", str(prev_version + 1), timeout=15_000
+            )
             self.wait_for_settled()
         else:
             expect(dialog).to_be_visible(timeout=10_000)

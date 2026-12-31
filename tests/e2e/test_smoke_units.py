@@ -87,7 +87,7 @@ def _assert_shared_payment_methods(page: Page, section: Locator) -> None:
 
     zelle_row = section.get_by_role("row").filter(has=page.get_by_role("cell", name="Zelle", exact=True))
     expect(zelle_row).to_be_visible(timeout=15_000)
-    expect(zelle_row.get_by_text("None", exact=True)).to_be_visible(timeout=10_000)
+    expect(zelle_row.get_by_text("Not uploaded", exact=True)).to_be_visible(timeout=10_000)
     expect(zelle_row.locator("img")).to_have_count(0)
 
 
@@ -638,7 +638,7 @@ def test_ss_sm_03_shared_unit_payment_methods_and_qr(
 
     alex.add_payment_method("Zelle")
     zelle_row = alex.payment_method_row("Zelle")
-    expect(zelle_row.get_by_text("None", exact=True)).to_be_visible(timeout=10_000)
+    expect(zelle_row.get_by_text("Not uploaded", exact=True)).to_be_visible(timeout=10_000)
     expect(zelle_row.locator("img")).to_have_count(0)
 
     dup_alert = alex.add_payment_method("venmo", expect_error=True)
@@ -816,9 +816,17 @@ def test_units_wcag_aaa_accessibility(
     _audit("/join", contributor_page)
 
     casey = UnitsPage(smoke_page)
-    redeem_result = casey.accept_unit_invite(invite_code)
-    expect(redeem_result).to_contain_text("Pack 3149")
-    expect(redeem_result.get_by_role("link", name="Open Unit", exact=True)).to_be_visible(timeout=10_000)
-    _audit("/accept-invite/unit (redeem success)", smoke_page, selector="#kw-accept-invite-result")
+    smoke_account_id = _browser_account_id(smoke_page)
+    try:
+        redeem_result = casey.accept_unit_invite(invite_code)
+        expect(redeem_result).to_contain_text("Pack 3149")
+        expect(redeem_result.get_by_role("link", name="Open Unit", exact=True)).to_be_visible(timeout=10_000)
+        _audit("/accept-invite/unit (redeem success)", smoke_page, selector="#kw-accept-invite-result")
+    finally:
+        _browser_api_fetch(
+            contributor_page,
+            "DELETE",
+            f"/api/v1/units/{_seg(unit_id)}/admins/{_seg(smoke_account_id)}",
+        )
 
     assert not failures, f"WCAG AAA axe violations detected: {json.dumps(failures, indent=2)}"

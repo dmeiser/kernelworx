@@ -1544,7 +1544,7 @@ export class KwReportViewer extends HTMLElement {
   }
 
   private buildJoinedExportsCard(): HTMLElement {
-    const children: Node[] = [el('h6', { className: 'kw-h6', text: 'Reports & Exports' })];
+    const children: Node[] = [el('h6', { className: 'kw-h6', text: 'Combined Exports' })];
     if (this.scoutDataset) {
       const report = buildScoutReportTables({ ...this.scoutDataset, orders: this.orders });
       children.push(

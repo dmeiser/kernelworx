@@ -603,7 +603,7 @@ class ShowSellPage(BasePage):
         card = self.slot_card_by_ref(slot_ref).first
         expect(card).to_be_visible(timeout=15_000)
         row = card.locator("tbody tr").filter(has=self.page.get_by_role("cell", name=seller_name, exact=True))
-        btn = row.get_by_role("button", name="Remove", exact=True)
+        btn = row.locator("button", has_text="Remove")
         expect(btn).to_be_visible(timeout=10_000)
         with self.page.expect_response(
             lambda r: self._is_method_matching(r, "POST", "/signups/") and _url_path(r.url).endswith("/cancel"),
@@ -1257,7 +1257,7 @@ class ShowSellPage(BasePage):
     def hub_cancel_signup(self, slot_id: str, profile_id: str, *, expect_status: int = 200) -> Response:
         row = self.hub_scout_row(slot_id, profile_id)
         expect(row).to_be_visible(timeout=15_000)
-        btn = row.get_by_role("button", name="Cancel Shift", exact=True)
+        btn = row.locator("button", has_text="Cancel Shift")
         with self.page.expect_response(
             lambda r: self._is_hub_write_response(r, "cancel"),
             timeout=15_000,

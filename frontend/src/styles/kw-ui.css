@@ -8129,21 +8129,21 @@ dialog.kw-dialog > form.kw-dialog__body {
   }
 }
 
-.kw-dialog .kw-input-box .kw-select {
+dialog.kw-dialog:has(.kw-dialog__header) .kw-input-box .kw-select {
   padding-right: 32px;
   text-overflow: ellipsis;
 }
 
-.kw-dialog .kw-input-box {
+dialog.kw-dialog:has(.kw-dialog__header) .kw-input-box {
   border: 1px solid #595959;
   box-sizing: border-box;
 }
 
-.kw-dialog .kw-input-box::before {
+dialog.kw-dialog:has(.kw-dialog__header) .kw-input-box::before {
   border: 0;
 }
 
-.kw-dialog .kw-textarea {
+dialog.kw-dialog:has(.kw-dialog__header) .kw-textarea {
   border: 1px solid #595959;
 }
 
@@ -8403,4 +8403,19 @@ dialog.kw-dialog > form.kw-dialog__body {
   .kw-table--stack-mobile tfoot td.kw-report-footer-empty {
     display: none;
   }
+}
+
+#kw-hub-event-detail .kw-hub-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 600px) {
+  .kw-report-summary-grid > .kw-report-metric:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+.kw-wide-table-hint,
+.kw-report-viewer .kw-caption {
+  color: #4a4a4a;
 }
