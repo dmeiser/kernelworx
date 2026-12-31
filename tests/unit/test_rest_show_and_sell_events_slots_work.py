@@ -3056,11 +3056,14 @@ def test_admin_and_participant_signups_and_cancel_commit_delete(monkeypatch: pyt
     # Owner participant signup on SCHEDULED event with expected_uc_pk match -> 201.
     rp = _signup(eid_p, "SLOT#p1", A_PID, sub=PARENT_A_SUB, participant_only=True, expected_uc_pk=UC_1)
     assert rp.status_code == 201
-    # Participant signup on ACTIVE event (clock moved into window) -> 409 EVENT_STATUS_DISALLOWS_SIGNUP.
+    # Participant signup on ACTIVE event: future slot p2 succeeds (201) and can be self-cancelled (200); started slot p1 -> 409 SLOT_ALREADY_STARTED.
     _set_now(monkeypatch, "2026-10-10T20:30:00Z")
+    rp_future = _signup(eid_p, "SLOT#p2", B_PID, sub=PARENT_B_SUB, participant_only=True)
+    assert rp_future.status_code == 201
+    assert _cancel_signup(eid_p, "SLOT#p2", B_PID, sub=PARENT_B_SUB, participant_only=True).status_code == 200
     with pytest.raises(AppError) as e_pa:
-        _signup(eid_p, "SLOT#p2", B_PID, sub=PARENT_B_SUB, participant_only=True)
-    _expect_error(e_pa, ErrorCode.CONFLICT, "EVENT_STATUS_DISALLOWS_SIGNUP")
+        _signup(eid_p, "SLOT#p1", B_PID, sub=PARENT_B_SUB, participant_only=True)
+    _expect_error(e_pa, ErrorCode.CONFLICT, "SLOT_ALREADY_STARTED")
     # Participant cancel before start allowed: move clock back, cancel A's p1 signup.
     _set_now(monkeypatch, "2026-10-10T10:00:00Z")
     assert _cancel_signup(eid_p, "SLOT#p1", A_PID, sub=PARENT_A_SUB, participant_only=True).status_code == 200

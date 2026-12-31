@@ -669,12 +669,13 @@ def test_unit_campaign_and_show_and_sell_report_ui_coverage() -> None:
 
 def test_campaign_report_template_has_no_inline_styles_or_unsafe_filters() -> None:
     for path in (
-        "show_and_sell/hub_stub.html",
+        "show_and_sell/hub.html",
+        "show_and_sell/hub_detail.html",
         "datasets/campaign_reports.html",
     ):
         raw = Path(f"src/templates/{path}").read_text(encoding="utf-8")
         assert 'style="' not in raw and "| safe" not in raw and "{% autoescape" not in raw
         assert "kw-callout--info" not in raw and 'role="alert"' not in raw
 
-    html = render_template("show_and_sell/hub_stub.html", include_past=True)
+    html = render_template("show_and_sell/hub.html", include_past=True, events=[])
     assert "Show &amp; Sells" in html
