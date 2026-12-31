@@ -242,11 +242,8 @@ class ShowSellPage(BasePage):
         return self.print_sheets_dialog().locator("kw-print-sheets")
 
     def open_print_sheets_modal(self, *, from_sales: bool = False) -> None:
-        btn = (
-            self.event_tab_panel().get_by_test_id("sales-open-print-sheets")
-            if from_sales
-            else self.event_shell_header().get_by_role("button", name="Printable Sheets", exact=True)
-        )
+        _ = from_sales
+        btn = self.event_shell_header().get_by_role("button", name="Printable Sheets", exact=True)
         expect(btn).to_be_visible(timeout=15_000)
         with self.page.expect_response(
             lambda r: self._is_method_matching(r, "GET", "/print") and _url_path(r.url).endswith("/print"),
@@ -606,7 +603,7 @@ class ShowSellPage(BasePage):
         card = self.slot_card_by_ref(slot_ref).first
         expect(card).to_be_visible(timeout=15_000)
         row = card.locator("tbody tr").filter(has=self.page.get_by_role("cell", name=seller_name, exact=True))
-        btn = row.get_by_role("button", name="Cancel", exact=True)
+        btn = row.get_by_role("button", name="Remove", exact=True)
         expect(btn).to_be_visible(timeout=10_000)
         with self.page.expect_response(
             lambda r: self._is_method_matching(r, "POST", "/signups/") and _url_path(r.url).endswith("/cancel"),
@@ -1260,7 +1257,7 @@ class ShowSellPage(BasePage):
     def hub_cancel_signup(self, slot_id: str, profile_id: str, *, expect_status: int = 200) -> Response:
         row = self.hub_scout_row(slot_id, profile_id)
         expect(row).to_be_visible(timeout=15_000)
-        btn = row.get_by_role("button", name="Cancel", exact=True)
+        btn = row.get_by_role("button", name="Cancel Shift", exact=True)
         with self.page.expect_response(
             lambda r: self._is_hub_write_response(r, "cancel"),
             timeout=15_000,

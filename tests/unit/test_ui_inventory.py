@@ -533,17 +533,17 @@ def test_ui_helper_edge_cases() -> None:
     assert dm["displayReason"] == ""
 
     fmt = ui_inventory._format_movement_note
-    assert fmt(None, "RECEIPT") == ""
-    assert fmt(123, "RECEIPT") == ""
-    assert fmt("   ", "RECEIPT") == ""
-    assert fmt("SHOW_AND_SELL_SALE SALE#sale-1", "SHOW_AND_SELL_SALE") == "Booth sale recorded"
-    assert fmt("SHOW_AND_SELL_SALE_CORRECTION SALE#sale-1", "SHOW_AND_SELL_SALE_CORRECTION") == "Booth sale corrected"
-    assert fmt("SHOW_AND_SELL_SALE_VOID SALE#sale-1", "SHOW_AND_SELL_SALE_VOID") == "Booth sale voided"
-    assert fmt("Sale SALE#abc123 correction", "SHOW_AND_SELL_SALE_CORRECTION") == "Sale correction"
-    assert fmt("Re-finalize EVENT#ev-99", "EVENT_ALLOCATION_RELEASE") == "Re-finalize"
-    assert fmt("Reserved for WE_OWE#w-1", "WE_OWE_RESERVE") == "Reserved for"
-    assert fmt("FULFILLMENT#ful-1", "ORDER_FULFILLMENT_KERNEL_STOCK") == ""
-    assert fmt("  Custom scout note  ", "RECEIPT") == "  Custom scout note  "
+    assert fmt(None) == ""
+    assert fmt(123) == ""
+    assert fmt("   ") == ""
+    assert fmt("SHOW_AND_SELL_SALE SALE#sale-1") == "Booth sale recorded"
+    assert fmt("SHOW_AND_SELL_SALE_CORRECTION SALE#sale-1") == "Booth sale corrected"
+    assert fmt("SHOW_AND_SELL_SALE_VOID SALE#sale-1") == "Booth sale voided"
+    assert fmt("Sale SALE#abc123 correction") == "Sale correction"
+    assert fmt("Re-finalize EVENT#ev-99") == "Re-finalize"
+    assert fmt("Reserved for WE_OWE#w-1") == "Reserved for"
+    assert fmt("FULFILLMENT#ful-1") == ""
+    assert fmt("  Custom scout note  ") == "  Custom scout note  "
 
 
 def test_stock_tab_compact_expanded_modals_and_council_bases() -> None:

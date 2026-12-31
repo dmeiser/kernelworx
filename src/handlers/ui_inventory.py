@@ -605,7 +605,7 @@ def _movement_display_timestamp(occurred_raw: str, unit_tz: str) -> str:
     return formatted
 
 
-def _format_movement_note(raw_reason: Any, movement_type: str) -> str:
+def _format_movement_note(raw_reason: Any) -> str:
     text = raw_reason.strip() if isinstance(raw_reason, str) else ""
     if not text:
         return ""
@@ -624,7 +624,7 @@ def _decorate_movement(movement: Mapping[str, Any], unit_tz: str) -> dict[str, A
     return {
         **dict(movement),
         "occurredAtDisplay": _movement_display_timestamp(occurred_raw, unit_tz),
-        "displayReason": _format_movement_note(movement.get("reason"), str(movement.get("movementType", ""))),
+        "displayReason": _format_movement_note(movement.get("reason")),
         "deltaText": inv_d.format_movement_deltas(
             int(movement["physicalDelta"]),
             int(movement["soldInPossessionDelta"]),

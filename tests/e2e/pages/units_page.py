@@ -544,7 +544,7 @@ class UnitsPage(BasePage):
         hx_delete = button.get_attribute("hx-delete") or ""
         assert "expectedVersion=" in hx_delete, f"Removal must pass expectedVersion: {hx_delete!r}"
         button.click()
-        expect(row.get_by_text("REMOVED", exact=True)).to_be_visible(timeout=15_000)
+        expect(row.get_by_text("Removed", exact=True)).to_be_visible(timeout=15_000)
         expect(row.get_by_role("button", name="Remove from Roster", exact=True)).to_have_count(0)
         self.wait_for_settled()
 

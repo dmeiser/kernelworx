@@ -784,15 +784,15 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         # Tab 1: Show & Sell summary chips, 9-col screen table, 13-col CSV, 2-sheet XLSX.
         expect(viewer.locator(".kw-report-subtab--active")).to_have_text("Show & Sell")
         chips_ss = _summary_chips(viewer)
-        assert set(chips_ss) == {"Total Pool", "Total Sales", "Confirmed Minutes"}
-        assert chips_ss["Total Pool"] == _fmt_usd(sc.pool_cents), chips_ss
-        assert int(chips_ss["Total Sales"]) >= 1, chips_ss
+        assert set(chips_ss) == {"Approved Pool", "Recorded Sales", "Confirmed Minutes"}
+        assert chips_ss["Approved Pool"] == _fmt_usd(sc.pool_cents), chips_ss
+        assert int(chips_ss["Recorded Sales"]) >= 1, chips_ss
         assert chips_ss["Confirmed Minutes"] == "90", chips_ss
 
         ss_headers = [
             "Location",
             "Status",
-            "Sales",
+            "Sale Count",
             "Pool",
             "Expected Cash",
             "Actual Cash",
@@ -854,7 +854,7 @@ def test_unit_campaign_reports_reconcile_and_aaa(
             "Show & Sell Approved",
             "Combined Total",
         ]
-        details_headers = ["Order Date", "Seller", "Product", "Qty", "Fulfilled", "Unit Price", "Subtotal"]
+        details_headers = ["Order", "Order Date", "Seller", "Product", "Qty", "Fulfilled Qty", "Unit Price", "Subtotal"]
         title_sum, sum_screen = _screen_table_rows(viewer, 0)
         title_det, det_screen = _screen_table_rows(viewer, 1)
         assert title_sum == "Seller summaries" and sum_screen[0] == summary_headers
@@ -878,14 +878,14 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         _, details_csv = _download_table_csv(
             viewer, owner_page, tmp_path, "download-order-details-csv", "order-details.csv", "unit_details"
         )
-        assert _pad_rows(details_csv, 7) == _pad_rows(_export_expected_rows(det_screen), 7), details_csv
+        assert _pad_rows(details_csv, 8) == _pad_rows(_export_expected_rows(det_screen), 8), details_csv
 
         _, seller_sheets = _download_table_xlsx(
             viewer, owner_page, tmp_path, "download-seller-xlsx", "seller-report.xlsx", "unit_seller"
         )
         assert [name for name, _ in seller_sheets] == ["Seller Summary", "Order Details", "Seller Totals"]
         assert _pad_rows(seller_sheets[0][1], 6) == _pad_rows(_export_expected_rows(sum_screen), 6)
-        assert _pad_rows(seller_sheets[1][1], 7) == _pad_rows(_export_expected_rows(det_screen), 7)
+        assert _pad_rows(seller_sheets[1][1], 8) == _pad_rows(_export_expected_rows(det_screen), 8)
         assert _pad_rows(seller_sheets[2][1], 2) == _pad_rows(_totals_sheet_rows(chips_seller), 2)
         assert _NEUTRALIZED_FORMULA in [c for r in seller_sheets[0][1] for c in r]
         seller_xlsx_path = tmp_path / "unit_seller-download-seller-xlsx.xlsx"
@@ -901,8 +901,8 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         basis_chip = viewer.get_by_test_id("council-need-basis-chip")
         expect(basis_chip).to_be_visible()
         assert basis_chip.inner_text().strip() in (
-            "Primary Basis: Council Need (Physical Stock)",
-            "Primary Basis: Council Need (After Assignments)",
+            "Primary Basis: Physical Stock",
+            "Primary Basis: After Assignments",
         )
 
         inv_headers_expected = [
@@ -918,10 +918,10 @@ def test_unit_campaign_reports_reconcile_and_aaa(
             "Uncovered We Owe",
             "Actual Demand",
             "Council Need (Physical Stock) (Primary)"
-            if basis_chip.inner_text().strip() == "Primary Basis: Council Need (Physical Stock)"
+            if basis_chip.inner_text().strip() == "Primary Basis: Physical Stock"
             else "Council Need (Physical Stock)",
             "Council Need (After Assignments) (Primary)"
-            if basis_chip.inner_text().strip() == "Primary Basis: Council Need (After Assignments)"
+            if basis_chip.inner_text().strip() == "Primary Basis: After Assignments"
             else "Council Need (After Assignments)",
             "Council On Order",
         ]
@@ -1028,7 +1028,7 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         assert chips_owe_closed["Open"] == "0" and chips_owe_closed["Closed"] == "0", chips_owe_closed
         assert chips_owe_closed["Total Remaining"] == "0", chips_owe_closed
         empty_section = viewer.locator("section.kw-report-table-section").nth(0)
-        expect(empty_section.locator("p.kw-report-empty-note")).to_have_text("No entries to display for this section.")
+        expect(empty_section.locator("p.kw-report-empty-note")).to_have_text("No We Owe obligations match this filter.")
         expect(empty_section.locator("table.kw-table")).to_have_count(0)
         _assert_quiet_viewer(viewer)
 
@@ -1080,9 +1080,7 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         expect(viewer.get_by_test_id("unit-report-tab-show-sell")).to_have_attribute("aria-pressed", "true")
         ss_empty_section = viewer.locator("section.kw-report-table-section").nth(0)
         expect(ss_empty_section.locator("h6.kw-h6")).to_have_text("Show & Sell")
-        expect(ss_empty_section.locator("p.kw-report-empty-note")).to_have_text(
-            "No entries to display for this section."
-        )
+        expect(ss_empty_section.locator("p.kw-report-empty-note")).to_have_text("No Show & Sell events recorded yet.")
         expect(ss_empty_section.locator("table.kw-table")).to_have_count(0)
         _assert_quiet_viewer(viewer)
         _assert_no_violations_aaa(owner_page, "#kw-campaign-reports-hub", "Quiet empty Unit report Show & Sell")
@@ -1126,7 +1124,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         select = viewer.locator("[data-snapshot-select]")
         expect(select).to_be_visible()
         labels = [opt.inner_text().strip() for opt in select.locator("option").all()]
-        assert labels == ["Live / Current", "v2 (APPROVED)", "v1 (SUPERSEDED)"], labels
+        assert labels == ["Live / Current", "v2 (Approved)", "v1 (Superseded)"], labels
 
         # v1 (SUPERSEDED) snapshot: historical rounding credits and cash metrics.
         with owner_page.expect_response(
@@ -1137,7 +1135,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         expect(select).to_have_value("1")
         _wait_viewer_table(viewer)
         expect(viewer).to_contain_text(_fmt_usd(sc.scout1_v1_credit_cents))
-        assert _summary_metric_value(viewer, "Event Status / Version") == "SUPERSEDED / v1"
+        assert _summary_metric_value(viewer, "Event Status") == "Superseded (Snapshot v1)"
         _assert_show_sell_tables_and_exports(viewer, owner_page, tmp_path, "ss_v1", 3)
         _assert_snapshot_buyer_names(viewer)
         credits_v1 = _screen_table_rows(viewer, 0)[1][1:-1]
@@ -1152,7 +1150,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
             select.select_option(value="2")
         expect(select).to_have_value("2")
         _wait_viewer_table(viewer)
-        assert _summary_metric_value(viewer, "Event Status / Version") == "APPROVED / v2"
+        assert _summary_metric_value(viewer, "Event Status") == "Approved (Snapshot v2)"
         assert _summary_metric_value(viewer, "Whole Pool") == _fmt_usd(sc.pool_cents)
         assert _summary_metric_value(viewer, "Actual Cash") == _fmt_usd(sc.actual_cash_cents)
 
@@ -1197,7 +1195,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         ):
             select.select_option(value="")
         _wait_viewer_table(viewer)
-        assert "/ v" in _summary_metric_value(viewer, "Event Status / Version")
+        assert "Snapshot v" in _summary_metric_value(viewer, "Event Status")
         returns_title, return_rows = _screen_table_rows(viewer, 1)
         assert returns_title == "Return Lines", returns_title
         products = [row[0].strip() for row in return_rows[1:-1]]
@@ -1227,7 +1225,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
             )
         _wait_viewer_table(viewer)
         expect(viewer.locator("[data-snapshot-select]")).to_have_value("1")
-        assert _summary_metric_value(viewer, "Event Status / Version") == "SUPERSEDED / v1"
+        assert _summary_metric_value(viewer, "Event Status") == "Superseded (Snapshot v1)"
         header = owner_page.locator("#kw-ss-shell-header")
         expect(header).to_contain_text("Finalized")
         expect(header).to_contain_text("America/Denver")
@@ -1400,7 +1398,7 @@ def test_scout_campaign_reports_and_ics_and_aaa(
         shifts_rows = sections.nth(3).locator("tbody tr")
         expect(shifts_rows).to_have_count(1)
         shift_cells = [c.inner_text().strip() for c in shifts_rows.first.locator("td").all()]
-        assert shift_cells[-3] == "ACTIVE" and shift_cells[-2] == "50", shift_cells
+        assert shift_cells[-3] == "Active" and shift_cells[-2] == "50", shift_cells
         assert sc.event_location in shift_cells[0]
 
         # Zero admin / other-Scout / cash leaks in the rendered report viewer.
@@ -1582,7 +1580,7 @@ def test_scout_campaign_reports_pre_final_show_and_sell(
         shifts_rows = sections.nth(3).locator("tbody tr")
         expect(shifts_rows).to_have_count(1)
         shift_cells = [c.inner_text().strip() for c in shifts_rows.first.locator("td").all()]
-        assert location in shift_cells[0] and shift_cells[-3] == "ACTIVE", shift_cells
+        assert location in shift_cells[0] and shift_cells[-3] == "Active", shift_cells
 
         ics_btn = viewer.locator("button[data-shifts-ics]")
         expect(ics_btn).to_be_visible()
@@ -1713,14 +1711,14 @@ def test_scout_report_mode_hub_reconcile_and_aaa(
         _, pending_screen = _screen_table_rows(viewer, 2)
         assert pending_screen[0] == ["Event", "Date", "Status", "Confirmed Min"]
         assert len(pending_screen) == 2 and pending_screen[1][0] == pm_location, pending_screen
-        assert pending_screen[1][2:] == ["ACTIVE", "45"], pending_screen[1]
+        assert pending_screen[1][2:] == ["Active", "45"], pending_screen[1]
         assert "2:00 PM" in _normalize_ws(pending_screen[1][1]), pending_screen[1]
 
         _, custody_screen = _screen_table_rows(viewer, 3)
         assert custody_screen == [["Product", "In Custody"], ["Caramel", "3"]], custody_screen
 
         _, shifts_screen = _screen_table_rows(viewer, 4)
-        assert shifts_screen[0] == ["Event", "Slot", "Status", "Confirmed Min", "Calendar"], shifts_screen[0]
+        assert shifts_screen[0] == ["Event", "Shift", "Status", "Confirmed Min", "Calendar"], shifts_screen[0]
         assert len(shifts_screen) == 3, shifts_screen
 
         viewer_text = viewer.inner_text()
@@ -1867,11 +1865,16 @@ def test_scout_report_mode_hub_reconcile_and_aaa(
         )
         unjoined_sections = viewer.locator("section.kw-report-table-section")
         expect(unjoined_sections).to_have_count(5)
+        expected_empty_notes = (
+            "No individual orders recorded yet.",
+            "No approved Show & Sell credits yet.",
+            "No pending Show & Sell hours.",
+            "No products currently held in custody.",
+            "No Show & Sell shifts signed up yet.",
+        )
         for idx, expected_title in enumerate(_SCOUT_TABLE_TITLES):
             expect(unjoined_sections.nth(idx).locator("h6.kw-h6")).to_have_text(expected_title)
-            expect(unjoined_sections.nth(idx).locator("p.kw-report-empty-note")).to_have_text(
-                "No entries to display for this section."
-            )
+            expect(unjoined_sections.nth(idx).locator("p.kw-report-empty-note")).to_have_text(expected_empty_notes[idx])
         expect(viewer.locator("table.kw-table")).to_have_count(0)
         assert _summary_chips(viewer) == {
             "Individual Sales": "$0.00",

@@ -409,7 +409,7 @@ def test_ss_sm_02_unit_campaign_join_roster_and_removal(
     for scout in (avery, blake, charlie, devon):
         row = alex.campaign_roster_row("Fall 2026", 2026, str(scout["sellerName"]))
         expect(row).to_be_visible(timeout=15_000)
-        expect(row.get_by_text("ACTIVE", exact=True)).to_be_visible(timeout=10_000)
+        expect(row.get_by_text("Active", exact=True)).to_be_visible(timeout=10_000)
     expect(alex.campaign_roster_row("Fall 2026", 2026, str(emery["sellerName"]))).to_have_count(0)
 
     emery_uc_status, _ = _browser_api_fetch(

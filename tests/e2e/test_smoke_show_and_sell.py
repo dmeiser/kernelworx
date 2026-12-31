@@ -386,7 +386,7 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
         fin_resp = ss.finalize_event()
         fin_data = fin_resp.json()
         assert any(w.get("code") == "AUTOMATIC_ALLOCATION_REDUCTION" for w in fin_data.get("warnings", []))
-        expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+        expect(ss.fin_history_row(1)).to_contain_text("Approved")
         expect(ss.approved_snapshot_card()).to_be_visible(timeout=15_000)
 
         inv.goto_inventory(unit_id, uc_id)
@@ -780,7 +780,7 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
         assert ss.adjusted_expected_cash_text() == "$35.00"
         assert ss.cash_discrepancy_text() == "-$1.00"
         ss.finalize_event()
-        expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+        expect(ss.fin_history_row(1)).to_contain_text("Approved")
         expect(ss.fin_history_row(1)).to_contain_text("$60.00")
 
         # Phase 9 We Owe fulfillment sources: RESERVED_KERNEL and COUNCIL_DIRECT.
@@ -908,7 +908,7 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
         ss.set_returns({caramel_id: 0, butter_id: 0})
         ss.set_cash_reconciliation(actual_cash="300.00")
         ss.finalize_event()
-        expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+        expect(ss.fin_history_row(1)).to_contain_text("Approved")
 
         # Part B: $100 EQUAL across 3 Scouts -> $33.33 each + 1 cent unassigned blocks finalize.
         start_b, end_b = _denver_at(-1, 14), _denver_at(-1, 17)
@@ -1021,7 +1021,7 @@ def test_ss_sm_09_reopen_02_deferred_stock_and_superseded_history(
         ss.set_cash_reconciliation(actual_cash="100.00")
         ss.set_rounding_cents({blake_pid: 1})
         ss.finalize_event()
-        expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+        expect(ss.fin_history_row(1)).to_contain_text("Approved")
         expect(ss.approved_snapshot_card()).to_contain_text("Approved Snapshot")
         assert _credit_summary_by_campaign(uc_id, blake_cid)["approvedAmountCents"] == 3334  # type: ignore[index]
 
@@ -1037,9 +1037,9 @@ def test_ss_sm_09_reopen_02_deferred_stock_and_superseded_history(
         ss.set_returns({butter_id: 0})
         ss.set_cash_reconciliation(actual_cash="100.00")
         ss.finalize_event()
-        expect(ss.fin_history_row(2)).to_contain_text("APPROVED")
+        expect(ss.fin_history_row(2)).to_contain_text("Approved")
         expect(ss.fin_history_row(2)).to_contain_text(f"{names[0]}: $33.34")
-        expect(ss.fin_history_row(1)).to_contain_text("SUPERSEDED")
+        expect(ss.fin_history_row(1)).to_contain_text("Superseded")
         expect(ss.fin_history_row(1)).to_contain_text(f"{names[1]}: $33.34")
         assert _credit_summary_by_campaign(uc_id, avery_cid)["approvedAmountCents"] == 3334  # type: ignore[index]
         assert _credit_summary_by_campaign(uc_id, blake_cid)["approvedAmountCents"] == 3333  # type: ignore[index]
@@ -1679,21 +1679,22 @@ def test_phase9_sales_desk_caps_corrections_and_print_modal(
         )
         expect(ss.sale_row(sale_b_id)).to_contain_text("Edited Buyer", timeout=15_000)
         expect(ss.sale_row(sale_b_id).locator(".kw-chip__label")).to_have_text("Rev 2")
-        expect(ss.sale_row(sale_b_id)).to_contain_text("ACTIVE")
+        expect(ss.sale_row(sale_b_id)).to_contain_text("Active")
 
         # Void requires non-blank reason (default empty); blank submit shows error without voiding.
         void_box = ss.open_void_sale(sale_b_id)
         expect(void_box.locator("#kw-sd-void-reason")).to_have_value("")
         void_box.get_by_role("button", name="Confirm Void", exact=True).click()
         expect(ss.sales_desk_error()).to_contain_text("Enter a reason for voiding this sale.")
-        expect(ss.sale_row(sale_b_id)).not_to_contain_text("VOIDED")
+        expect(ss.sale_row(sale_b_id)).not_to_contain_text("Voided")
 
         ss.void_sale(sale_b_id, reason="Duplicate booth sale entry")
-        expect(ss.sale_row(sale_b_id)).to_contain_text("VOIDED", timeout=15_000)
+        expect(ss.sale_row(sale_b_id)).to_contain_text("Voided", timeout=15_000)
 
-        # 2-tab Printable Sheets modal opened from Sales Desk button then event shell header button.
-        for from_sales in (True, False):
-            ss.open_print_sheets_modal(from_sales=from_sales)
+        # Single Printable Sheets button lives in the event shell header (no duplicate in Sales Desk).
+        expect(ss.event_tab_panel().get_by_test_id("sales-open-print-sheets")).to_have_count(0)
+        for _ in (0,):
+            ss.open_print_sheets_modal()
             dialog = ss.print_sheets_dialog()
             expect(dialog).to_have_class(re.compile(r".*kw-dialog--wide.*"))
             expect(ss.print_sheets().locator("#kw-print-tab-sales")).to_have_text("Sales Sheet")
@@ -1961,7 +1962,7 @@ def test_phase9_finalization_gates_variance_snapshot_and_reopen_modal(
         expect(ss.approved_snapshot_card()).to_be_visible(timeout=15_000)
         expect(ss.approved_snapshot_card()).to_contain_text("Approved Snapshot")
         expect(ss.approved_snapshot_card()).to_contain_text("One box crushed at booth")
-        expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+        expect(ss.fin_history_row(1)).to_contain_text("Approved")
 
         snap_detail = _get_event_detail(contributor_page, ended_id)
         return_lines = snap_detail["finalizations"][0]["returnLines"]
@@ -1985,8 +1986,8 @@ def test_phase9_finalization_gates_variance_snapshot_and_reopen_modal(
         ss.set_variance_reason(butter_id, "One box crushed at booth (confirmed)")
         ss.set_cash_reconciliation(actual_cash="20.00")
         ss.finalize_event()
-        expect(ss.fin_history_row(2)).to_contain_text("APPROVED")
-        expect(ss.fin_history_row(1)).to_contain_text("SUPERSEDED")
+        expect(ss.fin_history_row(2)).to_contain_text("Approved")
+        expect(ss.fin_history_row(1)).to_contain_text("Superseded")
     finally:
         tracker.teardown()
 
@@ -2109,7 +2110,7 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         ) as void_resp:
             void_box.locator("#kw-sd-void-reason").press("Enter")
         assert void_resp.value.status == 200, void_resp.value.text()
-        expect(ss.sale_row(sale_id)).to_contain_text("VOIDED", timeout=15_000)
+        expect(ss.sale_row(sale_id)).to_contain_text("Voided", timeout=15_000)
         ss.wait_for_settled()
 
         # Record a clean sale so we can finalize and audit the Approved Snapshot + reopen dialog.
@@ -2368,8 +2369,8 @@ def test_phase10_multi_kid_parent_hub_signups_switches_and_clean_urls(
         ro_row = ro_ss.hub_scout_row(first_slot, kid1_pid)
         expect(ro_row).to_contain_text(kid1_name, timeout=10_000)
         expect(ro_row.locator("kw-ics-button button[data-ics-download]")).to_contain_text("Download .ics")
-        assert ro_row.get_by_role("button", name="Cancel", exact=True).count() == 0
-        assert ro_ss.hub_detail_root().get_by_role("button", name="Cancel", exact=True).count() == 0
+        assert ro_row.get_by_role("button", name="Cancel Shift", exact=True).count() == 0
+        assert ro_ss.hub_detail_root().get_by_role("button", name="Cancel Shift", exact=True).count() == 0
         assert ro_ss.hub_detail_root().get_by_role("button", name=re.compile(r"^Sign Up")).count() == 0
         assert ro_ss.hub_detail_root().locator('form[data-testid^="hub-signup-form-"]').count() == 0
         assert ro_ss.hub_detail_root().locator('button[data-testid^="hub-signup-btn-"]').count() == 0

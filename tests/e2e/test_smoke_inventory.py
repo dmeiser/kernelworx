@@ -960,7 +960,7 @@ def test_phase8_custody_batch_return_and_removed_scout_banner(
         expect(banner).to_contain_text(seller_name)
         anchor = banner.locator("a").first
         assert anchor.get_attribute("href") == f"#kw-custody-scout-{_bare(scout_pid)}"
-        expect(card.get_by_text("REMOVED", exact=True)).to_be_visible()
+        expect(card.get_by_text("Removed", exact=True)).to_be_visible()
         banner_violations = _run_axe_aaa(contributor_page)
         assert not banner_violations, f"Axe AAA violations on removed Scout custody view: {banner_violations}"
 
