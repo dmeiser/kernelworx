@@ -30,6 +30,13 @@ SHA = hashlib.sha256(PNG_BYTES).hexdigest()
 JPEG_SHA = hashlib.sha256(JPEG_BYTES).hexdigest()
 UPLOAD_KEY = rules.build_unit_qr_upload_key(UNIT, PM_ID, SHA, "png", "upload-uid")
 ATTACH_KEY = rules.build_unit_qr_attachment_key(UNIT, PM_ID, SHA, "png", "attach-uid")
+# The participant QR download's seller-campaign stack: a bare-id input
+# exercises the CAMPAIGN# normalization, the guard points at this unit's row.
+BARE_CAMPAIGN_ID = "pay-camp-1"
+CAMPAIGN_ID = f"CAMPAIGN#{BARE_CAMPAIGN_ID}"
+PROFILE_ID = "PROFILE#pay-p1"
+FOREIGN_OWNER = "ACCOUNT#pay-other"
+UC_ID = f"UC#{UNIT}#row-1"
 
 
 def _expect_app_error(code: str, call: Any) -> AppError:
@@ -100,6 +107,28 @@ def _upload_args(*, sha: str = SHA, version: int = 1) -> Dict[str, Any]:
         "expectedUnitVersion": version,
         "idempotencyKey": "confirm-1",
     }
+
+
+def _seed_seller_campaign_row() -> None:
+    """Seed the seller campaign row behind the campaignId-index GSI."""
+    tables.campaigns.put_item(Item={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID, "campaignName": "Pay Camp"})
+
+
+def _seed_owned_profile(*, owner: str = DB_CALLER) -> None:
+    """Seed the profile row the participant query's READ access check rides."""
+    tables.profiles.put_item(Item={"ownerAccountId": owner, "profileId": PROFILE_ID})
+
+
+def _seed_unit_methods(methods: List[Dict[str, Any]]) -> None:
+    """Seed the unit's METADATA row carrying the custom payment methods."""
+    tables.units.put_item(Item={"pk": f"UNIT#{UNIT}", "sk": "METADATA", "version": 1, "paymentMethods": methods})
+
+
+def _seed_join_guard(uc_id: Optional[str] = UC_ID) -> None:
+    """Seed the campaign -> unit-campaign join guard; None seeds no guard row."""
+    if uc_id is None:
+        return
+    tables.units.put_item(Item={"pk": f"CAMPAIGN_JOIN#{CAMPAIGN_ID}", "sk": "GUARD", "activeUnitCampaignId": uc_id})
 
 
 class TestCleanText:
@@ -753,8 +782,138 @@ class TestUnitPaymentMethodQrDownloadUrl:
         assert "must not be blank" in error.message
 
 
+class TestParticipantPaymentMethodQrDownloadUrl:
+    """The participant-scoped QR download: profile READ access, an active join, and an active method."""
+
+    def _args(self, **overrides: Any) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"campaignId": BARE_CAMPAIGN_ID, "paymentMethodId": PM_ID}
+        args.update(overrides)
+        return args
+
+    def test_active_method_with_qr_returns_presigned_url(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry(qr_key=ATTACH_KEY)])
+        _seed_join_guard()
+        url = ops.participant_payment_method_qr_download_url(self._args(), SUB)
+        assert str(url).startswith("https://")
+        # The URL signs the immutable attachments/ copy, never the uploads/ staging key.
+        assert "/attachments/" in str(url)
+        assert "/uploads/" not in str(url)
+
+    def test_inactive_method_never_yields_a_url(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry(qr_key=ATTACH_KEY, active=False)])
+        _seed_join_guard()
+        assert ops.participant_payment_method_qr_download_url(self._args(), SUB) is None
+
+    def test_method_without_qr_yields_none(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry()])
+        _seed_join_guard()
+        assert ops.participant_payment_method_qr_download_url(self._args(), SUB) is None
+
+    def test_wrong_section_key_yields_none(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry(qr_key=UPLOAD_KEY)])
+        _seed_join_guard()
+        assert ops.participant_payment_method_qr_download_url(self._args(), SUB) is None
+
+    def test_campaign_not_found(self, dynamodb_table: Any) -> None:
+        _seed_owned_profile()
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(), SUB),
+        )
+        assert error.message == "Campaign not found"
+
+    def test_non_owner_caller_denied(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile(owner=FOREIGN_OWNER)
+        _seed_unit_methods([_method_entry(qr_key=ATTACH_KEY)])
+        _seed_join_guard()
+        error = _expect_app_error(
+            ErrorCode.FORBIDDEN,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(), SUB),
+        )
+        assert error.message == "You do not have READ access to this profile"
+
+    def test_unjoined_campaign_denied(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry(qr_key=ATTACH_KEY)])
+        _seed_join_guard(uc_id=None)  # no guard row at all
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(), SUB),
+        )
+        assert error.message == "Campaign is not joined to a unit campaign"
+
+    def test_guard_without_pointer_denied(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry(qr_key=ATTACH_KEY)])
+        _seed_join_guard(uc_id="")  # a guard row that carries no pointer
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(), SUB),
+        )
+        assert error.message == "Campaign is not joined to a unit campaign"
+
+    def test_malformed_uc_id_refused(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry(qr_key=ATTACH_KEY)])
+        _seed_join_guard(uc_id="garbage-pointer")
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(), SUB),
+        )
+        assert error.message == "Invalid unit campaign id"
+
+    def test_unit_metadata_missing(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_join_guard()  # the guard points at a unit whose METADATA row is missing
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(), SUB),
+        )
+        assert error.message == "Unit not found"
+
+    def test_method_not_found(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([])
+        _seed_join_guard()
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(), SUB),
+        )
+        assert error.message == "Payment method not found"
+
+    def test_blank_arguments_refused(self, dynamodb_table: Any) -> None:
+        _seed_seller_campaign_row()
+        _seed_owned_profile()
+        _seed_unit_methods([_method_entry(qr_key=ATTACH_KEY)])
+        _seed_join_guard()
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(campaignId=" "), SUB),
+        )
+        assert "must not be blank" in error.message
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.participant_payment_method_qr_download_url(self._args(paymentMethodId=" "), SUB),
+        )
+        assert "must not be blank" in error.message
+
+
 class TestPaymentFieldHandlers:
-    """The dispatch map the router merges: exactly the five payment fields."""
+    """The dispatch map the router merges: exactly the six payment fields."""
 
     def test_map_contents(self) -> None:
         assert set(ops.PAYMENT_FIELD_HANDLERS) == {
@@ -763,6 +922,11 @@ class TestPaymentFieldHandlers:
             "confirmUnitPaymentMethodQrUpload",
             "deleteUnitPaymentMethodQrCode",
             "unitPaymentMethodQrDownloadUrl",
+            "participantPaymentMethodQrDownloadUrl",
         }
         assert ops.PAYMENT_FIELD_HANDLERS["upsertUnitPaymentMethod"] is ops.upsert_unit_payment_method
         assert ops.PAYMENT_FIELD_HANDLERS["unitPaymentMethodQrDownloadUrl"] is ops.unit_payment_method_qr_download_url
+        assert (
+            ops.PAYMENT_FIELD_HANDLERS["participantPaymentMethodQrDownloadUrl"]
+            is ops.participant_payment_method_qr_download_url
+        )

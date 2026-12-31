@@ -48,11 +48,12 @@ EXPECTED_UNIT_FIELDS = {
     "aws_appsync_datasource.request_qr_upload.name": {"requestPaymentMethodQRCodeUpload"},
     "aws_appsync_datasource.delete_qr_code.name": {"deletePaymentMethodQRCode"},
     "aws_appsync_datasource.public_orders.name": {"publicGetOrderOffer", "publicGetOrderReceipt"},
-    # Show & Sell slice 2: one Lambda serves all 18 unit root fields.
+    # Show & Sell slice 2: one Lambda serves all 19 unit root fields.
     "aws_appsync_datasource.unit_operations.name": {
         "myUnits",
         "unit",
         "unitPaymentMethodQrDownloadUrl",
+        "participantPaymentMethodQrDownloadUrl",
         "unitCampaignJoinInfo",
         "createUnit",
         "updateUnit",

@@ -31,12 +31,39 @@ import {
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
   CANCEL_SHOW_AND_SELL_SIGNUP,
 } from '../src/lib/showAndSellGraphql';
+import { PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../src/lib/unitGraphql';
 
-// Capture the .ics payload instead of creating blob URLs in jsdom.
+// Capture the .ics payload instead of creating blob URLs in jsdom; the rest of
+// the module (buildBoothSheetUrl) stays real so the page's deep-link builder runs.
 const mockDownloadSignupIcs = vi.fn();
-vi.mock('../src/lib/buildSignupIcs', () => ({
-  downloadSignupIcs: (...args: unknown[]) => mockDownloadSignupIcs(...args),
+vi.mock('../src/lib/buildSignupIcs', async () => {
+  const actual = await vi.importActual<typeof import('../src/lib/buildSignupIcs')>('../src/lib/buildSignupIcs');
+  return {
+    ...actual,
+    downloadSignupIcs: (...args: unknown[]) => mockDownloadSignupIcs(...args),
+  };
+});
+
+// Capture the booth PDF input instead of building a real PDF in jsdom.
+const mockDownloadBoothSheetPdf = vi.fn();
+vi.mock('../src/lib/boothSheetPdf', () => ({
+  downloadBoothSheetPdf: (...args: unknown[]) => mockDownloadBoothSheetPdf(...args),
 }));
+
+// The QR sign pipeline: fetchQrAsDataUrl fetches each pre-signed QR URL and
+// embeds the bytes. Stub fetch with a deterministic tiny PNG so the resolved
+// data URLs are stable assertions.
+const QR_BYTES = [137, 80, 78, 71, 13, 10, 26, 10];
+const QR_DATA_URL = `data:image/png;base64,${btoa(String.fromCharCode(...QR_BYTES))}`;
+const mockQrFetch = vi.fn(async () => ({
+  ok: true,
+  headers: { get: (name: string) => (name === 'content-type' ? 'image/png' : null) },
+  arrayBuffer: async () => new Uint8Array(QR_BYTES).buffer as ArrayBuffer,
+}));
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', mockQrFetch);
+});
 
 // Navigation tests drive the REAL router (the page stays mounted across
 // /show-sells <-> /show-sells/:id exactly like the AuthedRoutes pathless-layout
@@ -178,6 +205,14 @@ const opportunity = (overrides: Record<string, unknown> = {}) => ({
   startAt: '2099-07-01T09:00:00Z',
   endAt: '2099-07-01T12:00:00Z',
   effectiveStatus: 'SCHEDULED',
+  weOweEnabled: false,
+  catalogProducts: [
+    { __typename: 'CatalogProductSummary', productId: 'prod-1', productName: 'Caramel Corn', priceCents: 1500, sortOrder: 1 },
+  ],
+  unitPaymentMethods: [
+    { __typename: 'UnitPaymentMethodSummary', paymentMethodId: 'BUILTIN#CASH', displayName: 'Cash', isBuiltIn: true, isActive: true, hasQrCode: false },
+    { __typename: 'UnitPaymentMethodSummary', paymentMethodId: 'pm-venmo', displayName: 'Venmo', isBuiltIn: false, isActive: true, hasQrCode: true },
+  ],
   slots: [],
   mySignups: [],
   ...overrides,
@@ -321,6 +356,7 @@ function renderPage(mocks: MockedResponse[], initialEntry: string = '/show-sells
           <Route element={<ScoutOpportunitiesPage />}>
             <Route path="/show-sells" element={null} />
             <Route path="/show-sells/:showAndSellId" element={null} />
+            <Route path="/show-sells/:showAndSellId/booth-sheet" element={null} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -943,6 +979,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
       slotLabel: 'Morning shift',
       startAt: '2099-07-01T09:00:00Z',
       endAt: '2099-07-01T11:00:00Z',
+      boothSheetUrl: `${window.location.origin}/show-sells/SHOWSELL%23evt-1/booth-sheet`,
     });
   });
 
@@ -1015,6 +1052,194 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
 
     expect(screen.getByText('No slots configured yet.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^sign up$/i })).not.toBeInTheDocument();
+  });
+});
+
+// --- Booth PDF download ---
+
+/**
+ * The participant-scoped QR pre-signed URL query: records every issued
+ * request (so tests can pin exactly which methods are queried) and always
+ * serves a pre-signed URL.
+ */
+function participantQrMock(queries: Record<string, unknown>[]): MockedResponse {
+  return {
+    request: {
+      query: PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL,
+      variables: (vars: Record<string, unknown>) => {
+        queries.push(vars);
+        return true;
+      },
+    },
+    maxUsageCount: Infinity,
+    result: { data: { participantPaymentMethodQrDownloadUrl: 'https://exports.example.com/pm-venmo.png' } },
+  };
+}
+
+describe('ScoutOpportunitiesPage — booth PDF download', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delegateNavigation = false;
+  });
+
+  it('passes the booth-sheet deep link to every calendar invite', async () => {
+    renderPage(
+      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks()],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /download calendar/i })[0]);
+
+    const icsInput = mockDownloadSignupIcs.mock.calls[0][0] as { boothSheetUrl?: string };
+    expect(icsInput.boothSheetUrl).toMatch(/\/show-sells\/SHOWSELL%23evt-1\/booth-sheet$/);
+  });
+
+  it('downloads the booth PDF with the event catalog, payment methods, and resolved QR data URLs', async () => {
+    const qrQueries: Record<string, unknown>[] = [];
+    renderPage(
+      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock(qrQueries), ...detailOpportunityMocks()],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download Booth PDF' }));
+
+    await waitFor(() => {
+      expect(mockDownloadBoothSheetPdf).toHaveBeenCalledTimes(1);
+    });
+    // Only the active method with a QR upload is queried (Cash carries none),
+    // and the hosting campaign (Alex's, the first eligible scout) authorizes it.
+    expect(qrQueries).toEqual([{ campaignId: CAMP_A1, paymentMethodId: 'pm-venmo' }]);
+    const input = mockDownloadBoothSheetPdf.mock.calls[0][0] as Record<string, unknown>;
+    expect(input).toMatchObject({
+      unitDisplayName: 'Troop 12',
+      campaignName: 'Summer Show & Sell',
+      locationName: 'Community Library',
+      address: null,
+      startAt: '2099-07-01T09:00:00Z',
+      endAt: '2099-07-01T12:00:00Z',
+      unitTimezone: 'America/Denver',
+      weOweEnabled: false,
+      catalogProducts: [
+        { __typename: 'CatalogProductSummary', productId: 'prod-1', productName: 'Caramel Corn', priceCents: 1500, sortOrder: 1 },
+      ],
+      paymentMethods: [
+        { __typename: 'UnitPaymentMethodSummary', paymentMethodId: 'BUILTIN#CASH', displayName: 'Cash', isBuiltIn: true, isActive: true, hasQrCode: false },
+        { __typename: 'UnitPaymentMethodSummary', paymentMethodId: 'pm-venmo', displayName: 'Venmo', isBuiltIn: false, isActive: true, hasQrCode: true },
+      ],
+      qrDataUrls: { 'pm-venmo': QR_DATA_URL },
+    });
+  });
+
+  it('downloads the booth PDF from a list card without navigating to the detail view', async () => {
+    renderPage([profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...listOpportunityMocks()]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Booth PDF' })[0]);
+
+    await waitFor(() => {
+      expect(mockDownloadBoothSheetPdf).toHaveBeenCalledTimes(1);
+    });
+    // The card's own click-to-navigate must not fire (stopPropagation).
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('renders the booth-sheet banner with a single Download Booth PDF button and auto-downloads once', async () => {
+    renderPage(
+      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
+      '/show-sells/SHOWSELL%23evt-1/booth-sheet',
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('booth-sheet-banner')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Booth Sales Sheet (Landscape PDF)')).toBeInTheDocument();
+    expect(screen.getByText(/Print or save this landscape sheet before your shift/)).toBeInTheDocument();
+
+    // The one-shot automatic download fired exactly once.
+    await waitFor(() => {
+      expect(mockDownloadBoothSheetPdf).toHaveBeenCalledTimes(1);
+    });
+    // Strict-mode guard: once the auto-download settles back to the idle
+    // label, the route hosts exactly one prominent "Download Booth PDF".
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Download Booth PDF' })).toHaveLength(1);
+    });
+  });
+
+  it('shows a dismissible error alert when booth PDF generation fails', async () => {
+    mockDownloadBoothSheetPdf.mockRejectedValueOnce(new Error('PDF generation failed'));
+    renderPage(
+      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download Booth PDF' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('PDF generation failed')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(screen.queryByText('PDF generation failed')).not.toBeInTheDocument();
+    });
+  });
+
+  it('clears a stale booth PDF error when navigating to a different event', async () => {
+    delegateNavigation = true;
+    mockDownloadBoothSheetPdf.mockRejectedValueOnce(new Error('PDF generation failed'));
+    renderPage(
+      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download Booth PDF' }));
+    await waitFor(() => {
+      expect(screen.getByText('PDF generation failed')).toBeInTheDocument();
+    });
+
+    // Navigate to a different event (evt-3 is already in the loaded snapshot — no refetch).
+    act(() => {
+      mockNavigate('/show-sells/SHOWSELL%23evt-3');
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Service Depot' })).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('PDF generation failed')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows a dismissible error alert on the list view when booth PDF generation fails', async () => {
+    mockDownloadBoothSheetPdf.mockRejectedValueOnce(new Error('List PDF failed'));
+    renderPage([profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...listOpportunityMocks()]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Booth PDF' })[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText('List PDF failed')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(screen.queryByText('List PDF failed')).not.toBeInTheDocument();
+    });
   });
 });
 

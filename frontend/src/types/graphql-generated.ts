@@ -304,6 +304,21 @@ export type GqlCatalog = {
   updatedAt: Scalars['AWSDateTime']['output'];
 };
 
+/** A catalog product as shown on the Show & Sell booth sales sheet: the product, its name, description, and price. */
+export type GqlCatalogProductSummary = {
+  __typename?: 'CatalogProductSummary';
+  /** A free-text description of the product, or null. */
+  description?: Maybe<Scalars['String']['output']>;
+  /** The product's unit price in integer cents. */
+  priceCents: Scalars['Int']['output'];
+  /** The product's ID. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name. */
+  productName: Scalars['String']['output'];
+  /** The display order of the product within the catalog. */
+  sortOrder: Scalars['Int']['output'];
+};
+
 /** How a catalog is provisioned. */
 export type GqlCatalogType =
   /** A global catalog created by an admin (via createManagedCatalog) that is available to every user. */
@@ -2025,6 +2040,8 @@ export type GqlQuery = {
   myPaymentMethods: Array<GqlPaymentMethod>;
   /** List the scout units the caller belongs to (holds an access grant to). */
   myUnits: Array<GqlUnit>;
+  /** Pre-signed GET URL for an active unit payment method's QR code, scoped to a caller with READ access to a seller campaign actively joined to that unit. */
+  participantPaymentMethodQrDownloadUrl?: Maybe<Scalars['String']['output']>;
   /** The payment methods stored for a profile's owner. The caller must have access to the profile; READ-only callers see the method names but not their QR codes (qrCodeUrl is null). */
   paymentMethodsForProfile: Array<GqlPaymentMethod>;
   /** Fetch the public order page's offer: seller, campaign, catalog products, and allowed payment methods. A campaign that never enabled public orders, is disabled, or carries a token mismatch all return the same NOT_FOUND, so probing cannot distinguish them. */
@@ -2157,6 +2174,12 @@ export type GqlQuery_ListOrdersByCampaignArgs = {
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_ListSharesByProfileArgs = {
   profileId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_ParticipantPaymentMethodQrDownloadUrlArgs = {
+  campaignId: Scalars['ID']['input'];
+  paymentMethodId: Scalars['ID']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -2828,6 +2851,8 @@ export type GqlShowAndSellOpportunity = {
   address?: Maybe<Scalars['String']['output']>;
   /** The hosting unit campaign's name. */
   campaignName: Scalars['String']['output'];
+  /** The unit campaign's catalog products (name and price) for the booth sales sheet. */
+  catalogProducts: Array<GqlCatalogProductSummary>;
   /** The event's status resolved against its time window. */
   effectiveStatus: GqlShowAndSellStatus;
   /** The instant the event window closes. */
@@ -2848,8 +2873,12 @@ export type GqlShowAndSellOpportunity = {
   unitDisplayName: Scalars['String']['output'];
   /** The hosting unit's ID. */
   unitId: Scalars['ID']['output'];
+  /** The hosting unit's active payment methods for the booth sales sheet and QR sign. */
+  unitPaymentMethods: Array<GqlUnitPaymentMethodSummary>;
   /** The hosting unit's timezone, used to render slot times locally. */
   unitTimezone: Scalars['String']['output'];
+  /** Whether this event allows We Owe sales (used to format the booth sales sheet). */
+  weOweEnabled: Scalars['Boolean']['output'];
 };
 
 /** A sale recorded at a Show & Sell event. Corrections append to `priorRevisions`; voiding sets `status` to VOIDED and records who voided it and why. */
@@ -6115,6 +6144,22 @@ export type GqlScoutCampaignDatasetQuery = {
       startAt: string;
       endAt: string;
       effectiveStatus: GqlShowAndSellStatus;
+      weOweEnabled: boolean;
+      catalogProducts: Array<{
+        __typename?: 'CatalogProductSummary';
+        productId: string;
+        productName: string;
+        priceCents: number;
+        sortOrder: number;
+      }>;
+      unitPaymentMethods: Array<{
+        __typename?: 'UnitPaymentMethodSummary';
+        paymentMethodId: string;
+        displayName: string;
+        isBuiltIn: boolean;
+        isActive: boolean;
+        hasQrCode: boolean;
+      }>;
       slots: Array<{
         __typename?: 'ShowAndSellSlot';
         slotId: string;
@@ -6285,6 +6330,22 @@ export type GqlShowAndSellOpportunityFieldsFragment = {
   startAt: string;
   endAt: string;
   effectiveStatus: GqlShowAndSellStatus;
+  weOweEnabled: boolean;
+  catalogProducts: Array<{
+    __typename?: 'CatalogProductSummary';
+    productId: string;
+    productName: string;
+    priceCents: number;
+    sortOrder: number;
+  }>;
+  unitPaymentMethods: Array<{
+    __typename?: 'UnitPaymentMethodSummary';
+    paymentMethodId: string;
+    displayName: string;
+    isBuiltIn: boolean;
+    isActive: boolean;
+    hasQrCode: boolean;
+  }>;
   slots: Array<{
     __typename?: 'ShowAndSellSlot';
     slotId: string;
@@ -6669,6 +6730,22 @@ export type GqlScoutCampaignOpportunitiesQuery = {
     startAt: string;
     endAt: string;
     effectiveStatus: GqlShowAndSellStatus;
+    weOweEnabled: boolean;
+    catalogProducts: Array<{
+      __typename?: 'CatalogProductSummary';
+      productId: string;
+      productName: string;
+      priceCents: number;
+      sortOrder: number;
+    }>;
+    unitPaymentMethods: Array<{
+      __typename?: 'UnitPaymentMethodSummary';
+      paymentMethodId: string;
+      displayName: string;
+      isBuiltIn: boolean;
+      isActive: boolean;
+      hasQrCode: boolean;
+    }>;
     slots: Array<{
       __typename?: 'ShowAndSellSlot';
       slotId: string;
@@ -8462,6 +8539,16 @@ export type GqlUnitPaymentMethodQrDownloadUrlQueryVariables = Exact<{
 export type GqlUnitPaymentMethodQrDownloadUrlQuery = {
   __typename?: 'Query';
   unitPaymentMethodQrDownloadUrl?: string | null | undefined;
+};
+
+export type GqlParticipantPaymentMethodQrDownloadUrlQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  paymentMethodId: Scalars['ID']['input'];
+}>;
+
+export type GqlParticipantPaymentMethodQrDownloadUrlQuery = {
+  __typename?: 'Query';
+  participantPaymentMethodQrDownloadUrl?: string | null | undefined;
 };
 
 export type GqlUnitCampaignJoinInfoQueryVariables = Exact<{

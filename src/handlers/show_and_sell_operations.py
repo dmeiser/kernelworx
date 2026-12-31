@@ -142,21 +142,42 @@ def _my_signups(pk: str, event_id: str, profile_id: str) -> Rows:
     ]
 
 
-def _opportunity(row: Row, metadata: Row, campaign_name: str, now: str, pk: str, profile_id: str) -> Row:
+def _opportunity(
+    row: Row,
+    metadata: Row,
+    campaign_name: str,
+    now: str,
+    pk: str,
+    profile_id: str,
+    catalog_products: Rows,
+    active_methods: Rows,
+) -> Row:
     """The participant-safe opportunity projection of one event row."""
     eid, slots = str(row.get("showAndSellId", "")), [store._slot_view(s) for s in row.get("slots") or []]
     kw: Row = {"unit_display_name": _unit_display_name(metadata), "unit_timezone": str(metadata.get("timezone", ""))}
     kw.update({"campaign_name": campaign_name, "effective_status": store._effective_status(row, now)})
     kw["my_signups"] = _my_signups(pk, eid, profile_id)
+    kw["catalog_products"] = catalog_products
+    kw["unit_payment_methods"] = active_methods
     return cast(Row, ss_rules.project_show_and_sell_opportunity({**row, "slots": slots}, **kw))
 
 
-def _opportunity_views(uc_id: str, campaign_name: str, profile_id: str, inc_past: bool) -> Rows:
+def _opportunity_views(uc_id: str, campaign_name: str, profile_id: str, inc_past: bool, catalog_id: str) -> Rows:
     """Participant-safe opportunity projections for one joined unit campaign, ordered by startAt."""
     unit_id, _uc_sk = campaign._split_unit_campaign_id(uc_id)
     metadata, pk, now = _unit_metadata(unit_id), store.ledger_pk(uc_id), store._now_canonical()
     rows = [r for r in store._prefix_rows(pk, store._EVENT_PREFIX) if _live_or_past(r, now, inc_past)]
-    views = [_opportunity(r, metadata, campaign_name, now, pk, profile_id) for r in rows]
+    if not rows:
+        return []
+    # The booth-sheet extras load ONCE per call, never once per event: the
+    # unit campaign's catalog products, and the hosting unit's STRICTLY
+    # ACTIVE payment methods (a participant must never see an inactive or
+    # archived method on the sales sheet or the QR sign).
+    catalog_products = dataset._product_views(catalog_id)
+    active_methods = [m for m in dataset._unit_payment_methods_summary(metadata, unit_id) if m["isActive"]]
+    views = [
+        _opportunity(r, metadata, campaign_name, now, pk, profile_id, catalog_products, active_methods) for r in rows
+    ]
     views.sort(key=lambda view: view["startAt"])
     return views
 
@@ -176,7 +197,8 @@ def scout_campaign_opportunities(arguments: Dict[str, Any], caller_id: str) -> R
     unit_id, uc_sk = campaign._split_unit_campaign_id(uc_id)
     uc_row = campaign._load_unit_campaign(unit_id, uc_sk)
     name = str(uc_row.get("campaignName", ""))
-    return _opportunity_views(uc_id, name, profile_id, bool(arguments.get("includePast", False)))
+    catalog_id = str(uc_row.get("catalogId", ""))
+    return _opportunity_views(uc_id, name, profile_id, bool(arguments.get("includePast", False)), catalog_id)
 
 
 def create_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:

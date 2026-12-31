@@ -111,7 +111,7 @@ for cleanup). The CI equivalent runs inside
 | `scripts/run_frontend_proof.sh` + `scripts/emit_frontend_proof_summary.py` | The repeatable evidence command and the JUnit→per-flow summarizer. `--strict` (full runs) exits 2 on any FAIL/NO-RUN flow, any Unmapped testcase, **or any skipped testcase in a `NEVER_SKIP_FLOWS` flow — tally-based, so a partial skip (one pass + one skip, which aggregates PASS) also fails**; `--no-strict` (narrowed runs) skips the gate; a malformed registry mapping exits 1 before any flow is evaluated. |
 | `Makefile` | `test-e2e-proof` target. |
 
-## 3. Route inventory (45 routes)
+## 3. Route inventory (46 routes)
 
 Every route declared by the shipped router. The drift guard (§2.4) fails if a
 route ships without a row here or a row outlives its route.
@@ -148,6 +148,7 @@ route ships without a row here or a row outlives its route.
 | `/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab` | cognito | FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, FLOW-SS-14 (the tab-switching event flows) |
 | `/show-sells` | cognito | FLOW-PROOF-ROUTES, FLOW-SS-04 (parent hub — the retired `/campaigns/:campaignId/opportunities` route's successor) |
 | `/show-sells/:showAndSellId` | cognito | FLOW-SS-04 |
+| `/show-sells/:showAndSellId/booth-sheet` | cognito | FLOW-SS-04 (booth-sheet deep link — the calendar-invite landing route with the landscape PDF auto-download) |
 | `/join` | cognito | FLOW-UNITS-13, FLOW-UNITS-14, reachability |
 | `/join/:code` | cognito | FLOW-INVENTORY-03, FLOW-SS-02, FLOW-UNITS-13, FLOW-UNITS-14 |
 | `/accept-invite` | cognito | FLOW-SHARE-01, FLOW-UNITS-05/06/07, FLOW-UNITS-16, reachability |
@@ -170,7 +171,8 @@ A `reachability` token in the table above means
 23 routes `REACHABILITY_PROOF_ROUTES` lists (`tests/e2e/proof_registry.py`),
 and the registry gives `FLOW-PROOF-ROUTES` no other claim. The manage page,
 the wildcard campaign parent, the seeded unit/unit-campaign surfaces, the
-show-sell detail route, and every tab-segment/param variant (the `:tab`,
+show-sell detail routes (the event detail view and its booth-sheet deep
+link), and every tab-segment/param variant (the `:tab`,
 `:mode`, and `:code` routes — legacy query-string spellings redirect into
 them) therefore carry business-depth claimants only (no `reachability`
 token) — exactly the claimants the registry's `covered_by` data lists for
@@ -261,7 +263,7 @@ business assertions live in sibling flows as noted.
 
 | Metric | Count |
 |---|---|
-| Routes inventoried / with a browser proof test | 45 / 45 |
+| Routes inventoried / with a browser proof test | 46 / 46 |
 | Flows in registry | 105 |
 | — proven (existing deep/render browser tests) | 90 |
 | — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05/06 placeholder replacements) | 14 |
@@ -314,7 +316,9 @@ business assertions live in sibling flows as noted.
   per suite run; the password-change test consumes none (SUPPRESS).
 * **B4 — Print/PDF fidelity is browser-level only.** Printable sales/payment
   sheets are asserted as in-browser content (PRINT-02/03 anchors inside
-  FLOW-SS-07); actual print-media/PDF rendering is outside the Playwright
+  FLOW-SS-07); the landscape booth PDF export is proven at file level only
+  (the Download Booth PDF downloads in FLOW-SS-04/07 yield a non-trivial
+  `%PDF-` file); actual print-media/PDF rendering is outside the Playwright
   harness.
 * **B5 — `shareProfileDirect` has no browser happy path.** The mutation is
   reachable only via API (live-API contract covered); there is no UI that
@@ -421,10 +425,10 @@ business assertions live in sibling flows as noted.
 | `FLOW-SS-01` | show-sell | Seed catalog/unit/campaign/timezone for Show & Sell | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_seed_catalog_unit_and_campaign`<br>`test_smoke_ui_remediation.py::test_seed_catalog_unit_and_campaign` | Module seeding step. |
 | `FLOW-SS-02` | show-sell | Scout joins unit campaign (ACTIVE roster) | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign`<br>`test_smoke_ui_remediation.py::test_scout_joins_unit_campaign` |  |
 | `FLOW-SS-03` | show-sell | Allocation warning + over-assignment help toggle | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_allocation_warning_and_help_toggle` |  |
-| `FLOW-SS-04` | show-sell | Slots, capacity, signups, and ICS download | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics` | Also proves the /show-sells parent hub (the retired opportunities route's successor) + ICS parsing. |
+| `FLOW-SS-04` | show-sell | Slots, capacity, signups, and ICS download | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics` | Also proves the /show-sells parent hub (the retired opportunities route's successor), ICS parsing (the calendar carries the booth-sheet URL + Booth Sales Sheet (PDF) reference), the detail view's Download Booth PDF export, and the /show-sells/:showAndSellId/booth-sheet deep-link card. |
 | `FLOW-SS-05` | show-sell | Reschedule event & pre-start cancellation | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_reschedule_and_pre_start_cancellation` |  |
 | `FLOW-SS-06` | show-sell | Sale with time worked → finalize → auto reduction | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction` |  |
-| `FLOW-SS-07` | show-sell | Other payments, printable sheets, We Owe, cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation` | Printable-sheet content asserted in-browser (PRINT-02/03 anchors). |
+| `FLOW-SS-07` | show-sell | Other payments, printable sheets, We Owe, cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation` | Printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's Download Booth PDF action exports the landscape PDF. |
 | `FLOW-SS-08` | show-sell | Whole-event pool payment snapshot + rounding cent block | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block` |  |
 | `FLOW-SS-09` | show-sell | Reopen suspends credit, preserves stock, refinalizes | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_reopen_suspends_credit_preserves_stock_and_refinalizes` |  |
 | `FLOW-SS-10` | reports | Inventory list, council needs, and exports | **proven** | `test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports` |  |

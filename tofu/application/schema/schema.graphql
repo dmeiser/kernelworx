@@ -1298,6 +1298,12 @@ type ShowAndSellOpportunity {
   slots: [ShowAndSellSlot!]!
   """The caller's own signups for the event."""
   mySignups: [ParticipantSignup!]!
+  """Whether this event allows We Owe sales (used to format the booth sales sheet)."""
+  weOweEnabled: Boolean!
+  """The unit campaign's catalog products (name and price) for the booth sales sheet."""
+  catalogProducts: [CatalogProductSummary!]!
+  """The hosting unit's active payment methods for the booth sales sheet and QR sign."""
+  unitPaymentMethods: [UnitPaymentMethodSummary!]!
 }
 
 """The unit admin's schedule view for one Show & Sell event: the event itself, its inventory allocations, and every scout signup (admin-visible, not participant-safe)."""
@@ -1684,6 +1690,20 @@ type ScoutCampaignCreditSummary {
   version: Int!
   """The instant the summary was last modified, or null."""
   updatedAt: AWSDateTime
+}
+
+"""A catalog product as shown on the Show & Sell booth sales sheet: the product, its name, description, and price."""
+type CatalogProductSummary {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """A free-text description of the product, or null."""
+  description: String
+  """The product's unit price in integer cents."""
+  priceCents: Int!
+  """The display order of the product within the catalog."""
+  sortOrder: Int!
 }
 
 """A unit campaign's payment method as shown on the Show & Sell dataset: the method, its state, and whether a QR code is uploaded."""
@@ -3105,6 +3125,13 @@ type Query {
     """The payment method's ID."""
     paymentMethodId: ID!
   ): AWSURL
+  """Pre-signed GET URL for an active unit payment method's QR code, scoped to a caller with READ access to a seller campaign actively joined to that unit."""
+  participantPaymentMethodQrDownloadUrl(
+    """A seller campaign ID the caller has READ access to that is actively joined to the unit."""
+    campaignId: ID!
+    """The active payment method's ID."""
+    paymentMethodId: ID!
+  ): String
   """Resolve a unit campaign's join page data from its join code."""
   unitCampaignJoinInfo(
     """The unit campaign's join code."""

@@ -104,6 +104,9 @@ _OPPORTUNITY_KEYS = frozenset(
         "campaignName",
         "effectiveStatus",
         "mySignups",
+        "weOweEnabled",
+        "catalogProducts",
+        "unitPaymentMethods",
     }
 )
 _SIGNUP_KEYS = frozenset(
@@ -830,9 +833,10 @@ def _seed_admin_stack() -> None:
 
 
 def _seed_scout_stack() -> None:
-    """The scout-facing stack: no admin grant, plus campaign, guard, membership."""
+    """The scout-facing stack: no admin grant, plus campaign, guard, membership, and the catalog."""
     _seed_unit(with_grant=False)
     _seed_uc_row()
+    _seed_catalog()
     _seed_profile()
     _seed_campaign()
     _seed_guard()
@@ -913,17 +917,50 @@ class TestShowSellQueries:
         slot_start, slot_end = _pair(timedelta(days=1, hours=1), timedelta(days=1, hours=2))
         _seed_event(start_at, end_at, _slot_list(slot_start, slot_end, active_count=1))
         _seed_signup()
+        # A second, later event that carries the we-owe flag: the booth-sheet
+        # extras derive per event, while the catalog/products load rides ONE
+        # call for the whole list (the N+1 guard below).
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": "EVENT#event-2",
+                "showAndSellId": "event-2",
+                "unitId": UNIT,
+                "unitCampaignId": UC_ID,
+                "locationName": "North Field",
+                "startAt": _ts(timedelta(days=10)),
+                "endAt": _ts(timedelta(days=12)),
+                "status": "SCHEDULED",
+                "splitMethod": "EQUAL",
+                "weOweEnabled": True,
+                "slots": [],
+                "version": 1,
+            }
+        )
         api_calls.attach()
         opportunities = _ss_dispatch("scoutCampaignOpportunities", {"campaignId": "camp-1"})
-        assert opportunities[0]["showAndSellId"] == EVENT_ID
+        assert [opp["showAndSellId"] for opp in opportunities] == [EVENT_ID, "event-2"]
         assert opportunities[0]["campaignName"] == "Spring"
         assert opportunities[0]["unitDisplayName"] == "Pack 158"
         assert opportunities[0]["mySignups"][0]["status"] == "ACTIVE"
         assert set(opportunities[0]) == _OPPORTUNITY_KEYS, "the opportunity projection widened"
         assert set(opportunities[0]["mySignups"][0]) == _SIGNUP_KEYS, "the signup projection widened"
+        # The booth-sheet extras are populated and participant-safe: we-owe
+        # derives per event, the catalog products come from the unit campaign's
+        # catalog, and every exposed payment method is active.
+        assert opportunities[0]["weOweEnabled"] is False
+        assert opportunities[1]["weOweEnabled"] is True
+        assert [product["productName"] for product in opportunities[0]["catalogProducts"]] == ["Widget"]
+        assert opportunities[0]["catalogProducts"][0]["priceCents"] == PRICE_CENTS
+        assert opportunities[1]["catalogProducts"] == opportunities[0]["catalogProducts"]
+        assert opportunities[0]["unitPaymentMethods"], "the built-in methods must populate the sheet"
+        assert all(method["isActive"] for method in opportunities[0]["unitPaymentMethods"])
+        assert "BUILTIN#CASH" in [method["paymentMethodId"] for method in opportunities[0]["unitPaymentMethods"]]
         assert_within_show_sell_ops_role_scope(api_calls)
         assert_read_only_path(api_calls)
         assert ("Query", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
+        # The N+1 guard: two events still cost exactly ONE catalog GetItem.
+        assert api_calls.dynamodb_calls.count(("GetItem", CATALOGS_TABLE)) == 1
 
 
 class TestShowSellMutations:

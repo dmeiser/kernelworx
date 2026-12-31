@@ -14,6 +14,13 @@ export interface SignupIcsInput {
   startAt: string;
   endAt: string;
   generatedAt?: Date;
+  boothSheetUrl?: string | null;
+}
+
+/** Canonical clean-slash booth-sheet URL for an event (zero query strings). */
+export function buildBoothSheetUrl(origin: string, showAndSellId: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  return `${cleanOrigin}/show-sells/${encodeURIComponent(showAndSellId)}/booth-sheet`;
 }
 
 const PROD_ID = '-//KernelWorx//Show and Sell//EN';
@@ -94,6 +101,8 @@ const buildLocation = (input: SignupIcsInput): string => {
 const buildDescription = (input: SignupIcsInput): string => {
   const parts = [`Unit: ${input.unitDisplayName}`, `Campaign: ${input.campaignName}`];
   if (input.slotLabel) parts.push(`Slot: ${input.slotLabel}`);
+  const trimmedBoothUrl = (input.boothSheetUrl ?? '').trim();
+  if (trimmedBoothUrl) parts.push(`Booth Sales Sheet (PDF): ${trimmedBoothUrl}`);
   return escapeIcsText(parts.join('\n'));
 };
 
@@ -101,6 +110,7 @@ export function buildSignupIcs(input: SignupIcsInput): string {
   const uid =
     `show-and-sell-${cleanIdPart(input.showAndSellId)}-${cleanIdPart(input.slotId)}` +
     `-${cleanIdPart(input.profileId)}@kernelworx.org`;
+  const trimmedBoothUrl = (input.boothSheetUrl ?? '').trim();
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -115,6 +125,7 @@ export function buildSignupIcs(input: SignupIcsInput): string {
     `SUMMARY:${buildSummary(input)}`,
     `LOCATION:${buildLocation(input)}`,
     `DESCRIPTION:${buildDescription(input)}`,
+    ...(trimmedBoothUrl ? [`URL:${trimmedBoothUrl.replace(/[\r\n]+/g, '')}`] : []),
     'END:VEVENT',
     'END:VCALENDAR',
   ];

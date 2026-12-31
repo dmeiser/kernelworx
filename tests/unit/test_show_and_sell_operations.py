@@ -116,7 +116,11 @@ def _now_window() -> Tuple[str, str]:
 
 
 def _seed_metadata(
-    *, split_default: str = "TIME_WORKED", timezone: str = "America/Chicago", display_name: Optional[str] = None
+    *,
+    split_default: str = "TIME_WORKED",
+    timezone: str = "America/Chicago",
+    display_name: Optional[str] = None,
+    payment_methods: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Seed the unit's METADATA row (admin gate, split default, scout display fields)."""
     item: Dict[str, Any] = {
@@ -130,6 +134,8 @@ def _seed_metadata(
     }
     if display_name is not None:
         item["displayName"] = display_name
+    if payment_methods is not None:
+        item["paymentMethods"] = payment_methods
     tables.units.put_item(Item=item)
 
 
@@ -1001,6 +1007,47 @@ class TestScoutCampaignOpportunities:
         assert ops._unit_display_name({"unitType": "Pack", "unitNumber": 12}) == "Pack 12"
         assert ops._unit_display_name({"unitType": "Pack", "unitNumber": 12, "displayName": "   "}) == "Pack 12"
 
+    def test_inactive_payment_methods_are_never_exposed(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        # Re-put the METADATA row carrying one active and one archived custom
+        # method; the participant view must drop the archived one.
+        _seed_metadata(
+            payment_methods=[
+                {"paymentMethodId": "PM#venmo", "displayName": "Venmo", "isBuiltIn": False, "isActive": True},
+                {"paymentMethodId": "PM#archived", "displayName": "Old Zelle", "isBuiltIn": False, "isActive": False},
+            ]
+        )
+        _seed_seller_campaign()
+        _seed_join_guard()
+        _seed_event("evt-only")
+        opportunities = ops.scout_campaign_opportunities(_scout_input(), SUB)
+        exposed = [method["paymentMethodId"] for method in opportunities[0]["unitPaymentMethods"]]
+        # The built-ins ride along (always active); the custom active method
+        # rides along; the archived one never reaches a participant.
+        assert exposed == ["BUILTIN#CASH", "BUILTIN#CHECK", "BUILTIN#OTHER", "PM#venmo"]
+        assert all(method["isActive"] for method in opportunities[0]["unitPaymentMethods"])
+
+    def test_joined_campaign_without_events_reads_no_catalog(self, dynamodb_table: Any) -> None:
+        # The booth-sheet extras load only when an event actually renders: a
+        # joined campaign with no events answers [] without touching the
+        # catalog, even when the campaign's catalog row is missing.
+        _seed_metadata()
+        _seed_seller_campaign()
+        _seed_profile()
+        _seed_join_guard()
+        _seed_uc_row()  # catalogId points at a catalog that was never seeded
+        assert ops.scout_campaign_opportunities(_scout_input(), SUB) == []
+
+    def test_missing_catalog_for_an_eventful_campaign(self, dynamodb_table: Any) -> None:
+        _seed_metadata()
+        _seed_seller_campaign()
+        _seed_profile()
+        _seed_join_guard()
+        _seed_uc_row()
+        _seed_event("evt-catalog-gap")
+        error = _expect_app_error(ErrorCode.NOT_FOUND, lambda: ops.scout_campaign_opportunities(_scout_input(), SUB))
+        assert error.message == "Catalog not found"
+
     def test_live_and_include_past_views(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
         _seed_seller_campaign()
@@ -1033,11 +1080,51 @@ class TestScoutCampaignOpportunities:
             "campaignName",
             "effectiveStatus",
             "mySignups",
+            "weOweEnabled",
+            "catalogProducts",
+            "unitPaymentMethods",
         }
         assert opp["unitDisplayName"] == "Pack 12"
         assert opp["unitTimezone"] == "America/Chicago"
         assert opp["campaignName"] == "Spring Festival"  # the hosting unit campaign's name, not the seller's
         assert opp["effectiveStatus"] == "ACTIVE"
+        assert opp["weOweEnabled"] is False  # the seeded event carries no we-owe flag
+        # The booth-sheet extras: the catalog's two products (sorted by sortOrder,
+        # then name) and the unit's built-in payment methods only (the seeded
+        # METADATA row carries no custom methods).
+        assert opp["catalogProducts"] == [
+            {
+                "productId": OTHER_PRODUCT,
+                "productName": "Gadget",
+                "description": None,
+                "priceCents": 2500,
+                "sortOrder": 0,
+            },
+            {"productId": PRODUCT, "productName": "Widget", "description": None, "priceCents": 1500, "sortOrder": 0},
+        ]
+        assert opp["unitPaymentMethods"] == [
+            {
+                "paymentMethodId": "BUILTIN#CASH",
+                "displayName": "Cash",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+            {
+                "paymentMethodId": "BUILTIN#CHECK",
+                "displayName": "Check",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+            {
+                "paymentMethodId": "BUILTIN#OTHER",
+                "displayName": "Other",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+        ]
         assert opp["slots"] == [
             {
                 "slotId": "s1",

@@ -110,6 +110,12 @@ _OPPORTUNITY_FIELDS = frozenset(
         "campaignName",
         "effectiveStatus",
         "mySignups",
+        # The booth-sheet extras the shared projection always emits: we-owe
+        # derives from the event row, while the catalog products and the
+        # strictly-active payment methods load once per joined dataset.
+        "weOweEnabled",
+        "catalogProducts",
+        "unitPaymentMethods",
     }
 )
 _ORDER_LINE_FIELDS = frozenset(
@@ -249,24 +255,25 @@ def _patch_order_query_pages(
     return seen
 
 
-def _seed_metadata() -> None:
+def _seed_metadata(payment_methods: Optional[List[Dict[str, Any]]] = None) -> None:
     """The unit's METADATA row: every text field the admin bundle reads."""
-    tables.units.put_item(
-        Item={
-            "pk": f"UNIT#{UNIT}",
-            "sk": "METADATA",
-            "unitType": "Pack",
-            "unitNumber": 158,
-            "displayName": "Pack 158",
-            "city": "Springfield",
-            "state": "IL",
-            "splitDefault": "EQUAL",
-            "councilNeedBasis": "PHYSICAL_STOCK",
-            "timezone": "America/Chicago",
-            "adminCount": 1,
-            "version": 1,
-        }
-    )
+    item: Dict[str, Any] = {
+        "pk": f"UNIT#{UNIT}",
+        "sk": "METADATA",
+        "unitType": "Pack",
+        "unitNumber": 158,
+        "displayName": "Pack 158",
+        "city": "Springfield",
+        "state": "IL",
+        "splitDefault": "EQUAL",
+        "councilNeedBasis": "PHYSICAL_STOCK",
+        "timezone": "America/Chicago",
+        "adminCount": 1,
+        "version": 1,
+    }
+    if payment_methods is not None:
+        item["paymentMethods"] = payment_methods
+    tables.units.put_item(Item=item)
 
 
 def _seed_grant() -> None:
@@ -1273,7 +1280,13 @@ _SCOUT_FIELDS = frozenset(
 class TestScoutCampaignDataset:
     """The participant-safe scout dataset: the gates, the empty view, and the joined matrix."""
 
-    def _seed_scout_stack(self, *, credit_row: bool = True, metadata: bool = True) -> None:
+    def _seed_scout_stack(
+        self,
+        *,
+        credit_row: bool = True,
+        metadata: bool = True,
+        payment_methods: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
         """The seller campaign, its profile, the join guard, and the ledger matrix.
 
         The other scout's profile carries a seller name so the leakage guard
@@ -1284,7 +1297,7 @@ class TestScoutCampaignDataset:
         _seed_profile(PROFILE_P2, seller_name="Zeta Seller")
         _seed_join_guard()
         if metadata:
-            _seed_metadata()
+            _seed_metadata(payment_methods=payment_methods)
         _seed_uc_row()
         _seed_catalog()
         _seed_ledger_stack(credit_row=credit_row)
@@ -1630,6 +1643,52 @@ class TestScoutCampaignDataset:
         assert scopes[1]["withScoutQty"] == 2
         assert type(scopes[1]["withScoutQty"]) is int
         assert scopes[1]["updatedAt"] == SEED_TS
+        _assert_no_leakage(result)
+
+    def test_joined_booth_sheet_extras(self, dynamodb_table: Any) -> None:
+        """The joined opportunities carry the booth-sheet extras the shared
+        ShowAndSellOpportunity fragment advertises: the unit campaign's catalog
+        products, the hosting unit's strictly-active payment methods, and the
+        per-event we-owe flag."""
+        self._seed_scout_stack(
+            payment_methods=[
+                {"paymentMethodId": "PM#active", "displayName": "Active Method", "isActive": True},
+                {"paymentMethodId": "PM#inactive", "displayName": "Inactive Method", "isActive": False},
+            ]
+        )
+        result = ops.scout_campaign_dataset({"campaignId": CAMPAIGN_ID}, SELLER_SUB)
+        opportunities = result["opportunities"]
+        assert len(opportunities) == 3
+        for opportunity in opportunities:
+            catalog_products = [
+                (product["productName"], product["priceCents"]) for product in opportunity["catalogProducts"]
+            ]
+            assert catalog_products == [("Alpha", 100), ("Gadget", 2500), ("Widget", 1500)]
+            method_ids = [method["paymentMethodId"] for method in opportunity["unitPaymentMethods"]]
+            assert all(method["isActive"] for method in opportunity["unitPaymentMethods"])
+            assert "PM#inactive" not in method_ids, "an inactive method must never ride the sheet"
+            assert "PM#active" in method_ids
+            assert "BUILTIN#CASH" in method_ids
+            assert opportunity["weOweEnabled"] is True
+        _assert_no_leakage(result)
+
+    def test_joined_without_events(self, dynamodb_table: Any) -> None:
+        """A joined campaign whose ledger partition carries no events answers empty
+        opportunities: the early return skips the catalog and payment-method reads."""
+        _seed_campaign_row(PROFILE_P1, CAMPAIGN_ID)
+        _seed_profile(PROFILE_P1)
+        _seed_join_guard()
+        _seed_metadata()
+        _seed_uc_row()
+        _seed_catalog()
+        result = ops.scout_campaign_dataset({"campaignId": CAMPAIGN_ID}, SELLER_SUB)
+        assert result["isJoinedToUnitCampaign"] is True
+        assert result["unitId"] == UNIT
+        assert result["opportunities"] == []
+        assert result["commitments"] == []
+        assert result["pendingAllocations"] == []
+        assert result["approvedCredits"] == []
+        assert result["custodyScopes"] == []
         _assert_no_leakage(result)
 
     def test_joined_without_credit_row(self, dynamodb_table: Any) -> None:

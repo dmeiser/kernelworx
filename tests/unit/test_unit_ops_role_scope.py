@@ -262,7 +262,15 @@ def _seed_uc_row_and_pointer() -> None:
 
 # The router's query fields take their arguments at the top level; every other
 # field is a mutation whose payload rides under "input".
-_QUERY_FIELDS = frozenset({"myUnits", "unit", "unitPaymentMethodQrDownloadUrl", "unitCampaignJoinInfo"})
+_QUERY_FIELDS = frozenset(
+    {
+        "myUnits",
+        "unit",
+        "unitPaymentMethodQrDownloadUrl",
+        "participantPaymentMethodQrDownloadUrl",
+        "unitCampaignJoinInfo",
+    }
+)
 
 
 def _event(field: str, arguments: Dict[str, Any], sub: str = SUB) -> Dict[str, Any]:
@@ -402,6 +410,46 @@ class TestPaymentConfirm:
         assert ("DeleteObject", upload_key) in api_calls.s3_calls
         assert ("UpdateItem", UNITS_TABLE) in api_calls.dynamodb_calls
         assert ("PutItem", UNITS_TABLE) in api_calls.dynamodb_calls
+
+
+class TestParticipantQrDownload:
+    """The participant-scoped QR download stays inside the role's read grants.
+
+    The path proves profile READ access (a keyed profiles GetItem), resolves
+    the seller campaign through the campaignId-index GSI (a campaigns Query --
+    the join grant's read half), reads the join guard and the unit METADATA
+    (units GetItems), and pre-signs the attachment URL client-side: no S3 API
+    call is recorded, and nothing writes.
+    """
+
+    def test_participant_qr_download_stays_in_scope(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        sha = hashlib.sha256(PNG_BYTES).hexdigest()
+        attach_key = rules.build_unit_qr_attachment_key(UNIT, PM_ID, sha, "png", "attach-uid")
+        _seed_unit(
+            methods=[
+                {
+                    "paymentMethodId": PM_ID,
+                    "displayName": "Venmo",
+                    "isBuiltIn": False,
+                    "isActive": True,
+                    "qrCodeS3Key": attach_key,
+                    "version": 1,
+                }
+            ]
+        )
+        tables.campaigns.put_item(Item={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID, "campaignName": "Camp"})
+        tables.profiles.put_item(Item={"ownerAccountId": DB_CALLER, "profileId": PROFILE_ID})
+        tables.units.put_item(Item={"pk": f"CAMPAIGN_JOIN#{CAMPAIGN_ID}", "sk": "GUARD", "activeUnitCampaignId": UC_ID})
+        api_calls.attach()
+        url = _dispatch("participantPaymentMethodQrDownloadUrl", {"campaignId": "camp-1", "paymentMethodId": PM_ID})
+        assert str(url).startswith("https://")
+        assert_within_unit_ops_role_scope(api_calls)
+        assert not api_calls.s3_calls, "pre-signing is client-side; no S3 API call may ride along"
+        writes = {op for op, _ in api_calls.dynamodb_calls if op not in READ_ONLY_ACTIONS}
+        assert not writes, f"the participant QR download issued writes: {writes}"
+        assert ("Query", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
+        assert ("GetItem", PROFILES_TABLE) in api_calls.dynamodb_calls
+        assert ("GetItem", UNITS_TABLE) in api_calls.dynamodb_calls
 
 
 class TestJoinAndRemove:

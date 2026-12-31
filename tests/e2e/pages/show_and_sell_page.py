@@ -14,7 +14,10 @@ multi-surface pattern of :mod:`tests.e2e.pages.units_page`:
   ``/show-sells/:showAndSellId`` (``ScoutOpportunitiesPage.tsx``) — compact
   event summary cards (an available-slots summary chip plus per-kid signup
   chips) that drill into a detail view rendering every slot with per-kid
-  sign-up, cancellation, and the ``.ics`` calendar download.
+  sign-up, cancellation, the ``.ics`` calendar download, and the landscape
+  booth PDF (the detail view's *Download Booth PDF* action plus the
+  ``/show-sells/:showAndSellId/booth-sheet`` deep-link card the calendar
+  invite lands on).
 
 Selector notes:
 
@@ -66,6 +69,7 @@ from .base_page import BasePage
 _ROW_TIMEOUT_MS: int = 10_000
 _DIALOG_TIMEOUT_MS: int = 10_000
 _SETTLE_TIMEOUT_MS: int = 15_000
+_DOWNLOAD_TIMEOUT_MS: int = 30_000
 
 
 def _graphql_response_for(operation: str) -> Callable:
@@ -194,11 +198,18 @@ class ShowAndSellPage(BasePage):
     _SIGNED_UP_CHIP: str = "Signed Up"
     _FULL_CHIP: str = "Full"
     _DOWNLOAD_BTN: str = "Download Calendar (.ics)"
+    _DOWNLOAD_BOOTH_PDF_BTN: str = "Download Booth PDF"
     _SIGN_UP_BTN: str = "Sign Up"
     _CANCEL_SIGNUP_BTN_OPPORTUNITY: str = "Cancel Signup"
     _NO_OPPORTUNITIES: str = "No Show & Sell opportunities available right now."
     _VIEW_SLOTS_BTN: str = "View Slots"
     _BACK_TO_SELLS_BTN: str = "Back to Show & Sells"
+
+    # Booth-sheet deep link (``/show-sells/:showAndSellId/booth-sheet``):
+    # the highlighted landscape-PDF card the calendar invite lands on; the
+    # page fires a one-shot auto-download of the PDF on load.
+    _BOOTH_SHEET_BANNER_ID: str = "booth-sheet-banner"
+    _BOOTH_SHEET_HEADING: str = "Booth Sales Sheet (Landscape PDF)"
 
     def __init__(self, page: Page, unit_timezone: str = DEFAULT_UNIT_TIMEZONE) -> None:
         """Store the Playwright Page instance and the unit's timezone.
@@ -1009,6 +1020,42 @@ class ShowAndSellPage(BasePage):
         # normalizes them to LF), which the ICS parser splits on.
         text = Path(download.path()).read_bytes().decode("utf-8")
         return download.suggested_filename, text
+
+    def download_booth_pdf_from_opportunity(self) -> tuple[str, bytes]:
+        """Download the detail view's landscape booth PDF and read it back.
+
+        Clicks the ``/show-sells/:showAndSellId`` detail view's *Download
+        Booth PDF* action (the event-level export beside the calendar
+        download) and reads the downloaded file's bytes.
+
+        Returns:
+            Tuple of the browser-suggested filename and the PDF bytes (a
+            real PDF starts with ``%PDF-``).
+        """
+        button = self.page.get_by_role("button", name=self._DOWNLOAD_BOOTH_PDF_BTN, exact=True).first
+        expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        with self.page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as download_info:
+            button.click()
+        download = download_info.value
+        return download.suggested_filename, Path(download.path()).read_bytes()
+
+    def goto_booth_sheet(self, show_and_sell_id: str) -> None:
+        """Navigate to the event's booth-sheet deep link and await its banner.
+
+        ``/show-sells/:showAndSellId/booth-sheet`` — the URL the calendar
+        invite carries — renders the highlighted *Booth Sales Sheet
+        (Landscape PDF)* card and fires a one-shot auto-download of the PDF
+        on load; Playwright accepts the unhandled download without blocking
+        the navigation, so no download waiter is armed here.
+
+        Args:
+            show_and_sell_id: The event's id (bare, as decoded from the
+                detail-view URL).
+        """
+        enc_event = urllib.parse.quote(show_and_sell_id, safe="")
+        self.navigate(f"/show-sells/{enc_event}/booth-sheet")
+        banner = self.page.get_by_test_id(self._BOOTH_SHEET_BANNER_ID)
+        expect(banner).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     def toggle_include_past(self) -> None:
         """Toggle the *Include past Show & Sells* switch and await the refetch.

@@ -1080,7 +1080,7 @@ class TestOpportunityProjection:
         "confirmedByAccountId",
     )
 
-    def test_projects_exactly_the_thirteen_opportunity_keys(self):
+    def test_projects_exactly_the_sixteen_opportunity_keys(self):
         event = {
             "showAndSellId": EVENT_ID,
             "unitId": "UNIT#1",
@@ -1090,6 +1090,7 @@ class TestOpportunityProjection:
             "startAt": EVENT_START,
             "endAt": EVENT_END,
             "slots": [{"slotId": SLOT_ID}],
+            "weOweEnabled": True,
             "stock": 5,
             "allocations": [{"productId": PRODUCT_ID}],
             "sales": 3,
@@ -1106,6 +1107,8 @@ class TestOpportunityProjection:
             campaign_name="January Campaign",
             effective_status="ACTIVE",
             my_signups=[{"slotId": SLOT_ID, "status": "CONFIRMED"}],
+            catalog_products=[{"productId": PRODUCT_ID, "productName": "Widget", "priceCents": 1500}],
+            unit_payment_methods=[{"paymentMethodId": "BUILTIN#CASH", "displayName": "Cash", "isActive": True}],
         )
         assert set(projected) == {
             "showAndSellId",
@@ -1121,6 +1124,9 @@ class TestOpportunityProjection:
             "effectiveStatus",
             "slots",
             "mySignups",
+            "weOweEnabled",
+            "catalogProducts",
+            "unitPaymentMethods",
         }
         assert projected["showAndSellId"] == EVENT_ID
         assert projected["unitDisplayName"] == "Downtown Kitchen"
@@ -1128,8 +1134,44 @@ class TestOpportunityProjection:
         assert projected["campaignName"] == "January Campaign"
         assert projected["effectiveStatus"] == "ACTIVE"
         assert projected["mySignups"] == [{"slotId": SLOT_ID, "status": "CONFIRMED"}]
+        assert projected["weOweEnabled"] is True
+        assert projected["catalogProducts"] == [{"productId": PRODUCT_ID, "productName": "Widget", "priceCents": 1500}]
+        assert projected["unitPaymentMethods"] == [
+            {"paymentMethodId": "BUILTIN#CASH", "displayName": "Cash", "isActive": True}
+        ]
         for field in self.FORBIDDEN:
             assert field not in projected
+
+    def test_booth_sheet_extras_default_to_empty_and_copy_the_loaded_rows(self):
+        bare = sas.project_show_and_sell_opportunity(
+            {"weOweEnabled": True},
+            unit_display_name="Downtown Kitchen",
+            unit_timezone="America/New_York",
+            campaign_name="January Campaign",
+            effective_status="SCHEDULED",
+            my_signups=[],
+        )
+        assert bare["weOweEnabled"] is True
+        assert bare["catalogProducts"] == []
+        assert bare["unitPaymentMethods"] == []
+        products = [{"productId": PRODUCT_ID, "productName": "Widget", "priceCents": 1500}]
+        methods = [{"paymentMethodId": "PM#1", "displayName": "Venmo", "isActive": True}]
+        loaded = sas.project_show_and_sell_opportunity(
+            {},
+            unit_display_name="Downtown Kitchen",
+            unit_timezone="America/New_York",
+            campaign_name="January Campaign",
+            effective_status="SCHEDULED",
+            my_signups=[],
+            catalog_products=products,
+            unit_payment_methods=methods,
+        )
+        assert loaded["weOweEnabled"] is False  # the event row lacks the flag
+        assert loaded["catalogProducts"] == products
+        assert loaded["unitPaymentMethods"] == methods
+        # The projection copies the lists: the caller's rows are never aliased.
+        assert loaded["catalogProducts"] is not products
+        assert loaded["unitPaymentMethods"] is not methods
 
     def test_missing_event_fields_project_as_none_keys(self):
         projected = sas.project_show_and_sell_opportunity(
@@ -1140,6 +1182,9 @@ class TestOpportunityProjection:
             effective_status="SCHEDULED",
             my_signups=[],
         )
-        assert len(projected) == 13
+        assert len(projected) == 16
         assert projected["effectiveStatus"] == "SCHEDULED"
         assert projected["locationName"] is None
+        assert projected["weOweEnabled"] is False
+        assert projected["catalogProducts"] == []
+        assert projected["unitPaymentMethods"] == []

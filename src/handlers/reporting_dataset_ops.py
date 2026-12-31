@@ -233,14 +233,33 @@ def _signup_projections(rows: Rows) -> Rows:
     return [ss_rules.project_participant_signup(row) for row in coerced]
 
 
-def _opportunity_views(events: Rows, by_event: Dict[str, Rows], display: str, tz: str, uc_name: str, now: str) -> Rows:
+def _opportunity_views(
+    events: Rows,
+    by_event: Dict[str, Rows],
+    display: str,
+    tz: str,
+    uc_name: str,
+    now: str,
+    catalog_id: str,
+    unit_id: str,
+    meta: Row,
+) -> Rows:
     """The caller's opportunities, one per event, in the events' start-time order."""
+    if not events:
+        return []
+    # The booth-sheet extras load ONCE per call, never once per event: the unit
+    # campaign's catalog products, and the hosting unit's STRICTLY ACTIVE payment
+    # methods -- a participant must never see an inactive or archived method on
+    # the sales sheet or the QR sign.
+    catalog_products = dataset._product_views(catalog_id)
+    active_methods = [m for m in dataset._unit_payment_methods_summary(meta, unit_id) if m["isActive"]]
     views: Rows = []
     for row in events:
         slots = [store._slot_view(slot) for slot in row.get("slots") or []]
         signups = _signup_projections(by_event.get(str(row.get("showAndSellId", "")), []))
         kw: Row = {"unit_display_name": display, "unit_timezone": tz, "campaign_name": uc_name}
         kw.update({"effective_status": store._effective_status(row, now), "my_signups": signups})
+        kw.update({"catalog_products": catalog_products, "unit_payment_methods": active_methods})
         views.append(ss_rules.project_show_and_sell_opportunity({**row, "slots": slots}, **kw))
     return views
 
@@ -379,7 +398,8 @@ def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     unit_id, uc_sk = campaign._split_unit_campaign_id(uc_id)
     uc_row = campaign._load_unit_campaign(unit_id, uc_sk)
     meta, pk = _unit_metadata(unit_id), inventory_rules.ledger_pk(uc_id)
-    names = ledger._catalog_products(str(uc_row.get("catalogId", "")))
+    catalog_id = str(uc_row.get("catalogId", ""))
+    names = ledger._catalog_products(catalog_id)
     display, tz = dataset._unit_display_name(meta), str(meta.get("timezone", ""))
     events = _participant_events(pk)
     by_event = _own_active_signups_by_event(pk, profile_id, db_campaign_id)
@@ -392,7 +412,9 @@ def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     view["unitCampaignName"] = str(uc_row.get("campaignName", ""))
     active_credits = _approved_credit_views(events, credit_row)
     active_scopes = _custody_scope_views(_own_custody_rows(pk, profile_id, db_campaign_id), names)
-    view["opportunities"] = _opportunity_views(events, by_event, display, tz, str(uc_row.get("campaignName", "")), now)
+    view["opportunities"] = _opportunity_views(
+        events, by_event, display, tz, str(uc_row.get("campaignName", "")), now, catalog_id, unit_id, meta
+    )
     view["commitments"] = _commitment_views(events, by_event, display, tz)
     view["pendingAllocations"] = _pending_allocation_views(events, by_event, now)
     _recovery_merge(view, _profile_ledger_rows(profile_id, pk), db_campaign_id, active_credits, active_scopes)

@@ -30,7 +30,7 @@ import {
 } from '@mui/material';
 import { formatCents } from '../../lib/money';
 import { downloadTableCsv, downloadWorkbookXlsx } from '../../lib/reportExport';
-import { downloadSignupIcs } from '../../lib/buildSignupIcs';
+import { buildBoothSheetUrl, downloadSignupIcs } from '../../lib/buildSignupIcs';
 import type { SignupIcsInput } from '../../lib/buildSignupIcs';
 import { buildScoutCampaignReport, commitmentSlotCell } from '../../lib/reports/buildScoutCampaignReport';
 import { formatPrintTimestamp } from '../../lib/printSheets';
@@ -150,7 +150,12 @@ function commitmentRows(commitments: ScoutCommitment[], timeZone: string): (stri
   ]);
 }
 
-/** Assemble the .ics payload for one commitment, from the scout's own dataset. */
+/**
+ * Assemble the .ics payload for one commitment, from the scout's own dataset.
+ * The payload also carries the booth sales sheet link for this event, so a
+ * calendar invite downloaded from Scout Reports points straight at
+ * `/show-sells/:showAndSellId/booth-sheet` (the same link the PDF export uses).
+ */
 function buildCommitmentIcsInput(commitment: ScoutCommitment, dataset: ScoutCampaignDatasetInput): SignupIcsInput {
   return {
     showAndSellId: commitment.showAndSellId,
@@ -164,6 +169,7 @@ function buildCommitmentIcsInput(commitment: ScoutCommitment, dataset: ScoutCamp
     slotLabel: commitment.slotLabel,
     startAt: commitment.startAt,
     endAt: commitment.endAt,
+    boothSheetUrl: buildBoothSheetUrl(window.location.origin, commitment.showAndSellId),
   };
 }
 

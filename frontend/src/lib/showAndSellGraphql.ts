@@ -139,7 +139,7 @@ export const PARTICIPANT_SIGNUP_FRAGMENT = gql`
   }
 `;
 
-/** A participant-safe Show & Sell opportunity with its slots and the caller's own signups. */
+/** A participant-safe Show & Sell opportunity with its slots, catalog, payment methods, and the caller's own signups. */
 export const SHOW_AND_SELL_OPPORTUNITY_FRAGMENT = gql`
   ${SHOW_AND_SELL_SLOT_FRAGMENT}
   ${PARTICIPANT_SIGNUP_FRAGMENT}
@@ -155,6 +155,20 @@ export const SHOW_AND_SELL_OPPORTUNITY_FRAGMENT = gql`
     startAt
     endAt
     effectiveStatus
+    weOweEnabled
+    catalogProducts {
+      productId
+      productName
+      priceCents
+      sortOrder
+    }
+    unitPaymentMethods {
+      paymentMethodId
+      displayName
+      isBuiltIn
+      isActive
+      hasQrCode
+    }
     slots {
       ...ShowAndSellSlotFields
     }
