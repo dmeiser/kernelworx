@@ -439,18 +439,17 @@ def _participant_route_matrix(sc: ShowSellScenario, event_id: str, slot_id: str)
         ("v1", "GET", f"/api/v1/show-and-sells/campaigns/{cid_seg}/opportunities", None),
         ("v1", "POST", f"/api/v1/show-and-sells/{eid_seg}/slots/{sid_seg}/signups", {"profileId": sc.inv.profile_id}),
         ("v1", "DELETE", f"/api/v1/show-and-sells/{eid_seg}/slots/{sid_seg}/signups/{pid_seg}", None),
-        ("ui", "GET", f"/api/ui/show-and-sells/campaigns/{cid_seg}/opportunities", None),
         (
             "ui",
             "POST",
-            f"/api/ui/show-and-sells/campaigns/{cid_seg}/opportunities/{eid_seg}/slots/{sid_seg}/signup",
-            {},
+            f"/api/ui/show-and-sells/hub/{eid_seg}/slots/{sid_seg}/signup",
+            {"profileId": sc.inv.profile_id},
         ),
         (
             "ui",
             "POST",
-            f"/api/ui/show-and-sells/campaigns/{cid_seg}/opportunities/{eid_seg}/slots/{sid_seg}/cancel",
-            {},
+            f"/api/ui/show-and-sells/hub/{eid_seg}/slots/{sid_seg}/cancel",
+            {"profileId": sc.inv.profile_id},
         ),
     ]
 
@@ -487,9 +486,9 @@ def _participant_route_matrix(sc: ShowSellScenario, event_id: str, slot_id: str)
     "POST /api/ui/show-and-sells/we-owe/{weOweId}/reserve",
     "POST /api/ui/show-and-sells/we-owe/{weOweId}/release",
     "POST /api/ui/show-and-sells/we-owe/{weOweId}/fulfill",
-    "GET /api/ui/show-and-sells/campaigns/{campaignId}/opportunities",
-    "POST /api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/signup",
-    "POST /api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/cancel",
+    "GET /api/ui/show-and-sells/hub/{showAndSellId}",
+    "POST /api/ui/show-and-sells/hub/{showAndSellId}/slots/{slotId}/signup",
+    "POST /api/ui/show-and-sells/hub/{showAndSellId}/slots/{slotId}/cancel",
     "GET /api/ui/show-and-sells/{showAndSellId}/shell",
     "GET /api/ui/show-and-sells/{showAndSellId}/slots",
     "POST /api/ui/show-and-sells/{showAndSellId}/settings",
@@ -592,7 +591,7 @@ def test_show_and_sell_auth_csrf_tenancy_read_collab_and_redaction(
         sale_at=sale_at,
     )
     participant_routes = _participant_route_matrix(sc, active_eid, active_slot_id)
-    assert len(admin_routes) + len(participant_routes) == 51
+    assert len(admin_routes) + len(participant_routes) == 50
 
     for tier, method, path, payload in (*admin_routes, *participant_routes):
         anon = _send_tiered(ctx, tier, method, path, payload=payload)
@@ -618,7 +617,7 @@ def test_show_and_sell_auth_csrf_tenancy_read_collab_and_redaction(
             else:
                 assert denied.body["errorCode"] == "NOT_FOUND", denied.raw
 
-    # READ collaborator denied 403 on participant opportunities and signup/cancel (REST v1 + HTMX UI).
+    # READ collaborator denied 403 on v1 opportunities and HTMX UI hub signup/cancel.
     for tier, method, path, payload in participant_routes:
         denied_read = _send_tiered(ctx, tier, method, path, token=read_collab.id_token, payload=payload)
         assert denied_read.status == 403, f"READ collab {method} {path} -> {denied_read.status}: {denied_read.raw}"
@@ -1599,7 +1598,7 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
     ui_get_paths = (
         (f"/api/ui/show-and-sells/unit-campaigns/{uc_seg}", sc.inv.owner.id_token),
         (f"/api/ui/show-and-sells/unit-campaigns/{uc_seg}/we-owe", sc.inv.owner.id_token),
-        (f"/api/ui/show-and-sells/campaigns/{_seg(sc.inv.campaign_id)}/opportunities", sc.inv.scout_parent.id_token),
+        ("/api/ui/show-and-sells/hub", sc.inv.scout_parent.id_token),
         (f"/api/ui/show-and-sells/{eid_seg}/shell", sc.inv.owner.id_token),
         (f"/api/ui/show-and-sells/{eid_seg}/slots", sc.inv.owner.id_token),
         (f"/api/ui/show-and-sells/{eid_seg}/allocations", sc.inv.owner.id_token),
@@ -1616,7 +1615,7 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
             assert "\\u003cscript\\u003ealert(1)\\u003c/script\\u003e" in html_resp.raw, (
                 f"Expected JSON-escaped XSS payload on {path}"
             )
-        elif path.endswith(("/unit-campaigns/" + uc_seg, "/we-owe", "/opportunities", "/shell", "/slots", "/sales")):
+        elif path.endswith(("/unit-campaigns/" + uc_seg, "/we-owe", "/hub", "/shell", "/slots", "/sales")):
             assert XSS_ESCAPED in html_resp.raw, f"Expected escaped XSS payload on {path}"
 
     # Cancel future event cleanly before startAt.
@@ -1783,8 +1782,7 @@ def test_wave1_sec1_uniform_404_pre_lookup_and_removed_member_cancel(ctx: ShowAn
     prof_b = ctx.create_profile(unit_b_parent, seller_name="Unit B Scout")
     pid_b = str(prof_b["profileId"])
     ctx.track_profile_commits(pid_b)
-    mem_b = ctx.join_scout(unit_b_parent, str(uc_b["joinCode"]), pid_b)
-    cid_b = str(mem_b["campaignId"])
+    ctx.join_scout(unit_b_parent, str(uc_b["joinCode"]), pid_b)
 
     ev_a = ctx.create_event(
         sc.inv.owner,
@@ -1827,40 +1825,46 @@ def test_wave1_sec1_uniform_404_pre_lookup_and_removed_member_cancel(ctx: ShowAn
         assert v1_cancel.status == 404, v1_cancel.raw
         assert v1_cancel.body["message"] == "Show & Sell event not found", v1_cancel.raw
 
-    # UI opportunities: unauthorized campaignId -> 404 "Campaign not found"; cross-Unit event -> 404 uniform message.
-    unauth_opps = _form_request(
+    # UI hub: unrelated Unit B parent gets uniform HTML 404 on drill-in and uniform 404 on signup/cancel.
+    unauth_hub = _form_request(
         ctx,
         "GET",
-        f"/api/ui/show-and-sells/campaigns/{_seg(sc.inv.campaign_id)}/opportunities",
+        f"/api/ui/show-and-sells/hub/{_seg(eid_a)}",
         token=unit_b_parent.id_token,
         htmx=False,
     )
-    assert unauth_opps.status == 404, unauth_opps.raw
-    assert unauth_opps.body["message"] == "Campaign not found", unauth_opps.raw
+    assert unauth_hub.status == 404, unauth_hub.raw
+    assert unauth_hub.headers.get("x-kw-swap-404") == "1", unauth_hub.headers
+    missing_hub = _form_request(
+        ctx,
+        "GET",
+        "/api/ui/show-and-sells/hub/EVENT%2300000000-0000-0000-0000-000000000000",
+        token=unit_b_parent.id_token,
+        htmx=False,
+    )
+    assert missing_hub.status == 404 and missing_hub.raw == unauth_hub.raw, missing_hub.raw
 
     for suffix in ("signup", "cancel"):
-        unauth_camp = _form_request(
+        unauth_participant = _form_request(
             ctx,
             "POST",
-            f"/api/ui/show-and-sells/campaigns/{_seg(sc.inv.campaign_id)}"
-            f"/opportunities/{_seg(eid_a)}/slots/{_seg(slot_a)}/{suffix}",
+            f"/api/ui/show-and-sells/hub/{_seg(eid_a)}/slots/{_seg(slot_a)}/{suffix}",
             token=unit_b_parent.id_token,
-            form={},
+            form={"profileId": pid_b},
             htmx=False,
         )
-        assert unauth_camp.status == 404, unauth_camp.raw
-        assert unauth_camp.body["message"] == "Campaign not found", unauth_camp.raw
+        assert unauth_participant.status == 404, unauth_participant.raw
+        assert unauth_participant.body["message"] == "Show & Sell event not found", unauth_participant.raw
 
-        cross_uc_ev = _form_request(
+        cross_unit_profile = _form_request(
             ctx,
             "POST",
-            f"/api/ui/show-and-sells/campaigns/{_seg(cid_b)}/opportunities/{_seg(eid_a)}/slots/{_seg(slot_a)}/{suffix}",
+            f"/api/ui/show-and-sells/hub/{_seg(eid_a)}/slots/{_seg(slot_a)}/{suffix}",
             token=unit_b_parent.id_token,
-            form={},
+            form={"profileId": sc.scout_b_profile_id},
             htmx=False,
         )
-        assert cross_uc_ev.status == 404, cross_uc_ev.raw
-        assert cross_uc_ev.body["message"] == "Show & Sell event not found", cross_uc_ev.raw
+        assert cross_unit_profile.status == 404, cross_unit_profile.raw
 
     # REMOVED member calling cancel gets 403.
     member_row = ctx.table("units").get_item(
@@ -2569,6 +2573,171 @@ def test_ui_show_and_sells_hub_anonymous_401_and_authenticated_200(ctx: ShowAndS
         _assert_html_ok(ok)
         _assert_no_store(ok)
         assert f'data-include-past="{past_flag}"' in ok.raw, ok.raw[:500]
+
+
+def test_show_and_sell_hub_aggregation_read_share_and_self_service_windows(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario(seller_a="Hub Owner Scout", seller_b="Hub Write Scout")
+    inv = sc.inv
+    parent = inv.scout_parent
+    tag = uuid.uuid4().hex[:8]
+
+    ctx.share_profile(sc.scout_b_parent, sc.scout_b_profile_id, parent, ["WRITE"])
+    uc2 = ctx.create_unit_campaign(inv.owner, inv.unit_id, inv.catalog_id)
+    uc2_id = str(uc2["unitCampaignId"])
+    read_owner = ctx.make_user()
+    prof_r = ctx.create_profile(read_owner, seller_name="Hub Read Scout")
+    pid_r = str(prof_r["profileId"])
+    ctx.track_profile_commits(pid_r)
+    ctx.join_scout(read_owner, str(uc2["joinCode"]), pid_r)
+    ctx.share_profile(read_owner, pid_r, parent, ["READ"])
+
+    ev_active = ctx.create_event(
+        inv.owner,
+        inv.uc_id,
+        location_name=f"Hub Active {tag}",
+        start_at=_iso_offset(-1),
+        end_at=_iso_offset(4),
+        product_ids=[inv.product_id],
+        slots=[
+            {
+                "label": "Started Shift",
+                "startAt": _iso_offset(-1),
+                "endAt": _iso_offset(1),
+                "capacity": 5,
+            },
+            {
+                "label": "Future Shift",
+                "startAt": _iso_offset(1),
+                "endAt": _iso_offset(2),
+                "capacity": 5,
+            },
+        ],
+    )
+    eid_active = str(ev_active["showAndSellId"])
+    future_sid = next(str(s["slotId"]) for s in ev_active["slots"] if s["label"] == "Future Shift")
+    started_sid = next(str(s["slotId"]) for s in ev_active["slots"] if s["label"] == "Started Shift")
+
+    ev_uc2 = ctx.create_event(
+        inv.owner,
+        uc2_id,
+        location_name=f"Hub ReadUC {tag}",
+        start_at=_iso_offset(2),
+        end_at=_iso_offset(4),
+        product_ids=[inv.product_id],
+    )
+    eid_uc2 = str(ev_uc2["showAndSellId"])
+    sid_uc2 = str(ev_uc2["slots"][0]["slotId"])
+
+    ctx.create_event(
+        inv.owner,
+        inv.uc_id,
+        location_name=f"Hub Past {tag}",
+        start_at=_iso_offset(-30),
+        end_at=_iso_offset(-26),
+        product_ids=[inv.product_id],
+    )
+    ev_canc = ctx.create_event(
+        inv.owner,
+        inv.uc_id,
+        location_name=f"Hub Cancelled {tag}",
+        start_at=_iso_offset(48),
+        end_at=_iso_offset(50),
+        product_ids=[inv.product_id],
+    )
+    eid_canc = str(ev_canc["showAndSellId"])
+    cancelled = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid_canc)}/cancel",
+        token=inv.owner.id_token,
+        body={"expectedVersion": 1, "reason": "Storm cancellation"},
+    )
+    assert cancelled.status == 200 and cancelled.body["event"]["status"] == "CANCELLED", cancelled.raw
+
+    # Parent hub list aggregates UC1 (OWNER + WRITE profiles) and UC2 (READ-only share profile).
+    hub_up = _form_request(ctx, "GET", "/api/ui/show-and-sells/hub", token=parent.id_token)
+    _assert_html_ok(hub_up)
+    _assert_no_store(hub_up)
+    assert 'data-include-past="false"' in hub_up.raw
+    assert f'data-testid="hub-event-{eid_active.split("#", 1)[1]}"' in hub_up.raw
+    assert f'data-testid="hub-event-{eid_uc2.split("#", 1)[1]}"' in hub_up.raw
+    assert f"Hub Past {tag}" not in hub_up.raw and f"Hub Cancelled {tag}" not in hub_up.raw
+
+    hub_past = _form_request(ctx, "GET", "/api/ui/show-and-sells/hub?past=1", token=parent.id_token)
+    _assert_html_ok(hub_past)
+    _assert_no_store(hub_past)
+    assert 'data-include-past="true"' in hub_past.raw
+    assert f"Hub Past {tag}" in hub_past.raw and f"Hub Active {tag}" in hub_past.raw
+    assert f"Hub Cancelled {tag}" not in hub_past.raw
+
+    # Drill-in uniform 404 for unrelated outsider, CANCELLED event, and nonexistent event.
+    outsider = ctx.make_user()
+    out_resp = _form_request(ctx, "GET", f"/api/ui/show-and-sells/hub/{_seg(eid_active)}", token=outsider.id_token)
+    _assert_html_ok(out_resp, status=404)
+    assert out_resp.headers.get("x-kw-swap-404") == "1", out_resp.headers
+
+    canc_resp = _form_request(ctx, "GET", f"/api/ui/show-and-sells/hub/{_seg(eid_canc)}", token=parent.id_token)
+    _assert_html_ok(canc_resp, status=404)
+    assert canc_resp.headers.get("x-kw-swap-404") == "1", canc_resp.headers
+    assert canc_resp.raw == out_resp.raw
+
+    missing_resp = _form_request(
+        ctx,
+        "GET",
+        f"/api/ui/show-and-sells/hub/{_seg('EVENT#00000000-0000-0000-0000-000000000000')}",
+        token=parent.id_token,
+    )
+    _assert_html_ok(missing_resp, status=404)
+    assert missing_resp.raw == out_resp.raw
+
+    # READ-share sees ICS button for their signed-up profile, but cannot signup or cancel even with CSRF headers.
+    pre_signup = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid_uc2)}/slots/{_seg(sid_uc2)}/signups",
+        token=inv.owner.id_token,
+        body={"profileId": pid_r},
+    )
+    assert pre_signup.status == 201, pre_signup.raw
+
+    read_view = _form_request(ctx, "GET", f"/api/ui/show-and-sells/hub/{_seg(eid_uc2)}", token=parent.id_token)
+    _assert_html_ok(read_view)
+    _assert_no_store(read_view)
+    assert "<kw-ics-button" in read_view.raw and f'data-profile-id="{pid_r}"' in read_view.raw
+
+    for action in ("signup", "cancel"):
+        action_url = f"/api/ui/show-and-sells/hub/{_seg(eid_uc2)}/slots/{_seg(sid_uc2)}/{action}"
+        no_csrf = ctx.request("POST", action_url, token=parent.id_token, body={"profileId": pid_r}, csrf=False)
+        assert no_csrf.status == 403 and no_csrf.body["message"] == "Missing CSRF header", no_csrf.raw
+
+        denied = ctx.request("POST", action_url, token=parent.id_token, body={"profileId": pid_r})
+        assert denied.status == 403 and denied.body["errorCode"] == "FORBIDDEN", denied.raw
+        assert denied.body["message"] != "Missing CSRF header", denied.raw
+
+    # OWNER and WRITE shares signup and cancel on ACTIVE event's future slot (slot.startAt > now).
+    future_base = f"/api/ui/show-and-sells/hub/{_seg(eid_active)}/slots/{_seg(future_sid)}"
+    for pid in (inv.profile_id, sc.scout_b_profile_id):
+        su = ctx.request("POST", f"{future_base}/signup", token=parent.id_token, body={"profileId": pid})
+        assert su.status == 200, su.raw
+        assert "<kw-ics-button" in su.raw and f'data-profile-id="{pid}"' in su.raw
+    for pid in (inv.profile_id, sc.scout_b_profile_id):
+        ca = ctx.request("POST", f"{future_base}/cancel", token=parent.id_token, body={"profileId": pid})
+        assert ca.status == 200, ca.raw
+
+    # Started slot (slot.startAt <= now) fails 409 on participant signup and cancel.
+    started_base = f"/api/ui/show-and-sells/hub/{_seg(eid_active)}/slots/{_seg(started_sid)}"
+    st_su = ctx.request("POST", f"{started_base}/signup", token=parent.id_token, body={"profileId": inv.profile_id})
+    assert st_su.status == 409 and st_su.body["errorCode"] == "CONFLICT", st_su.raw
+    assert st_su.body["error"]["details"]["subcode"] == "SLOT_ALREADY_STARTED", st_su.raw
+
+    admin_su = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid_active)}/slots/{_seg(started_sid)}/signups",
+        token=inv.owner.id_token,
+        body={"profileId": inv.profile_id},
+    )
+    assert admin_su.status == 201, admin_su.raw
+    st_ca = ctx.request("POST", f"{started_base}/cancel", token=parent.id_token, body={"profileId": inv.profile_id})
+    assert st_ca.status == 409 and st_ca.body["errorCode"] == "CONFLICT", st_ca.raw
+    assert st_ca.body["error"]["details"]["subcode"] == "EVENT_ALREADY_STARTED", st_ca.raw
 
 
 def _scout_commit_row(ledger: Any, profile_id: str, event_id: str, slot_id: str | None = None) -> dict[str, Any] | None:

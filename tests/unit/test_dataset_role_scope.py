@@ -12,18 +12,24 @@ import pytest
 from moto import mock_aws
 
 from src.handlers import rest_datasets
+from src.storage import unit_ledger as ledger
 from src.utils.dynamodb import reset_dynamodb_resource
 from tests.unit.table_schemas import TABLE_NAMES, get_all_table_schemas
 from tests.unit.test_rest_datasets import (
     ADMIN_SUB,
+    CAT_ID,
     CID_1,
     CID_GUARDED,
     CID_SOLO,
     EID,
     OWNER_SUB,
+    P_CHOC,
+    PID_1,
     READER_SUB,
     STRANGER_SUB,
     UC_PK,
+    UNIT2_PK,
+    UNIT_PK,
     WRITER_SUB,
     _seed_all,
 )
@@ -246,6 +252,155 @@ def _order_lines_page_event(uc_id: str, limit: str, token: str) -> dict[str, Any
             "authorizer": {"claims": {"sub": ADMIN_SUB, "token_use": "id", "mfa": False}},
         },
     }
+
+
+def _invoke_full(
+    method: str,
+    path: str,
+    *,
+    sub: str = ADMIN_SUB,
+    query: dict[str, str] | None = None,
+    htmx: bool = False,
+) -> dict[str, Any]:
+    headers: dict[str, str] = {"content-type": "application/json"}
+    if htmx:
+        headers["hx-request"] = "true"
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "headers": headers,
+        "queryStringParameters": query or {},
+        "body": "",
+        "requestContext": {
+            "requestId": "req-ds-scope-extra",
+            "authorizer": {"claims": {"sub": sub, "token_use": "id", "mfa": False}},
+        },
+    }
+    return dict(rest_datasets.lambda_handler(event, None))
+
+
+def test_cross_partition_scout_dataset_and_campaign_reports_hub_role_scope(
+    aws_env: Any, recorder: DynamoDbAndS3CallRecorder
+) -> None:
+    uc_hist = "UC#uc-ds-hist-scope"
+    eid_hist = "EVENT#ev-ds-hist-scope"
+    ledger_table = aws_env.Table(TABLE_NAMES["unit_campaign_ledger"])
+    aws_env.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": uc_hist,
+            "sk": "METADATA",
+            "unitCampaignId": uc_hist,
+            "unitId": UNIT2_PK,
+            "campaignName": "Winter 2025",
+            "campaignYear": 2025,
+            "catalogId": CAT_ID,
+            "isActive": False,
+            "version": 1,
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": uc_hist,
+            "sk": eid_hist,
+            "showAndSellId": eid_hist,
+            "unitId": UNIT2_PK,
+            "unitCampaignId": uc_hist,
+            "locationName": "Winter Booth",
+            "startAt": "2025-12-10T15:00:00Z",
+            "endAt": "2025-12-10T18:00:00Z",
+            "status": "FINALIZED",
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": uc_hist,
+            "sk": ledger.credit_summary_sk(CID_1),
+            "campaignId": CID_1,
+            "profileId": PID_1,
+            "approvedAmountCents": 2500,
+            "byShowAndSellId": {eid_hist: {"amountCents": 2500, "actualMinutes": 60}},
+            "version": 1,
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": uc_hist,
+            "sk": ledger.custody_sk(PID_1, P_CHOC),
+            "profileId": PID_1,
+            "unitCampaignId": uc_hist,
+            "campaignId": CID_1,
+            "productId": P_CHOC,
+            "withScoutQty": 6,
+            "version": 1,
+        }
+    )
+
+    recorder.attach()
+    enc_cid = quote(CID_1, safe="")
+    scout_resp = _invoke_full("GET", f"/api/v1/datasets/scout-campaigns/{enc_cid}/dataset", sub=OWNER_SUB)
+    assert int(scout_resp["statusCode"]) == 200, scout_resp["body"]
+    scout_body = json.loads(scout_resp["body"])
+    assert scout_body["creditSummary"]["approvedAmountCents"] == 1500 + 2500
+    assert eid_hist in scout_body["creditSummary"]["byShowAndSellId"]
+    custody = scout_body["custody"]
+    assert len(custody) == 3
+    hist_custody = [c for c in custody if c["unitCampaignId"] == uc_hist and c["productId"] == P_CHOC]
+    assert len(hist_custody) == 1 and hist_custody[0]["withScoutQty"] == 6
+
+    hub_unit = _invoke_full("GET", "/api/ui/datasets/campaign-reports", sub=ADMIN_SUB, htmx=True)
+    assert int(hub_unit["statusCode"]) == 200, hub_unit["body"]
+    assert 'data-mode="unit"' in hub_unit["body"] and 'data-kw-replace-url="/campaign-reports/unit/' in hub_unit["body"]
+
+    hub_scout = _invoke_full("GET", "/api/ui/datasets/campaign-reports", sub=OWNER_SUB, htmx=True)
+    assert int(hub_scout["statusCode"]) == 200, hub_scout["body"]
+    assert (
+        'data-mode="scout"' in hub_scout["body"]
+        and 'data-kw-replace-url="/campaign-reports/scout/' in hub_scout["body"]
+    )
+
+    unauthorized_probes = [
+        _invoke_full(
+            "GET",
+            "/api/ui/datasets/campaign-reports",
+            sub=OWNER_SUB,
+            query={"mode": "unit", "unitId": UNIT_PK},
+            htmx=True,
+        ),
+        _invoke_full(
+            "GET",
+            "/api/ui/datasets/campaign-reports",
+            sub=OWNER_SUB,
+            query={"mode": "unit", "unitCampaignId": UC_PK},
+            htmx=True,
+        ),
+        _invoke_full(
+            "GET",
+            "/api/ui/datasets/campaign-reports",
+            sub=ADMIN_SUB,
+            query={"mode": "scout", "profileId": PID_1},
+            htmx=True,
+        ),
+        _invoke_full(
+            "GET",
+            "/api/ui/datasets/campaign-reports",
+            sub=ADMIN_SUB,
+            query={"mode": "scout", "campaignId": CID_1},
+            htmx=True,
+        ),
+    ]
+    for resp in unauthorized_probes:
+        assert int(resp["statusCode"]) == 404
+        assert "kw-campaign-reports-not-found" in resp["body"]
+
+    assert recorder.dynamodb_calls and recorder.dynamodb_checks
+    botocore_ops = {op for op, _ in recorder.dynamodb_calls}
+    assert botocore_ops <= ALLOWED_BOTOCORE_OPS
+    assert all(act != "dynamodb:Scan" for act, _ in recorder.dynamodb_checks)
+    assert any("profileId-sk-index" in resource for _, resource in recorder.dynamodb_checks)
+    declared_table_names = {TABLE_NAMES[k] for k in EXPECTED_DATASET_TABLE_KEYS}
+    assert {table for _, table in recorder.dynamodb_calls} <= declared_table_names
+    assert recorder.s3_checks == [] and recorder.s3_prefixes == []
+    assert_within_role_scope(ROLE_LABEL, recorder)
 
 
 def test_dataset_role_scope_verifier_rejects_forbidden_operations(

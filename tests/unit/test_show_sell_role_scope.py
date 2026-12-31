@@ -67,12 +67,19 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> DynamoDbAndS3CallRecorder:
     return DynamoDbAndS3CallRecorder(monkeypatch)
 
 
-def _event(method: str, path: str, *, sub: str = ADMIN_SUB, body: Any = None) -> dict[str, Any]:
+def _event(
+    method: str,
+    path: str,
+    *,
+    sub: str = ADMIN_SUB,
+    body: Any = None,
+    query: dict[str, str] | None = None,
+) -> dict[str, Any]:
     return {
         "httpMethod": method,
         "path": path,
         "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
-        "queryStringParameters": {},
+        "queryStringParameters": dict(query or {}),
         "body": json.dumps(body) if body is not None else "",
         "requestContext": {
             "requestId": "req-ss-scope",
@@ -524,8 +531,15 @@ def test_v1_routes_stay_within_lambda_show_sell_ops_execution(
     assert_within_role_scope("lambda_show_sell_ops_execution", recorder)
 
 
-def _ui_invoke(method: str, path: str, *, sub: str = ADMIN_SUB, body: Any = None) -> int:
-    ev = _event(method, path, sub=sub, body=body)
+def _ui_invoke(
+    method: str,
+    path: str,
+    *,
+    sub: str = ADMIN_SUB,
+    body: Any = None,
+    query: dict[str, str] | None = None,
+) -> int:
+    ev = _event(method, path, sub=sub, body=body, query=query)
     ev["headers"]["hx-request"] = "true"
     resp = rest_show_and_sell.lambda_handler(ev, None)
     return int(resp["statusCode"])
@@ -620,26 +634,29 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
         == 200
     )
 
-    # 3-5. Opportunities list, signup, cancel (participant)
-    assert _ui_invoke("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP}/opportunities", sub=PARENT_SUB) == 200
+    # 3-7. Hub list (upcoming + past), detail, signup, cancel (participant)
+    assert _ui_invoke("GET", "/api/ui/show-and-sells/hub", sub=PARENT_SUB) == 200
+    assert _ui_invoke("GET", "/api/ui/show-and-sells/hub", sub=PARENT_SUB, query={"past": "1"}) == 200
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/hub/{enc_e1}", sub=PARENT_SUB) == 200
     assert (
         _ui_invoke(
             "POST",
-            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP}/opportunities/{enc_e1}/slots/SLOT%23ui1/signup",
+            f"/api/ui/show-and-sells/hub/{enc_e1}/slots/SLOT%23ui1/signup",
             sub=PARENT_SUB,
-            body={},
+            body={"profileId": PROFILE_1},
         )
         == 200
     )
     assert (
         _ui_invoke(
             "POST",
-            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP}/opportunities/{enc_e1}/slots/SLOT%23ui1/cancel",
+            f"/api/ui/show-and-sells/hub/{enc_e1}/slots/SLOT%23ui1/cancel",
             sub=PARENT_SUB,
+            body={"profileId": PROFILE_1},
         )
         == 200
     )
-    # 6-12. Shell, slots GET, settings, slots PUT, admin signup, admin cancel signup, event cancel
+    # 8-14. Shell, slots GET, settings, slots PUT, admin signup, admin cancel signup, event cancel
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/shell") == 200
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/slots") == 200
     assert (
@@ -695,7 +712,7 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
         _ui_invoke("POST", f"/api/ui/show-and-sells/{enc_e2}/cancel", body={"expectedVersion": 4, "reason": "Rain"})
         == 200
     )
-    # 13-14. Allocations GET & POST
+    # 15-16. Allocations GET & POST
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/allocations") == 200
     assert (
         _ui_invoke(
@@ -708,7 +725,7 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
         )
         == 200
     )
-    # 15. Work confirmation (ACTIVE window)
+    # 17. Work confirmation (ACTIVE window)
     clock[0] = datetime(2026, 10, 10, 16, 0, tzinfo=UTC)
     assert (
         _ui_invoke(
@@ -732,11 +749,11 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
     )
     assert st == 201
     enc_w1 = quote(sale_resp["createdWeOwe"][0]["weOweId"], safe="")
-    # 16-18. Sales, Print, Finalization GET
+    # 18-20. Sales, Print, Finalization GET
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/sales") == 200
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/print") == 200
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/finalization") == 200
-    # 19-22. We Owe GET, reserve, release, fulfill
+    # 21-24. We Owe GET, reserve, release, fulfill
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}/we-owe") == 200
     assert (
         _ui_invoke(

@@ -5,6 +5,7 @@ import base64
 import json
 import re
 import urllib.parse
+import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -809,4 +810,240 @@ def test_datasets_campaign_reports_hub_anonymous_401_and_authenticated_200(ctx: 
     authed = _form_request(ctx, "GET", path, token=viewer.id_token)
     _assert_html_ok(authed)
     _assert_no_store(authed)
-    assert 'id="kw-campaign-reports-stub"' in authed.raw, authed.raw[:500]
+    assert 'id="kw-campaign-reports-hub"' in authed.raw, authed.raw[:500]
+
+
+def test_datasets_scout_cross_partition_recovery_after_removal_and_pii_redaction(ctx: DatasetLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    inv = sc.inv
+    ctx.receive_stock(inv.owner, inv.uc_id, inv.product_id, 10)
+    issue_a = ctx.request(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{_seg(inv.uc_id)}/custody/issue",
+        token=inv.owner.id_token,
+        body={
+            "profileId": inv.profile_id,
+            "productId": inv.product_id,
+            "quantity": 3,
+            "expectedBalanceVersion": 1,
+            "expectedCustodyVersion": 0,
+        },
+    )
+    assert issue_a.status == 201, issue_a.raw
+
+    event = ctx.create_event(
+        inv.owner,
+        inv.uc_id,
+        location_name="Recovery Credit Booth",
+        start_at=_iso_offset(-4),
+        end_at=_iso_offset(-1),
+        product_ids=[inv.product_id],
+        we_owe_enabled=True,
+    )
+    eid = str(event["showAndSellId"])
+    slot_id = str(event["slots"][0]["slotId"])
+    ctx.allocate(inv.owner, eid, inv.product_id, 4)
+    ctx.signup_and_work(inv.owner, eid, slot_id, inv.profile_id, 60)
+    ctx.add_sale(
+        inv.owner,
+        eid,
+        inv.product_id,
+        immediate_qty=1,
+        we_owe_qty=2,
+        buyer_name="We Owe Buyer Name",
+        buyer_phone="3035550166",
+        buyer_email="we-owe-secret@example.com",
+    )
+    ctx.finalize_event(
+        inv.owner,
+        inv.uc_id,
+        eid,
+        [{"productId": inv.product_id, "actualReturnQty": 1, "varianceReason": "Missing booth boxes"}],
+        actual_cash_cents=1500,
+    )
+    own_order = ctx.create_order(
+        inv.scout_parent,
+        inv.campaign_id,
+        [{"productId": inv.product_id, "quantity": 2}],
+        customerName="Secret Door Customer",
+        customerPhone="3035550177",
+        customerAddress={"street": "123 Private Lane", "city": "Denver", "state": "CO", "zipCode": "80202"},
+        notes="gate code 9911",
+        orderDate="2026-10-15",
+    )
+
+    scout_url = f"/api/v1/datasets/scout-campaigns/{_seg(inv.campaign_id)}/dataset"
+    baseline = ctx.request("GET", scout_url, token=inv.scout_parent.id_token)
+    assert baseline.status == 200, baseline.raw
+    base_credit = int(baseline.body["creditSummary"]["approvedAmountCents"])
+    assert base_credit > 0 and baseline.body["creditSummary"]["byShowAndSellId"], baseline.raw
+    base_custody = list(baseline.body["custody"])
+    assert not [c for c in base_custody if c["productId"] == inv.second_product_id], base_custody
+
+    # Seed a second historical UC partition with cross-partition CREDIT_SUMMARY# and positive CUSTODY# rows.
+    uc2 = ctx.create_unit_campaign(inv.owner, inv.unit_id, inv.catalog_id)
+    uc2_id = str(uc2["unitCampaignId"])
+    hist_eid = f"EVENT#{uuid.uuid4().hex}"
+    hist_cents = 2500
+    ledger = ctx.ledger_table()
+    ledger.put_item(
+        Item={
+            "pk": uc2_id,
+            "sk": hist_eid,
+            "showAndSellId": hist_eid,
+            "unitId": inv.unit_id,
+            "unitCampaignId": uc2_id,
+            "locationName": "Historical Recovery Booth",
+            "startAt": _iso_offset(-40),
+            "endAt": _iso_offset(-38),
+            "status": "FINALIZED",
+            "version": 1,
+        }
+    )
+    ledger.put_item(
+        Item={
+            "pk": uc2_id,
+            "sk": f"CREDIT_SUMMARY#{inv.campaign_id}",
+            "campaignId": inv.campaign_id,
+            "profileId": inv.profile_id,
+            "unitCampaignId": uc2_id,
+            "approvedAmountCents": hist_cents,
+            "byShowAndSellId": {hist_eid: {"amountCents": hist_cents, "actualMinutes": 50}},
+            "version": 1,
+        }
+    )
+    ledger.put_item(
+        Item={
+            "pk": uc2_id,
+            "sk": f"CUSTODY#{inv.profile_id}#{inv.second_product_id}",
+            "profileId": inv.profile_id,
+            "unitCampaignId": uc2_id,
+            "campaignId": inv.campaign_id,
+            "productId": inv.second_product_id,
+            "withScoutQty": 7,
+            "version": 1,
+        }
+    )
+
+    expected_cents = base_credit + hist_cents
+    active_custody_before = sorted(
+        (c["productId"], int(c["withScoutQty"])) for c in base_custody if c["unitCampaignId"] == inv.uc_id
+    )
+
+    def _merged_ok(resp: Any) -> bool:
+        if resp.status != 200 or not resp.body.get("creditSummary"):
+            return False
+        body = resp.body
+        if int(body["creditSummary"]["approvedAmountCents"]) != expected_cents:
+            return False
+        hist_cust = [
+            c for c in body["custody"] if c["unitCampaignId"] == uc2_id and c["productId"] == inv.second_product_id
+        ]
+        return len(hist_cust) == 1 and int(hist_cust[0]["withScoutQty"]) == 7
+
+    while_active = _eventually(
+        lambda: ctx.request("GET", scout_url, token=inv.scout_parent.id_token),
+        _merged_ok,
+        timeout=10.0,
+    )
+    assert _merged_ok(while_active), while_active.raw
+    assert hist_eid in while_active.body["creditSummary"]["byShowAndSellId"]
+    assert len(while_active.body["custody"]) == len(base_custody) + 1
+    active_custody_now = sorted(
+        (c["productId"], int(c["withScoutQty"]))
+        for c in while_active.body["custody"]
+        if c["unitCampaignId"] == inv.uc_id
+    )
+    assert active_custody_now == active_custody_before, (active_custody_now, active_custody_before)
+
+    # Remove Scout from Unit Campaign, then confirm cross-partition recovery persists without double-counting.
+    member_row = ctx.table("units").get_item(
+        Key={"pk": inv.uc_id, "sk": f"MEMBER#{inv.profile_id}"}, ConsistentRead=True
+    )["Item"]
+    removed = ctx.request(
+        "DELETE",
+        f"/api/v1/units/{_seg(inv.unit_id)}/campaigns/{_seg(inv.uc_id)}/members/{_seg(inv.profile_id)}",
+        token=inv.owner.id_token,
+        body={"expectedVersion": int(member_row["version"])},
+    )
+    assert removed.status == 200 and removed.body["status"] == "REMOVED", removed.raw
+
+    post_removal = _eventually(
+        lambda: ctx.request("GET", scout_url, token=inv.scout_parent.id_token),
+        _merged_ok,
+        timeout=10.0,
+    )
+    assert _merged_ok(post_removal), post_removal.raw
+    body = post_removal.body
+    assert int(body["creditSummary"]["approvedAmountCents"]) == expected_cents
+    assert len(body["custody"]) == len(base_custody) + 1
+    active_custody_after = sorted(
+        (c["productId"], int(c["withScoutQty"])) for c in body["custody"] if c["unitCampaignId"] == inv.uc_id
+    )
+    assert active_custody_after == active_custody_before
+
+    # Zero customer PII in Scout dataset orders.
+    assert body["orders"], body
+    own_ids = {str(o["orderId"]) for o in body["orders"]}
+    assert str(own_order["orderId"]) in own_ids, body["orders"]
+    _assert_no_pii_in_json(
+        body["orders"],
+        frozenset({"customerName", "customerPhone", "customerEmail", "customerAddress", "notes"}),
+        ("secret door customer", "3035550177", "123 private lane", "gate code 9911"),
+    )
+
+    # Zero buyerPhone/buyerEmail in Unit and Event dataset weOwe.
+    for we_owe_url in (
+        f"/api/v1/datasets/unit-campaigns/{_seg(inv.uc_id)}/dataset",
+        f"/api/v1/datasets/show-and-sells/{_seg(eid)}/dataset",
+    ):
+        ds = ctx.request("GET", we_owe_url, token=inv.owner.id_token)
+        assert ds.status == 200, ds.raw
+        assert isinstance(ds.body.get("weOwe"), list) and ds.body["weOwe"], ds.raw
+        _assert_no_pii_in_json(
+            ds.body["weOwe"],
+            frozenset({"buyerPhone", "buyerEmail"}),
+            ("3035550166", "we-owe-secret@example.com"),
+        )
+
+
+def test_datasets_campaign_reports_hub_smart_defaults_and_unauthorized_ids(ctx: DatasetLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    inv = sc.inv
+
+    admin_default = _form_request(ctx, "GET", "/api/ui/datasets/campaign-reports", token=inv.owner.id_token)
+    _assert_html_ok(admin_default)
+    _assert_no_store(admin_default)
+    assert 'data-mode="unit"' in admin_default.raw, admin_default.raw[:500]
+    assert 'data-kw-replace-url="/campaign-reports/unit/' in admin_default.raw, admin_default.raw[:500]
+
+    scout_default = _form_request(ctx, "GET", "/api/ui/datasets/campaign-reports", token=inv.scout_parent.id_token)
+    _assert_html_ok(scout_default)
+    _assert_no_store(scout_default)
+    assert 'data-mode="scout"' in scout_default.raw, scout_default.raw[:500]
+    assert 'data-kw-replace-url="/campaign-reports/scout/' in scout_default.raw, scout_default.raw[:500]
+
+    unauthorized_urls = (
+        (
+            f"/api/ui/datasets/campaign-reports?mode=unit&unitId={_seg(inv.unit_id)}",
+            inv.scout_parent.id_token,
+        ),
+        (
+            f"/api/ui/datasets/campaign-reports?mode=unit&unitCampaignId={_seg(inv.uc_id)}",
+            inv.scout_parent.id_token,
+        ),
+        (
+            f"/api/ui/datasets/campaign-reports?mode=scout&profileId={_seg(inv.profile_id)}",
+            inv.owner.id_token,
+        ),
+        (
+            f"/api/ui/datasets/campaign-reports?mode=scout&campaignId={_seg(inv.campaign_id)}",
+            inv.owner.id_token,
+        ),
+    )
+    for url, token in unauthorized_urls:
+        resp = _form_request(ctx, "GET", url, token=token)
+        assert resp.status == 404, f"{url} -> {resp.status}: {resp.raw}"
+        assert resp.headers.get("x-kw-swap-404") == "1", resp.headers
+        assert 'id="kw-campaign-reports-not-found"' in resp.raw, resp.raw[:500]
+        assert "no-store" in resp.headers.get("cache-control", ""), resp.headers
