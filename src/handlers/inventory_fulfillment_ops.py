@@ -75,11 +75,17 @@ def _optional_expected_version(raw: Any, label: str) -> int | None:
     return inv_d.validate_expected_version(raw, label=label)
 
 
+def _claim_text(claims: Mapping[str, Any], key: str) -> str:
+    value = claims.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _actor_label(req: HttpRequest) -> str:
     # Read identity from Cognito claims directly so this role needs zero accounts-table access.
-    email = req.claims.get("email")
-    if isinstance(email, str) and email.strip():
-        return email.strip()
+    full_name = f"{_claim_text(req.claims, 'given_name')} {_claim_text(req.claims, 'family_name')}".strip()
+    for candidate in (full_name, _claim_text(req.claims, "name"), _claim_text(req.claims, "email")):
+        if candidate:
+            return candidate
     return str(req.caller_account_id)
 
 

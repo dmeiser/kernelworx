@@ -920,8 +920,15 @@ def test_hub_detail_slots_ics_permissions_and_orphans(monkeypatch: pytest.Monkey
     root = soup.select_one("#kw-hub-event-detail")
     assert root is not None and root.get("data-testid") == "ss-hub-detail-page"
     assert soup.select_one("kw-hub-header, .kw-hub-header") is not None
+    assert soup.select_one("div.kw-breadcrumbs") is None
     back = soup.select_one('a[data-nav="/show-sells"]')
     assert back is not None and back["href"] == "/show-sells"
+    assert back.get("aria-label") == "Back to Show & Sells"
+    assert back.get("role", "link") == "link"
+    title_row_el = soup.select_one(".kw-hub-detail__title-row")
+    assert title_row_el is not None and back.find_parent("div") is title_row_el
+    assert back.find_next_sibling("h1") is not None
+    assert back.select_one("svg") is not None
     assert "Secret Plaza Booth" in soup.get_text(" ", strip=True)
     assert "Pack 42 Denver" in soup.get_text(" ", strip=True) and "Fall Sale" in soup.get_text(" ", strip=True)
     assert "100 Main St" in soup.get_text(" ", strip=True)
@@ -962,7 +969,10 @@ def test_hub_detail_slots_ics_permissions_and_orphans(monkeypatch: pytest.Monkey
     for row, (pid, can_write, exp_min) in zip(
         scout_rows, ((SCOUT_1, True, 75), (SCOUT_2, True, 0), (SCOUT_4, False, 0)), strict=True
     ):
-        actions_row = row.select_one("div.kw-row.kw-row--sm")
+        identity_row = row.select_one("div.kw-row.kw-row--sm.kw-hub-scout-row__identity")
+        assert identity_row is not None
+        assert identity_row.select_one(".kw-body1") is not None
+        actions_row = row.select_one("div.kw-row.kw-row--sm.kw-hub-scout-row__actions")
         assert actions_row is not None
         ics = row.select_one("kw-ics-button")
         assert ics is not None and ics.find_parent("div", class_="kw-row") is actions_row
@@ -3607,3 +3617,44 @@ def test_hub_helper_defensive_branch_unit_tests(monkeypatch: pytest.MonkeyPatch)
     assert orow["slotId"] == "" and orow["canCancel"] is True
     olist = uiss._hub_orphan_signups([{"profileId": "P1"}], set(), "SCHEDULED", scope)
     assert len(olist) == 1
+
+
+def test_event_shell_back_label_and_edit_dialog_date_row_layout() -> None:
+    from src.utils.jinja import _default_env, render_template
+
+    unit = {"unitId": "UNIT#u-1", "displayName": "Pack 1"}
+    campaign = {"unitCampaignId": "UC#uc-1", "campaignName": "Fall", "campaignYear": 2026}
+    event = {
+        "showAndSellId": "EVENT#ev-1",
+        "locationName": "Library",
+        "statusClass": "active",
+        "status": "ACTIVE",
+        "friendlyStatus": "Active",
+    }
+    html = render_template(
+        "show_and_sell/event_shell.html",
+        unit=unit,
+        campaign=campaign,
+        event=event,
+        active_tab="overview",
+        tabs=[{"key": "overview", "label": "Overview", "nav_url": "/show-sells/ev-1"}],
+        oob=False,
+    )
+    soup = BeautifulSoup(html, "html.parser")
+    back = soup.select_one("#kw-ss-shell-header button.kw-page-header__back")
+    assert back is not None and back.get_text(strip=True) == "Back"
+    assert back.get("aria-label") == "Back to Show & Sell events"
+    assert back.get("data-nav") == "/units/u-1/campaigns/uc-1/show-sells"
+
+    module = _default_env.get_template("show_and_sell/event_shell.html").module
+    dialogs_html = module.ss_event_dialogs("#panel", lambda: "idem-key", "America/Denver")
+    form = BeautifulSoup(dialogs_html, "html.parser").select_one("#kw-ss-edit-dialog form")
+    assert form is not None
+    grid = form.select_one("div.kw-unit-form-grid")
+    assert grid is not None
+    grid_ids = [inp.get("id") for inp in grid.select("input")]
+    assert grid_ids == ["kw-ss-edit-start-time", "kw-ss-edit-end-time"]
+    date_input = form.select_one("#kw-ss-edit-date")
+    date_field = date_input.find_parent("div", class_="kw-field")
+    assert date_field is not None and date_field.find_parent("div", class_="kw-unit-form-grid") is None
+    assert date_field.find_next_sibling("div", class_="kw-unit-form-grid") is grid

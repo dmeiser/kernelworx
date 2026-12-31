@@ -2356,3 +2356,22 @@ def test_reversal_with_zero_expected_version_condition_branch() -> None:
         body={"expectedFulfillmentVersion": 0, "reason": "Zero version reversal"},
     )
     assert st == 200 and res["order"]["fulfillmentVersion"] == 1
+
+
+@pytest.mark.parametrize(
+    ("claims", "expected"),
+    [
+        ({"given_name": " Alex ", "family_name": " Rivera ", "name": "Other Name", "email": "a@b.c"}, "Alex Rivera"),
+        ({"given_name": "Alex", "email": "a@b.c"}, "Alex"),
+        ({"family_name": "Rivera", "email": "a@b.c"}, "Rivera"),
+        ({"given_name": " ", "family_name": None, "name": " Full Name ", "email": "a@b.c"}, "Full Name"),
+        ({"name": "  ", "email": " email@example.com "}, "email@example.com"),
+        ({"given_name": 123, "family_name": ["x"], "name": 456, "email": "   "}, "ACCOUNT#actor-acct"),
+        ({}, "ACCOUNT#actor-acct"),
+    ],
+)
+def test_inventory_actor_label_prefers_cognito_name_claims(claims: dict[str, Any], expected: str) -> None:
+    from types import SimpleNamespace
+
+    req = SimpleNamespace(claims=claims, caller_account_id="ACCOUNT#actor-acct")
+    assert inventory_fulfillment_ops._actor_label(req) == expected  # type: ignore[arg-type]

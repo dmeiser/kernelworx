@@ -108,10 +108,18 @@ def require_caller_id(req: HttpRequest) -> str:
     return req.caller_account_id
 
 
+def _claim_text(claims: Mapping[str, Any], key: str) -> str:
+    value = claims.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
 def actor_label(req: HttpRequest) -> str:
     # Read from Cognito claims directly so this role needs zero accounts-table reads.
-    email = req.claims.get("email")
-    return email.strip() if isinstance(email, str) and email.strip() else str(req.caller_account_id)
+    full_name = f"{_claim_text(req.claims, 'given_name')} {_claim_text(req.claims, 'family_name')}".strip()
+    for candidate in (full_name, _claim_text(req.claims, "name"), _claim_text(req.claims, "email")):
+        if candidate:
+            return candidate
+    return str(req.caller_account_id)
 
 
 def _copy_opt(target: dict[str, Any], source: Mapping[str, Any], keys: Sequence[str]) -> dict[str, Any]:

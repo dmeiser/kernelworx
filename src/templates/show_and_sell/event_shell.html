@@ -16,6 +16,7 @@
     event.locationName,
     subtitle=event.get('headerSubtitle') or event.get('address') or ('Split: ' ~ event.get('splitMethod', 'EQUAL')),
     back_href='/units/' ~ unit_enc ~ '/campaigns/' ~ uc_enc ~ '/show-sells',
+    back_label='Back',
     back_aria_label='Back to Show & Sell events'
   ) %}
     <span class="kw-status-chip kw-status-chip--{{ event.statusClass }}">{{ event.get('friendlyStatus') or event.status }}</span>
@@ -68,13 +69,13 @@
         <input id="kw-ss-edit-address" class="kw-input" type="text" name="address" maxlength="500">
       </div>
     </div>
-    <div class="kw-unit-form-grid">
-      <div class="kw-field">
-        <label class="kw-label" for="kw-ss-edit-date">Date</label>
-        <div class="kw-input-box">
-          <input id="kw-ss-edit-date" class="kw-input" type="date" name="date" required>
-        </div>
+    <div class="kw-field">
+      <label class="kw-label" for="kw-ss-edit-date">Date</label>
+      <div class="kw-input-box">
+        <input id="kw-ss-edit-date" class="kw-input" type="date" name="date" required>
       </div>
+    </div>
+    <div class="kw-unit-form-grid">
       <div class="kw-field">
         <label class="kw-label" for="kw-ss-edit-start-time">Start</label>
         <div class="kw-input-box">

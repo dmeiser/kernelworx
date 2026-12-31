@@ -86,6 +86,12 @@ LOCAL_USER_SPECS = (
     UserSpec("admin", ADMIN_EMAIL, LOCAL_PASSWORD, "LOCAL_ADMIN_PASSWORD", is_admin=True, with_totp=True),
 )
 
+LOCAL_USER_NAMES = {
+    ALEX_EMAIL: ("Alex", "Rivera"),
+    CASEY_EMAIL: ("Casey", "Morgan"),
+    ADMIN_EMAIL: ("Jordan", "Taylor"),
+}
+
 _CATALOG_PRODUCTS = (
     ("Caramel Corn", 3000),
     ("Butter Popcorn", 2000),
@@ -580,9 +586,23 @@ def _enroll_admin_totp(cognito: Any, pool_id: str, username: str, access_token: 
     return secret
 
 
+def _ensure_user_name_attributes(cognito: Any, pool_id: str, username: str, email: str) -> None:
+    given, family = LOCAL_USER_NAMES[email]
+    cognito.admin_update_user_attributes(
+        UserPoolId=pool_id,
+        Username=username,
+        UserAttributes=[
+            {"Name": "given_name", "Value": given},
+            {"Name": "family_name", "Value": family},
+            {"Name": "name", "Value": f"{given} {family}"},
+        ],
+    )
+
+
 def _ensure_admin_identity(cognito: Any, pool_id: str, client_id: str, spec: UserSpec) -> LocalIdentity:
     for _ in range(2):
         username, sub = _ensure_cognito_user(cognito, pool_id, spec, spec.default_password)
+        _ensure_user_name_attributes(cognito, pool_id, username, spec.email)
         _ensure_admin_group(cognito, pool_id, username)
         auth = _password_auth(cognito, pool_id, client_id, spec.email, spec.default_password)
 
@@ -630,6 +650,7 @@ def _ensure_admin_identity(cognito: Any, pool_id: str, client_id: str, spec: Use
 
 def _ensure_simple_identity(cognito: Any, pool_id: str, client_id: str, spec: UserSpec) -> LocalIdentity:
     username, sub = _ensure_cognito_user(cognito, pool_id, spec, spec.default_password)
+    _ensure_user_name_attributes(cognito, pool_id, username, spec.email)
     auth = _password_auth(cognito, pool_id, client_id, spec.email, spec.default_password)
     tokens = auth.get("AuthenticationResult")
     if not isinstance(tokens, dict) or not tokens.get("IdToken"):

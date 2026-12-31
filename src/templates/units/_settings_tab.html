@@ -103,27 +103,26 @@
         <div class="kw-field">
           <label class="kw-label" for="kw-unit-settings-timezone">Timezone</label>
           <div class="kw-input-box">
-            <input
-              id="kw-unit-settings-timezone"
-              class="kw-input"
-              type="text"
-              name="timezone"
-              list="kw-us-timezones"
-              value="{{ unit.timezone }}"
-              required
-            >
+            {% set tz_options = [
+              ('America/New_York', 'Eastern Time (America/New_York)'),
+              ('America/Chicago', 'Central Time (America/Chicago)'),
+              ('America/Denver', 'Mountain Time (America/Denver)'),
+              ('America/Phoenix', 'Arizona, no DST (America/Phoenix)'),
+              ('America/Los_Angeles', 'Pacific Time (America/Los_Angeles)'),
+              ('America/Anchorage', 'Alaska Time (America/Anchorage)'),
+              ('Pacific/Honolulu', 'Hawaii Time (Pacific/Honolulu)'),
+              ('America/Puerto_Rico', 'Atlantic / Puerto Rico (America/Puerto_Rico)'),
+              ('UTC', 'UTC')
+            ] %}
+            <select id="kw-unit-settings-timezone" class="kw-select" name="timezone" required>
+              {% for value, label in tz_options %}
+              <option value="{{ value }}"{% if value == unit.timezone %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+              {% if unit.timezone and unit.timezone not in (tz_options | map(attribute=0) | list) %}
+              <option value="{{ unit.timezone }}" selected>{{ unit.timezone }}</option>
+              {% endif %}
+            </select>
           </div>
-          <datalist id="kw-us-timezones">
-            <option value="America/New_York">Eastern Time</option>
-            <option value="America/Chicago">Central Time</option>
-            <option value="America/Denver">Mountain Time</option>
-            <option value="America/Phoenix">Arizona (no DST)</option>
-            <option value="America/Los_Angeles">Pacific Time</option>
-            <option value="America/Anchorage">Alaska Time</option>
-            <option value="Pacific/Honolulu">Hawaii Time</option>
-            <option value="America/Puerto_Rico">Atlantic / Puerto Rico</option>
-            <option value="UTC">UTC</option>
-          </datalist>
           <p class="kw-caption">Schedules for this unit's campaigns are interpreted in this timezone.</p>
         </div>
       </div>

@@ -1036,8 +1036,12 @@ def test_fulfillment_tab_redaction_modals_clean_urls_and_actions() -> None:
     assert header_row is not None and "kw-unit-table-meta--inline" in (header_row.get("class") or [])
     assert header_row.select_one(".kw-chip") is not None
     order_card = heading_el.find_parent("article")
+    assert "kw-order-fulfillment-card" in (order_card.get("class") or [])
     assert "Version " not in order_card.get_text(" ", strip=True)
     assert order_card.select_one(".kw-fulfillment-history") is not None
+    history_heading = order_card.select_one(".kw-fulfillment-history h4")
+    assert history_heading is not None
+    assert history_heading.get_text(strip=True) == f"Fulfillment History — {heading.split('· ')[-1]}"
     tables = order_card.select("table")
     assert len(tables) == 2
     for t in tables:

@@ -1377,7 +1377,8 @@ def test_unit_campaign_shell_tabs_clamping_and_clean_links() -> None:
 
         actions = header.select(".kw-page-header__actions > *")
         assert len(actions) == 3
-        assert "kw-chip" in (actions[0].get("class") or [])
+        assert "kw-badge-tag" in (actions[0].get("class") or [])
+        assert "kw-chip" not in (actions[0].get("class") or [])
         assert actions[0].get_text(strip=True) == "Physical Stock"
         assert actions[1].get("data-dialog-open") == f"kw-join-invite-dialog-{bare_uc}"
         assert actions[1].get_text(strip=True) == "Join Invite"
@@ -1495,13 +1496,14 @@ def test_unit_campaign_shell_we_owe_tab_and_council_basis() -> None:
     assert plain.select_one("#kw-uc-tab-we-owe") is None
     assert len(plain.select("#kw-uc-tablist button[role='tab']")) == 6
 
-    # AFTER_ASSIGNMENTS basis label on the outlined chip.
+    # AFTER_ASSIGNMENTS basis label on the soft badge tag.
     meta = tables.units.get_item(Key={"pk": unit["unitId"], "sk": "METADATA"})["Item"]
     meta["councilNeedBasis"] = "AFTER_ASSIGNMENTS"
     tables.units.put_item(Item=meta)
     resp_basis = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query={"tab": "stock"})
     bsoup = BeautifulSoup(resp_basis["body"], "html.parser")
-    assert bsoup.select_one("#kw-uc-shell-header .kw-chip").get_text(strip=True) == "After Assignments"
+    assert bsoup.select_one("#kw-uc-shell-header .kw-badge-tag").get_text(strip=True) == "After Assignments"
+    assert bsoup.select_one("#kw-uc-shell-header .kw-page-header__actions .kw-chip") is None
     assert bsoup.select_one("#kw-uc-tab-we-owe") is None
 
     # Seed an event with weOweEnabled=True in the ledger so the 7th tab appears.
@@ -1986,9 +1988,45 @@ def test_units_templates_polish_contracts() -> None:
         )
         tsoup = BeautifulSoup(t_html, "html.parser")
         tz_input = tsoup.select_one(tz_selector)
-        assert tz_input["list"] == "kw-us-timezones"
-        opts = tsoup.select("datalist#kw-us-timezones option")
+        assert tz_input is not None and tz_input.name == "select"
+        assert "kw-select" in (tz_input.get("class") or [])
+        assert tz_input.has_attr("required") and not tz_input.has_attr("list")
+        assert tsoup.select_one("datalist#kw-us-timezones") is None
+        opts = tz_input.select("option")
         assert [o.get("value") for o in opts] == tz_values
+        assert [o.get_text() for o in opts] == [
+            "Eastern Time (America/New_York)",
+            "Central Time (America/Chicago)",
+            "Mountain Time (America/Denver)",
+            "Arizona, no DST (America/Phoenix)",
+            "Pacific Time (America/Los_Angeles)",
+            "Alaska Time (America/Anchorage)",
+            "Hawaii Time (Pacific/Honolulu)",
+            "Atlantic / Puerto Rico (America/Puerto_Rico)",
+            "UTC",
+        ]
+        selected = [o.get("value") for o in opts if o.has_attr("selected")]
+        assert selected == ["America/Denver"]
+        if tz_selector == "#kw-create-unit-timezone":
+            assert tz_input.has_attr("data-auto-timezone")
+        else:
+            assert not tz_input.has_attr("data-auto-timezone")
+
+        custom_tz = "Europe/Berlin"
+        custom_html = render_template(
+            tpl,
+            unit={**unit, "timezone": custom_tz},
+            unit_types=["Pack"],
+            us_states=["CO"],
+            split_defaults=[("EQUAL", "Equal")],
+            council_need_bases=[("PHYSICAL_STOCK", "Physical")],
+            default_timezone=custom_tz,
+            **extra,
+        )
+        csoup = BeautifulSoup(custom_html, "html.parser")
+        c_opts = csoup.select_one(tz_selector).select("option")
+        assert [o.get("value") for o in c_opts] == [*tz_values, custom_tz]
+        assert [o.get("value") for o in c_opts if o.has_attr("selected")] == [custom_tz]
 
     join_html = render_template(
         "units/join.html",

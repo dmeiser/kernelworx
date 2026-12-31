@@ -1400,11 +1400,18 @@ def test_order_lines_empty_page_short_circuits_and_reversal_shape(ddb: Any, monk
     def _no_page_members(_uc: str, _profile_ids: set[str]) -> list[dict[str, Any]]:
         raise AssertionError("member lookup ran for empty order page")
 
+    seen_kwargs: list[dict[str, Any]] = []
+
+    def _spy_query(**kw: Any) -> dict[str, Any]:
+        seen_kwargs.append(kw)
+        return {"Items": [], "LastEvaluatedKey": last_key}
+
     with monkeypatch.context() as mp:
-        mp.setattr(rest_datasets.tables.orders, "query", lambda **_kw: {"Items": [], "LastEvaluatedKey": last_key})
+        mp.setattr(rest_datasets.tables.orders, "query", _spy_query)
         mp.setattr(rest_datasets, "_page_members", _no_page_members)
         st, _, body = _resp("GET", path)
     assert st == 200 and body["orderLines"] == []
+    assert seen_kwargs and seen_kwargs[0]["ScanIndexForward"] is False
     assert unit_auth.decode_cursor_dict(body["nextToken"], {"unitCampaignId", "orderSortKey", "campaignId", "orderId"})
 
 

@@ -603,6 +603,15 @@ def test_admin_identity_fresh_enrolls_totp_and_mints_admin_mfa_token(
     assert identity.totp_secret == secret
     assert identity.id_token == id_token
     assert identity.sub == "admin-sub-1"
+    cognito.admin_update_user_attributes.assert_called_once_with(
+        UserPoolId="pool-1",
+        Username=le.ADMIN_EMAIL,
+        UserAttributes=[
+            {"Name": "given_name", "Value": "Jordan"},
+            {"Name": "family_name", "Value": "Taylor"},
+            {"Name": "name", "Value": "Jordan Taylor"},
+        ],
+    )
     cognito.admin_add_user_to_group.assert_called_once_with(
         UserPoolId="pool-1", Username=le.ADMIN_EMAIL, GroupName="ADMIN"
     )
@@ -1720,3 +1729,40 @@ def test_main_502_survives_diagnostic_failure(
     err = capsys.readouterr().err
     assert "HTTP 502" in err
     assert "diag exploded" not in err
+
+
+@pytest.mark.parametrize(
+    ("spec_index", "given", "family"),
+    [(0, "Alex", "Rivera"), (1, "Casey", "Morgan")],
+)
+def test_simple_identity_sets_name_attributes_before_password_auth(
+    monkeypatch: pytest.MonkeyPatch, spec_index: int, given: str, family: str
+) -> None:
+    spec = le.LOCAL_USER_SPECS[spec_index]
+    events: list[str] = []
+    monkeypatch.setattr(le, "_ensure_cognito_user", lambda *a: (spec.email, "sub-local"))
+    cognito = MagicMock()
+
+    def _update_attrs(**kw: Any) -> None:
+        events.append("update_attrs")
+        assert kw == {
+            "UserPoolId": "pool-1",
+            "Username": spec.email,
+            "UserAttributes": [
+                {"Name": "given_name", "Value": given},
+                {"Name": "family_name", "Value": family},
+                {"Name": "name", "Value": f"{given} {family}"},
+            ],
+        }
+
+    cognito.admin_update_user_attributes.side_effect = _update_attrs
+
+    def _auth(*a: Any) -> dict[str, Any]:
+        events.append("password_auth")
+        return {"AuthenticationResult": {"IdToken": "id-tok", "AccessToken": "at-tok"}}
+
+    monkeypatch.setattr(le, "_password_auth", _auth)
+    identity = le._ensure_simple_identity(cognito, "pool-1", "client-1", spec)
+    assert events == ["update_attrs", "password_auth"]
+    assert identity.id_token == "id-tok"
+    assert le.LOCAL_USER_NAMES[le.ADMIN_EMAIL] == ("Jordan", "Taylor")

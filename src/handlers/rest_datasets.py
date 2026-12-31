@@ -512,6 +512,7 @@ def get_unit_campaign_order_lines(req: HttpRequest) -> HttpResponse:
     query_kwargs: dict[str, Any] = {
         "IndexName": _UNIT_ORDERS_GSI,
         "KeyConditionExpression": Key("unitCampaignId").eq(uc_pk),
+        "ScanIndexForward": False,
         "Limit": limit,
     }
     if start_key is not None:

@@ -16,7 +16,7 @@
     back_label='Back',
     back_aria_label='Back to unit'
   ) %}
-    {{ chip('Physical Stock' if unit.get('councilNeedBasis') == 'PHYSICAL_STOCK' else 'After Assignments', variant='default') }}
+    <span class="kw-badge-tag">{{ 'Physical Stock' if unit.get('councilNeedBasis') == 'PHYSICAL_STOCK' else 'After Assignments' }}</span>
     <button
       type="button"
       class="kw-btn kw-btn--outlined kw-btn--sm"

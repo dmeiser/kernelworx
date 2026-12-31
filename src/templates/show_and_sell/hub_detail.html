@@ -1,13 +1,10 @@
 <div id="kw-hub-event-detail" class="kw-stack kw-stack--lg" data-testid="ss-hub-detail-page">
-  <div class="kw-breadcrumbs">
-    <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/show-sells" data-nav="/show-sells">Back to Show &amp; Sells</a>
-  </div>
-
   <div class="kw-hub-header kw-card kw-page-header-card">
     <div class="kw-card-content kw-page-header-content">
       <div class="kw-page-header__row">
         <div class="kw-page-header__main">
-          <div class="kw-page-header__title-row">
+          <div class="kw-page-header__title-row kw-hub-detail__title-row">
+            <a class="kw-btn kw-btn--text kw-btn--sm kw-page-header__back" href="/show-sells" data-nav="/show-sells" aria-label="Back to Show &amp; Sells">{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}Back</a>
             <h1 class="kw-h4 kw-page-header__title">{{ ev.locationName }}</h1>
             <span class="kw-status-chip kw-status-chip--{{ ev.statusClass }}">{{ ev.friendlyStatus }}</span>
           </div>
@@ -35,11 +32,13 @@
       <div class="kw-hub-signups kw-stack kw-stack--sm">
         {% for su in slot.mySignups %}
         <div class="kw-hub-scout-row kw-row" data-testid="hub-slot-scout-{{ slot.slotId | url_id }}">
-          <span class="kw-body1">{{ su.sellerName }}</span>
-          {% if su.actualMinutes > 0 %}
-          <span class="kw-status-chip kw-status-chip--fulfilled">Confirmed: {{ su.actualMinutes }} min</span>
-          {% endif %}
-          <div class="kw-row kw-row--sm">
+          <div class="kw-row kw-row--sm kw-hub-scout-row__identity">
+            <span class="kw-body1">{{ su.sellerName }}</span>
+            {% if su.actualMinutes > 0 %}
+            <span class="kw-status-chip kw-status-chip--fulfilled">Confirmed: {{ su.actualMinutes }} min</span>
+            {% endif %}
+          </div>
+          <div class="kw-row kw-row--sm kw-hub-scout-row__actions">
             <kw-ics-button
               data-label="Download .ics"
               data-show-and-sell-id="{{ ev.showAndSellId }}"
