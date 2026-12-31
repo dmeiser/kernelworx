@@ -630,7 +630,7 @@ describe('islands/pos-island', () => {
     expect(finalizeBtn.disabled).toBe(true);
     expect(fin.textContent).toContain('Assign 1 remaining cent(s) before finalizing.');
     expect(fin.querySelector('[data-fin-tile="Whole-Event Pool"]')!.textContent).toContain('$100.00');
-    expect(fin.querySelector('[data-fin-tile="Split Method"]')!.textContent).toContain('EQUAL');
+    expect(fin.querySelector('[data-fin-tile="Split Method"]')!.textContent).toBe('Split MethodEqual Split');
     expect(fin.querySelector('[data-fin-tile="Calculated Expected Cash"]')!.textContent).toContain('$25.00');
     expect(fin.querySelector('[data-fin-tile="Open We Owe"]')!.textContent).toContain('$0.00');
     expect(fin.querySelector('[data-fin-tile="Confirmed Minutes"]')!.textContent).toContain('180');
@@ -2220,8 +2220,27 @@ describe('islands/pos-island phase 9 wave 1 parity', () => {
     const card = fin.querySelector<HTMLElement>('.kw-snapshot-card')!;
     expect(card).not.toBeNull();
     expect(card.textContent).toContain('Approved snapshot version 3.');
-    expect(card.textContent).toContain('Approved by Dana Lead at 2026-07-15 12:30:00 MDT');
-    expect(card.textContent).toContain('Whole-Event Pool: $543.21');
+    expect(card.textContent).toContain('Approved by Dana Lead at Jul 15, 2026, 12:30 PM MDT');
+    expect(card.textContent).not.toContain('Whole-Event Pool: $543.21');
+    expect(Array.from(card.querySelectorAll('h4.kw-subtitle2')).map((h) => h.textContent)).toEqual([
+      'Cash Reconciliation',
+      'Return Reconciliation',
+      'Scout Credits',
+    ]);
+    const cashTable = card.querySelector('[aria-label="Approved snapshot cash reconciliation table"]')!;
+    expect(cashTable.querySelector('table')!.classList.contains('kw-table--stack-mobile')).toBe(true);
+    const cashCells = Array.from(cashTable.querySelectorAll('tbody tr')).map((tr) =>
+      Array.from(tr.querySelectorAll('td')).map((td) => [td.getAttribute('data-label'), td.textContent]),
+    );
+    expect(cashCells[0]).toEqual([
+      ['Cash Line', 'Calculated Expected Cash'],
+      ['Amount', '$250.00'],
+      ['Reason / Notes', '—'],
+    ]);
+    const returnTable = card.querySelector('[aria-label="Approved snapshot return lines table"]')!;
+    const returnRows = Array.from(returnTable.querySelectorAll('tbody tr'));
+    expect(returnRows[1].querySelectorAll('td')[4].textContent).toBe('—');
+    expect(returnRows[1].querySelectorAll('td')[4].getAttribute('data-label')).toBe('Variance Reason');
     expect(card.textContent).toContain('Starting till');
     expect(card.textContent).toContain('Short change');
     expect(card.textContent).toContain('Short');
@@ -2296,5 +2315,87 @@ describe('islands/pos-island phase 9 wave 1 parity', () => {
       }),
     );
     expect(badIso.querySelector('.kw-snapshot-card')!.textContent).toContain('at not-a-date');
+
+    const emptyIso = mountFinalization(
+      finalizationConfig({
+        status: 'FINALIZED',
+        unitTimezone: 'America/New_York',
+        approvedSnapshot: { approvedAt: '' },
+      }),
+    );
+    expect(emptyIso.querySelector('.kw-snapshot-card')!.textContent).toContain('at —');
+
+    const fallbackReturns = mountFinalization(
+      finalizationConfig({
+        status: 'FINALIZED',
+        approvedSnapshot: { returnLines: undefined },
+      }),
+    );
+    const fallbackReason = fallbackReturns
+      .querySelector('[aria-label="Approved snapshot return lines table"] tbody tr td:last-child')!;
+    expect(fallbackReason.textContent).toBe('—');
+  });
+
+  it('renders Keep Sale void cancel action, scrolls confirm box into view, formats split tiles and stacks tables', () => {
+    const desk = mountSalesDesk(salesConfig({ weOweEnabled: false }));
+    const productsTable = desk.querySelector('.kw-sales-desk__products table')!;
+    expect(productsTable.classList.contains('kw-table--stack-mobile')).toBe(true);
+    const productRowLabels = Array.from(productsTable.querySelectorAll('tbody tr')[0].querySelectorAll('td')).map(
+      (td) => td.getAttribute('data-label'),
+    );
+    expect(productRowLabels).toEqual(['Product', 'Price', 'Immediate Qty', 'Subtotal']);
+
+    const voidBtn = createVoidTriggerButton({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-sale-id': 'SALE#keep-1',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%23keep-1/void',
+    });
+    const confirmBox = desk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!;
+    const cancelBtn = confirmBox.querySelector<HTMLButtonElement>('[data-cancel-void-sale]')!;
+    expect(cancelBtn.className).toBe('kw-btn kw-btn--text kw-btn--sm');
+    expect(cancelBtn.textContent).toBe('Keep Sale');
+
+    const scrollSpy = vi.fn();
+    confirmBox.scrollIntoView = scrollSpy;
+    voidBtn.click();
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+    expect(confirmBox.hidden).toBe(false);
+    cancelBtn.click();
+    expect(confirmBox.hidden).toBe(true);
+
+    Object.defineProperty(confirmBox, 'scrollIntoView', { value: undefined, configurable: true });
+    voidBtn.click();
+    expect(confirmBox.hidden).toBe(false);
+
+    const bareDesk = mountSalesDesk(salesConfig({ showAndSellId: 'event-plain' }));
+    const bareVoidBtn = document.createElement('button');
+    bareVoidBtn.setAttribute('data-void-sale', '');
+    bareVoidBtn.setAttribute('data-show-and-sell-id', 'event-plain');
+    bareVoidBtn.setAttribute('data-sale-id', 'sale-plain');
+    bareVoidBtn.setAttribute('data-void-url', '/api/v1/show-and-sells/event-plain/sales/sale-plain/void');
+    bareDesk.appendChild(bareVoidBtn);
+    bareVoidBtn.click();
+    expect(bareDesk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!.hidden).toBe(false);
+
+    const timeWorked = mountFinalization(finalizationConfig({ splitMethod: 'TIME_WORKED' }));
+    expect(timeWorked.querySelector('[data-fin-tile="Split Method"]')!.textContent).toBe('Split MethodTime Worked');
+    const returnTable = timeWorked.querySelector('[aria-label="Return reconciliation table"]')!;
+    expect(returnTable.querySelector('table')!.classList.contains('kw-table--stack-mobile')).toBe(true);
+    expect(Array.from(returnTable.querySelectorAll('tbody tr')[0].querySelectorAll('td')).map((td) => td.getAttribute('data-label'))).toEqual([
+      'Product',
+      'Expected Return',
+      'Actual Return',
+      'Variance',
+      'Variance Reason',
+    ]);
+    const roundingTable = timeWorked.querySelector('[aria-label="Credit split preview table"]')!;
+    expect(roundingTable.querySelector('table')!.classList.contains('kw-table--stack-mobile')).toBe(true);
+    expect(Array.from(roundingTable.querySelectorAll('tbody tr')[0].querySelectorAll('td')).map((td) => td.getAttribute('data-label'))).toEqual([
+      'Scout',
+      'Minutes',
+      'Base Share',
+      'Rounding Cents',
+      'Final Share',
+    ]);
   });
 });

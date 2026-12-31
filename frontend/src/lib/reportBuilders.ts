@@ -30,6 +30,23 @@ const ALIGN_LEFT = 'left' as const;
 const ALIGN_CENTER = 'center' as const;
 const ALIGN_RIGHT = 'right' as const;
 
+const EMPTY_NOTE = {
+  events: 'No Show & Sell events recorded yet.',
+  sellers: 'No sellers recorded yet.',
+  orderDetails: 'No order details recorded yet.',
+  inventory: 'No product inventory recorded yet.',
+  scoutCustody: 'No Scouts currently hold stock in custody.',
+  weOwe: 'No We Owe obligations match this filter.',
+  orders: 'No individual orders recorded yet.',
+  approvedCredits: 'No approved Show & Sell credits yet.',
+  pendingHours: 'No pending Show & Sell hours.',
+  productCustody: 'No products currently held in custody.',
+  shifts: 'No Show & Sell shifts signed up yet.',
+  credits: 'No Scout credits recorded yet.',
+  returns: 'No return lines recorded yet.',
+  activeSales: 'No active sales recorded yet.',
+} as const;
+
 function n(value: number | undefined): number {
   return value ?? 0;
 }
@@ -106,6 +123,7 @@ export function buildIndividualCampaignOrderReport(orders: ReportOrder[], campai
     rows,
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ...allProducts.map(() => ALIGN_CENTER), ALIGN_RIGHT],
     sheetName: 'Orders',
+    emptyNote: EMPTY_NOTE.orders,
   };
 }
 
@@ -151,6 +169,7 @@ function buildCreditsTable(
     ],
     align: [ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Scout Credits',
+    emptyNote: EMPTY_NOTE.credits,
   };
 }
 
@@ -177,6 +196,7 @@ function buildReturnLinesTable(lines: ReportReturnLine[], fileName: string): Rep
     ],
     align: [ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Return Lines',
+    emptyNote: EMPTY_NOTE.returns,
   };
 }
 
@@ -206,9 +226,10 @@ function formatSaleAt(raw: string, timezone?: string): string {
 }
 
 function buildActiveSalesTable(sales: ReportSale[], fileName: string, timezone?: string): ReportTableModel {
-  const rows = sales.map((sale) => [
+  const sorted = [...sales].sort((a, b) => Date.parse(b.saleAt) - Date.parse(a.saleAt));
+  const rows = sorted.map((sale) => [
     formatSaleAt(sale.saleAt, timezone),
-    txt(sale.buyerName, '-'),
+    txt(sale.buyerName, 'Walk-up'),
     paymentLabel(sale),
     saleItemsSummary(sale.lineItems),
     formatCents(sale.totalCents),
@@ -219,9 +240,16 @@ function buildActiveSalesTable(sales: ReportSale[], fileName: string, timezone?:
     fileName: `${fileName}-sales`,
     headers: ['Sale Time', 'Buyer', 'Payment Method', 'Items', 'Total'],
     rows,
-    footer: ['Total', '', '', `${sales.length}`, formatCents(sum(sales.map((sale) => sale.totalCents)))],
+    footer: [
+      'Total',
+      '',
+      '',
+      `${sales.length} ${sales.length === 1 ? 'sale' : 'sales'}`,
+      formatCents(sum(sales.map((sale) => sale.totalCents))),
+    ],
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Active Sales',
+    emptyNote: EMPTY_NOTE.activeSales,
   };
 }
 
@@ -339,7 +367,7 @@ function buildShowAndSellSummary(
   isPending = false,
 ): ReportSummaryMetric[] {
   return [
-    { label: 'Event Status / Version', value: statusVersion, detail: dataset.event.locationName },
+    { label: 'Event Status', value: statusVersion, detail: dataset.event.locationName },
     { label: 'Whole Pool', value: formatCents(poolCents), emphasis: true },
     { label: 'Calculated Expected Cash', value: formatCents(cash.calculatedExpectedCashCents) },
     { label: 'Manual Adjustment', value: formatCents(cash.manualAdjustmentCents) },
@@ -362,7 +390,7 @@ function buildSnapshotShowAndSell(
   return {
     summary: buildShowAndSellSummary(
       dataset,
-      `${snap.status} / v${snap.versionNumber}`,
+      `${titleCaseStatus(snap.status)} (Snapshot v${snap.versionNumber})`,
       pool,
       cashFields(snap.cash, pool),
     ),
@@ -390,7 +418,7 @@ function buildLiveShowAndSell(dataset: ShowAndSellDataset): {
     return {
       summary: buildShowAndSellSummary(
         dataset,
-        `${dataset.event.status} / v${n(dataset.event.version)}`,
+        `Finalized (Snapshot v${fin.versionNumber})`,
         fin.wholePoolCents,
         cashFields(fin.cash, fin.wholePoolCents),
       ),
@@ -408,7 +436,7 @@ function buildLiveShowAndSell(dataset: ShowAndSellDataset): {
   return {
     summary: buildShowAndSellSummary(
       dataset,
-      `${dataset.event.status} / v${n(dataset.event.version)}`,
+      `${titleCaseStatus(txt(dataset.event.effectiveStatus, dataset.event.status))} (Live)`,
       pool,
       cash,
       true,
@@ -508,7 +536,7 @@ export function buildSellerReport(
     const creditCents = mapValue(creditTotals, member.profileId);
     return [
       member.sellerName,
-      member.status,
+      titleCaseStatus(member.status),
       door.qty,
       formatCents(door.cents),
       custodyQty,
@@ -547,6 +575,7 @@ export function buildSellerReport(
     ],
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Sellers',
+    emptyNote: EMPTY_NOTE.sellers,
   };
 }
 
@@ -712,6 +741,7 @@ export function buildInventoryAndCouncilReport(
     ],
     align: [ALIGN_LEFT, ...Array.from({ length: colCount - 1 }, () => ALIGN_RIGHT)],
     sheetName: 'Inventory & Council',
+    emptyNote: EMPTY_NOTE.inventory,
   };
 }
 
@@ -799,6 +829,7 @@ export function buildWeOweReport(ucDataset: UnitCampaignDataset): ReportTableMod
       ALIGN_RIGHT,
     ],
     sheetName: 'We Owe',
+    emptyNote: EMPTY_NOTE.weOwe,
   };
 }
 
@@ -849,6 +880,7 @@ export function buildScoutCampaignReport(scoutDataset: ScoutCampaignDataset): {
     title: 'My Orders',
     fileName: `scout-${scoutDataset.campaign.campaignId}-orders`,
     sheetName: 'My Orders',
+    emptyNote: EMPTY_NOTE.orders,
   };
 
   const creditRows = scoutCreditRows(scoutDataset.creditSummary, scoutDataset.mySignups);
@@ -865,6 +897,7 @@ export function buildScoutCampaignReport(scoutDataset: ScoutCampaignDataset): {
     ],
     align: [ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Credits',
+    emptyNote: EMPTY_NOTE.credits,
   };
 
   const custody = scoutDataset.custody.filter((row) => row.withScoutQty > 0);
@@ -881,6 +914,7 @@ export function buildScoutCampaignReport(scoutDataset: ScoutCampaignDataset): {
     footer: ['Total', sum(custody.map((row) => row.withScoutQty))],
     align: [ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Custody',
+    emptyNote: EMPTY_NOTE.productCustody,
   };
 
   const signups = scoutDataset.mySignups;
@@ -899,6 +933,7 @@ export function buildScoutCampaignReport(scoutDataset: ScoutCampaignDataset): {
     footer: ['Total', '', '', '', sum(signups.map((row) => row.actualMinutes))],
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Shifts',
+    emptyNote: EMPTY_NOTE.shifts,
   };
 
   return { ordersTable, creditsTable, custodyTable, shiftsTable };
@@ -940,6 +975,7 @@ export function buildUnitShowAndSellSummaryReport(ucDataset: UnitCampaignDataset
     ],
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Show & Sells',
+    emptyNote: EMPTY_NOTE.events,
   };
 }
 
@@ -964,6 +1000,7 @@ export interface UnitSellerTabModel {
 
 export interface UnitInventoryTabModel {
   basisLabel: string;
+  basisShortLabel: string;
   inventoryTable: ReportTableModel;
   inventoryCsvTable: ReportTableModel;
   custodyTable: ReportTableModel;
@@ -1009,7 +1046,11 @@ export function councilNeedBasisLabel(basis: string): string {
   return basis === 'AFTER_ASSIGNMENTS' ? 'Council Need (After Assignments)' : 'Council Need (Physical Stock)';
 }
 
-function titleCaseStatus(raw: string): string {
+function councilNeedBasisShortLabel(basis: string): string {
+  return basis === 'AFTER_ASSIGNMENTS' ? 'After Assignments' : 'Physical Stock';
+}
+
+export function titleCaseStatus(raw: string): string {
   return raw
     .toLowerCase()
     .split(/[_\s-]+/)
@@ -1060,6 +1101,23 @@ function approvedConfirmedMinutes(
   return confirmedMinutesForEvent(signups, eventId);
 }
 
+function pendingEventCellValue(saleCount: number): string {
+  return saleCount === 0 ? '—' : 'Pending';
+}
+
+function eventCashDisplayCells(fin: ReportFinalization | undefined, cash: ReportCashSummary, saleCount: number): ReportCell[] {
+  if (!fin) {
+    const value = pendingEventCellValue(saleCount);
+    return [value, value, value, value];
+  }
+  return [
+    formatCents(fin.wholePoolCents),
+    formatCents(cash.adjustedExpectedCashCents),
+    formatCents(cash.actualCashCents),
+    formatCents(cash.discrepancyCents),
+  ];
+}
+
 function buildEventSalesRowStats(ds: UnitCampaignDataset, event: ReportEvent): EventSalesRowStats {
   const activeSales = ds.sales.filter((sale) => isActiveSale(sale) && sale.showAndSellId === event.showAndSellId);
   const fin = approvedFinalizationForEvent(arrOf(ds.finalizations), event);
@@ -1073,10 +1131,7 @@ function buildEventSalesRowStats(ds: UnitCampaignDataset, event: ReportEvent): E
       event.locationName,
       status,
       saleCount,
-      formatCents(poolCents),
-      formatCents(cash.adjustedExpectedCashCents),
-      formatCents(cash.actualCashCents),
-      formatCents(cash.discrepancyCents),
+      ...eventCashDisplayCells(fin, cash, saleCount),
       confirmedMin,
       paymentBreakdownForSales(activeSales),
     ],
@@ -1087,7 +1142,12 @@ function buildEventSalesRowStats(ds: UnitCampaignDataset, event: ReportEvent): E
   };
 }
 
-function totalsMetricTable(id: string, sheetName: string, summary: ReportSummaryMetric[]): ReportTableModel {
+function totalsMetricTable(
+  id: string,
+  sheetName: string,
+  summary: ReportSummaryMetric[],
+  emptyNote: string,
+): ReportTableModel {
   return {
     id,
     title: sheetName,
@@ -1096,20 +1156,21 @@ function totalsMetricTable(id: string, sheetName: string, summary: ReportSummary
     rows: summary.map((metric) => [metric.label, metric.value]),
     align: [ALIGN_LEFT, ALIGN_RIGHT],
     sheetName,
+    emptyNote,
   };
 }
 
 export function buildUnitShowSellTabReport(ds: UnitCampaignDataset): UnitShowSellTabModel {
   const stats = ds.events.map((event) => buildEventSalesRowStats(ds, event));
   const summary: ReportSummaryMetric[] = [
-    { label: 'Total Pool', value: formatCents(sum(stats.map((s) => s.poolCents))) },
-    { label: 'Total Sales', value: String(sum(stats.map((s) => s.saleCount))), emphasis: true },
+    { label: 'Approved Pool', value: formatCents(sum(stats.map((s) => s.poolCents))) },
+    { label: 'Recorded Sales', value: String(sum(stats.map((s) => s.saleCount))), emphasis: true },
     { label: 'Confirmed Minutes', value: String(sum(stats.map((s) => s.confirmedMin))) },
   ];
   const headers = [
     'Location',
     'Status',
-    'Sales',
+    'Sale Count',
     'Pool',
     'Expected Cash',
     'Actual Cash',
@@ -1135,6 +1196,7 @@ export function buildUnitShowSellTabReport(ds: UnitCampaignDataset): UnitShowSel
       ALIGN_LEFT,
     ],
     sheetName: 'Show & Sell Summary',
+    emptyNote: EMPTY_NOTE.events,
   };
   const csvTable: ReportTableModel = {
     id: 'unit-show-sell-csv',
@@ -1143,12 +1205,16 @@ export function buildUnitShowSellTabReport(ds: UnitCampaignDataset): UnitShowSel
     headers: [...headers, 'Start', 'End', 'Split Method', 'Manual Adjustment'],
     rows: stats.map((s) => [...s.row, ...s.csvExtra]),
     sheetName: 'Show & Sell Summary',
+    emptyNote: EMPTY_NOTE.events,
   };
   return {
     summary,
     screenTable,
     csvTable,
-    xlsxTables: [screenTable, totalsMetricTable('unit-show-sell-totals', 'Event Totals', summary)],
+    xlsxTables: [
+      screenTable,
+      totalsMetricTable('unit-show-sell-totals', 'Event Totals', summary, EMPTY_NOTE.events),
+    ],
     fileName: 'unit-show-sell',
   };
 }
@@ -1189,8 +1255,16 @@ function unitPriceCentsForLine(item: ReportOrderLineItem): number {
 }
 
 function buildOrderDetailRows(orderLines: UnitCampaignOrderLine[]): ReportCell[][] {
-  return orderLines.flatMap((order) =>
-    order.lineItems.map((item) => [
+  const orderNumbers = new Map<string, number>();
+  for (const [index, order] of orderLines.entries()) {
+    const key = order.orderId ? order.orderId : `row:${index}`;
+    if (!orderNumbers.has(key)) orderNumbers.set(key, orderNumbers.size + 1);
+  }
+  return orderLines.flatMap((order, index) => {
+    const key = order.orderId ? order.orderId : `row:${index}`;
+    const orderLabel = `#${orderNumbers.get(key)}`;
+    return order.lineItems.map((item) => [
+      orderLabel,
       order.orderDate,
       order.sellerName,
       item.productName,
@@ -1198,8 +1272,8 @@ function buildOrderDetailRows(orderLines: UnitCampaignOrderLine[]): ReportCell[]
       n(item.fulfilledQuantity),
       formatCents(unitPriceCentsForLine(item)),
       formatCents(lineItemCents(item)),
-    ]),
-  );
+    ]);
+  });
 }
 
 export function buildUnitSellerTabReport(
@@ -1258,6 +1332,7 @@ export function buildUnitSellerTabReport(
     rows,
     align: [ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Seller Summary',
+    emptyNote: EMPTY_NOTE.sellers,
   };
   const summaryCsvTable: ReportTableModel = {
     id: 'unit-seller-summaries-csv',
@@ -1266,15 +1341,17 @@ export function buildUnitSellerTabReport(
     headers: [...summaryHeaders, 'Campaign', 'Product Quantities'],
     rows: csvRows,
     sheetName: 'Seller Summary',
+    emptyNote: EMPTY_NOTE.sellers,
   };
   const orderDetailsTable: ReportTableModel = {
     id: 'unit-order-details',
     title: 'Order details',
     fileName: 'order-details',
-    headers: ['Order Date', 'Seller', 'Product', 'Qty', 'Fulfilled', 'Unit Price', 'Subtotal'],
+    headers: ['Order', 'Order Date', 'Seller', 'Product', 'Qty', 'Fulfilled Qty', 'Unit Price', 'Subtotal'],
     rows: buildOrderDetailRows(orderLines),
-    align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
+    align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Order Details',
+    emptyNote: EMPTY_NOTE.orderDetails,
   };
 
   return {
@@ -1285,7 +1362,7 @@ export function buildUnitSellerTabReport(
     xlsxTables: [
       summaryTable,
       orderDetailsTable,
-      totalsMetricTable('unit-seller-totals', 'Seller Totals', summary),
+      totalsMetricTable('unit-seller-totals', 'Seller Totals', summary, EMPTY_NOTE.sellers),
     ],
     fileName: 'seller-report',
   };
@@ -1446,6 +1523,7 @@ export function buildUnitInventoryTabReport(
       ]),
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Scout Custody',
+    emptyNote: EMPTY_NOTE.scoutCustody,
   };
 
   const inventoryTable: ReportTableModel = {
@@ -1456,6 +1534,7 @@ export function buildUnitInventoryTabReport(
     rows: screenRows,
     align: [ALIGN_LEFT, ...screenHeaders.slice(1).map(() => ALIGN_RIGHT)],
     sheetName: 'Inventory & Council',
+    emptyNote: EMPTY_NOTE.inventory,
   };
   const inventoryCsvTable: ReportTableModel = {
     id: 'unit-inventory-council-csv',
@@ -1464,10 +1543,12 @@ export function buildUnitInventoryTabReport(
     headers: [...screenHeaders, 'Assignment Overage', 'Primary Basis', 'Stock Difference', 'Notes'],
     rows: csvRows,
     sheetName: 'Inventory & Council',
+    emptyNote: EMPTY_NOTE.inventory,
   };
 
   return {
     basisLabel,
+    basisShortLabel: councilNeedBasisShortLabel(ds.unit.councilNeedBasis),
     inventoryTable,
     inventoryCsvTable,
     custodyTable,
@@ -1524,7 +1605,7 @@ export function buildUnitWeOweTabReport(
       owe.remainingQty,
       owe.reservedQty,
       uncoveredWeOweQty(owe),
-      owe.status,
+      titleCaseStatus(owe.status),
       formatCents(weOweTotalCents(owe)),
     ]),
     align: [
@@ -1540,6 +1621,7 @@ export function buildUnitWeOweTabReport(
       ALIGN_RIGHT,
     ],
     sheetName: 'We-Owe Obligations',
+    emptyNote: EMPTY_NOTE.weOwe,
   };
   const csvTable: ReportTableModel = {
     id: 'unit-we-owe-csv',
@@ -1555,12 +1637,13 @@ export function buildUnitWeOweTabReport(
       owe.remainingQty,
       owe.reservedQty,
       uncoveredWeOweQty(owe),
-      owe.status,
+      titleCaseStatus(owe.status),
       formatCents(weOweTotalCents(owe)),
       owe.weOweId,
       txt(owe.closeReason, txt(owe.closeCategory, '')),
     ]),
     sheetName: 'We-Owe Obligations',
+    emptyNote: EMPTY_NOTE.weOwe,
   };
 
   return {
@@ -1568,7 +1651,10 @@ export function buildUnitWeOweTabReport(
     summary,
     screenTable,
     csvTable,
-    xlsxTables: [screenTable, totalsMetricTable('unit-we-owe-totals', 'We-Owe Totals', summary)],
+    xlsxTables: [
+      screenTable,
+      totalsMetricTable('unit-we-owe-totals', 'We-Owe Totals', summary, EMPTY_NOTE.weOwe),
+    ],
     fileName: 'we-owe',
   };
 }
@@ -1688,10 +1774,12 @@ function canExportShiftIcs(s: ReportSignup): boolean {
 }
 
 function buildShiftScreenRow(s: ReportSignup, ds: ScoutCampaignDataset, tz: string): ShiftScreenRow {
-  const slot = formatScoutSlotWindow(s.startAt, s.endAt, tz);
+  const slotWindow = formatScoutSlotWindow(s.startAt, s.endAt, tz);
+  const slotLabel = txt(s.slotLabel, '');
+  const shiftCell = slotLabel ? `${slotLabel} · ${slotWindow}` : slotWindow;
   return {
-    cells: [txt(s.locationName, s.showAndSellId), slot, s.status, s.actualMinutes],
-    icsAttrs: canExportShiftIcs(s) ? buildShiftIcsAttrs(s, ds, tz, slot) : null,
+    cells: [txt(s.locationName, s.showAndSellId), shiftCell, titleCaseStatus(s.status), s.actualMinutes],
+    icsAttrs: canExportShiftIcs(s) ? buildShiftIcsAttrs(s, ds, tz, slotWindow) : null,
   };
 }
 
@@ -1718,6 +1806,7 @@ export function buildScoutReportTables(ds: ScoutCampaignDataset): ScoutReportTab
     rows: productSales.map(({ name, acc }) => [name, acc.orderIds.size, acc.qty, formatCents(acc.cents)]),
     align: [ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Individual Sales',
+    emptyNote: EMPTY_NOTE.orders,
   };
   const approvedCreditsTable: ReportTableModel = {
     id: 'scout-approved-credits',
@@ -1727,6 +1816,7 @@ export function buildScoutReportTables(ds: ScoutCampaignDataset): ScoutReportTab
     rows: creditItems.map((item) => [item.label, item.date, item.minutes, formatCents(item.amountCents)]),
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT, ALIGN_RIGHT],
     sheetName: 'Approved Credits',
+    emptyNote: EMPTY_NOTE.approvedCredits,
   };
   const pendingHours = ds.mySignups.filter(isPendingHoursSignup);
   const pendingHoursTable: ReportTableModel = {
@@ -1737,11 +1827,12 @@ export function buildScoutReportTables(ds: ScoutCampaignDataset): ScoutReportTab
     rows: pendingHours.map((s) => [
       txt(s.locationName, s.showAndSellId),
       formatScoutSlotWindow(s.startAt, s.endAt, unitTz),
-      s.status,
+      titleCaseStatus(s.status),
       s.actualMinutes,
     ]),
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Pending Hours',
+    emptyNote: EMPTY_NOTE.pendingHours,
   };
   const productNames = productNameMap(ds.products);
   const custodyTable: ReportTableModel = {
@@ -1757,16 +1848,18 @@ export function buildScoutReportTables(ds: ScoutCampaignDataset): ScoutReportTab
       ]),
     align: [ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Scout Custody',
+    emptyNote: EMPTY_NOTE.productCustody,
   };
   const shiftRows = ds.mySignups.map((s) => buildShiftScreenRow(s, ds, unitTz));
   const shiftsTable: ReportTableModel = {
     id: 'scout-report-shifts',
     title: 'My Show & Sell Shifts',
     fileName: `scout-${ds.campaign.campaignId}-shifts`,
-    headers: ['Event', 'Slot', 'Status', 'Confirmed Min'],
+    headers: ['Event', 'Shift', 'Status', 'Confirmed Min'],
     rows: shiftRows.map((row) => row.cells),
     align: [ALIGN_LEFT, ALIGN_LEFT, ALIGN_LEFT, ALIGN_RIGHT],
     sheetName: 'Show & Sell Shifts',
+    emptyNote: EMPTY_NOTE.shifts,
   };
 
   const csvTables = [

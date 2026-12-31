@@ -219,7 +219,7 @@ describe('buildShowAndSellReport', () => {
 
     const { summary, tables } = buildShowAndSellReport(dataset);
     expect(summary.map((m) => m.label)).toEqual([
-      'Event Status / Version',
+      'Event Status',
       'Whole Pool',
       'Calculated Expected Cash',
       'Manual Adjustment',
@@ -230,7 +230,7 @@ describe('buildShowAndSellReport', () => {
     expect(summary[1].value).toBe('$1,234.56');
     expect(summary[5].value).toBe('$1,230.00');
     expect(summary[6].value).toBe('-$4.56');
-    expect(summary[0].value).toBe('APPROVED / v2');
+    expect(summary[0].value).toBe('Approved (Snapshot v2)');
 
     expect(tables).toHaveLength(3);
     const [credits, returns, sales] = tables;
@@ -252,15 +252,16 @@ describe('buildShowAndSellReport', () => {
     expect(returns.rows[2]).toEqual(['p3', 2, 5, 1, 1]);
     expect(returns.footer).toEqual(['Total', 17, 17, 3, 0]);
 
-    expect(sales.rows[0]).toEqual(['2026-07-15T16:00:00Z', 'Buyer One', 'Cash', '3x Caramel Corn', '$30.00']);
-    expect(sales.rows[1]).toEqual([
+    expect(sales.rows[0]).toEqual([
       '2026-07-15T17:00:00Z',
-      '-',
+      'Walk-up',
       'Other (Half Venmo)',
       '2x + 1 We Owe Fallback Name, 3x (We Owe) We Owe Only',
       '$20.00',
     ]);
-    expect(sales.footer).toEqual(['Total', '', '', '2', '$50.00']);
+    expect(sales.rows[1]).toEqual(['2026-07-15T16:00:00Z', 'Buyer One', 'Cash', '3x Caramel Corn', '$30.00']);
+    expect(sales.footer).toEqual(['Total', '', '', '2 sales', '$50.00']);
+    expect(sales.emptyNote).toBe('No active sales recorded yet.');
   });
 
   it('handles snapshot cash defaults and missing collections', () => {
@@ -359,7 +360,8 @@ describe('buildShowAndSellReport', () => {
     expect(live.tables[1].rows[0]).toEqual(['Caramel', 20, 12, 8, 0]);
     expect(live.tables[1].rows[1]).toEqual(['p-sold-only', 0, 3, 0, 0]);
     expect(live.tables[2].rows).toHaveLength(1);
-    expect(live.tables[2].footer).toEqual(['Total', '', '', '1', '$75.00']);
+    expect(live.tables[2].footer).toEqual(['Total', '', '', '1 sale', '$75.00']);
+    expect(live.summary[0].value).toBe('Active (Live)');
 
     const withFin = buildShowAndSellReport({
       ...base,
@@ -382,7 +384,7 @@ describe('buildShowAndSellReport', () => {
       ],
     });
     expect(withFin.summary[1].value).toBe('$400.00');
-    expect(withFin.summary[0].value).toBe('FINALIZED / v0');
+    expect(withFin.summary[0].value).toBe('Finalized (Snapshot v1)');
     expect(withFin.tables[0].rows[0][0]).toBe('pr-f');
     expect(withFin.tables[1].rows).toHaveLength(1);
 
@@ -497,7 +499,7 @@ describe('buildShowAndSellReport', () => {
         sale('s-void', 1000, { methodCode: 'builtin:cash' }, undefined, 'VOIDED'),
       ],
     });
-    expect(reopened.summary[0].value).toBe('REOPENED / v4');
+    expect(reopened.summary[0].value).toBe('Reopened (Live)');
     expect(reopened.summary[1].value).toBe('$80.00');
     expect(reopened.summary[2].value).toBe('$80.00');
     expect(reopened.tables[1].rows[0]).toEqual(['Prior Caramel', 10, 0, 5, -5]);
@@ -554,9 +556,10 @@ describe('buildSellerReport', () => {
       'Grand Total',
     ]);
     expect(table.rows.map((r) => r[0])).toEqual(['Avery', 'Extra Scout', 'Remy Removed']);
-    expect(table.rows[0]).toEqual(['Avery', 'ACTIVE', 8, '$86.00', 10, '$150.00', '$236.00']);
-    expect(table.rows[1]).toEqual(['Extra Scout', 'ACTIVE', 0, '$0.00', 0, '$0.00', '$0.00']);
-    expect(table.rows[2]).toEqual(['Remy Removed', 'REMOVED', 0, '$0.00', 3, '$5.00', '$5.00']);
+    expect(table.rows[0]).toEqual(['Avery', 'Active', 8, '$86.00', 10, '$150.00', '$236.00']);
+    expect(table.rows[1]).toEqual(['Extra Scout', 'Active', 0, '$0.00', 0, '$0.00', '$0.00']);
+    expect(table.rows[2]).toEqual(['Remy Removed', 'Removed', 0, '$0.00', 3, '$5.00', '$5.00']);
+    expect(table.emptyNote).toBe('No sellers recorded yet.');
     expect(table.footer).toEqual([
       'Total (Door-to-Door + Approved Show & Sell Credits)',
       '',
@@ -1124,14 +1127,14 @@ describe('Phase 10 report builders', () => {
     });
     const model = buildUnitShowSellTabReport(ds);
     expect(model.summary.map((m) => [m.label, m.value])).toEqual([
-      ['Total Pool', '$60.00'],
-      ['Total Sales', '3'],
+      ['Approved Pool', '$60.00'],
+      ['Recorded Sales', '3'],
       ['Confirmed Minutes', '45'],
     ]);
     expect(model.screenTable.headers).toEqual([
       'Location',
       'Status',
-      'Sales',
+      'Sale Count',
       'Pool',
       'Expected Cash',
       'Actual Cash',
@@ -1155,13 +1158,14 @@ describe('Phase 10 report builders', () => {
       'Booth',
       'Reopened',
       1,
-      '$0.00',
-      '$0.00',
-      '$0.00',
-      '$0.00',
+      'Pending',
+      'Pending',
+      'Pending',
+      'Pending',
       0,
       'Cash $50.00',
     ]);
+    expect(model.screenTable.emptyNote).toBe('No Show & Sell events recorded yet.');
     expect(model.csvTable.headers).toHaveLength(13);
     expect(model.csvTable.headers.slice(9)).toEqual([
       'Start',
@@ -1238,8 +1242,29 @@ describe('Phase 10 report builders', () => {
     const caseyCsv = model.summaryCsvTable.rows.find((r) => r[0] === 'Casey')!;
     expect(caseyCsv[6]).toBe('CAMP#9');
     expect(caseyCsv[7]).toBe('');
-    expect(model.orderDetailsTable.headers).toHaveLength(7);
-    expect(model.orderDetailsTable.rows.every((r) => r.length === 7)).toBe(true);
+    expect(model.orderDetailsTable.headers).toEqual([
+      'Order',
+      'Order Date',
+      'Seller',
+      'Product',
+      'Qty',
+      'Fulfilled Qty',
+      'Unit Price',
+      'Subtotal',
+    ]);
+    expect(model.orderDetailsTable.rows.every((r) => r.length === 8)).toBe(true);
+    expect(model.orderDetailsTable.align).toEqual([
+      'left',
+      'left',
+      'left',
+      'left',
+      'right',
+      'right',
+      'right',
+      'right',
+    ]);
+    expect(model.orderDetailsTable.rows.map((r) => r[0])).toEqual(['#1', '#1', '#2', '#2']);
+    expect(model.orderDetailsTable.emptyNote).toBe('No order details recorded yet.');
     expect(model.xlsxTables.map((t) => t.sheetName)).toEqual([
       'Seller Summary',
       'Order Details',
@@ -1286,6 +1311,9 @@ describe('Phase 10 report builders', () => {
     const orderLines = [makeUcOrder({})];
     const model = buildUnitInventoryTabReport(ds, orderLines);
     expect(model.basisLabel).toBe('Council Need (After Assignments)');
+    expect(model.basisShortLabel).toBe('After Assignments');
+    expect(model.custodyTable.emptyNote).toBe('No Scouts currently hold stock in custody.');
+    expect(model.inventoryTable.emptyNote).toBe('No product inventory recorded yet.');
     expect(model.inventoryTable.headers).toHaveLength(14);
     expect(model.inventoryTable.headers[7]).toBe('Total Unit-Owned');
     expect(model.inventoryTable.headers[9]).toBe('Uncovered We Owe');
@@ -1306,6 +1334,7 @@ describe('Phase 10 report builders', () => {
 
     const phys = buildUnitInventoryTabReport(makeUnitDataset(), []);
     expect(phys.basisLabel).toBe('Council Need (Physical Stock)');
+    expect(phys.basisShortLabel).toBe('Physical Stock');
     expect(phys.inventoryTable.headers[11]).toBe('Council Need (Physical Stock) (Primary)');
   });
 
@@ -1369,6 +1398,9 @@ describe('Phase 10 report builders', () => {
     expect(all.screenTable.headers).not.toContain('Email');
     expect(all.screenTable.rows).toHaveLength(2);
     expect(all.screenTable.rows.every((r) => r.length === 10)).toBe(true);
+    expect(all.screenTable.rows.map((r) => r[8])).toEqual(['Open', 'Closed']);
+    expect(all.csvTable.rows.map((r) => r[8])).toEqual(['Open', 'Closed']);
+    expect(all.screenTable.emptyNote).toBe('No We Owe obligations match this filter.');
     expect(JSON.stringify(all.screenTable.rows)).not.toContain('3035550000');
     expect(all.csvTable.headers).toHaveLength(12);
     expect(all.csvTable.headers.slice(10)).toEqual(['We-Owe ID', 'Close Reason']);
@@ -1496,7 +1528,18 @@ describe('Phase 10 report builders', () => {
 
     expect(model.custodyTable.rows).toHaveLength(2);
     expect(model.custodyTable.headers).toEqual(['Product', 'In Custody']);
-    expect(model.shiftsTable.headers).toEqual(['Event', 'Slot', 'Status', 'Confirmed Min']);
+    expect(model.shiftsTable.headers).toEqual(['Event', 'Shift', 'Status', 'Confirmed Min']);
+    expect(model.shiftsTable.emptyNote).toBe('No Show & Sell shifts signed up yet.');
+    expect(model.shiftsTable.rows[0][1]).toMatch(/^Morning · /);
+    expect(model.shiftsTable.rows[0][2]).toBe('Active');
+    expect(model.shiftsTable.rows[1][1]).not.toContain('·');
+    expect(model.shiftsTable.rows[5][2]).toBe('Cancelled');
+    expect(model.pendingHoursTable.rows.every((r) => r[2] === 'Active')).toBe(true);
+    expect(model.pendingHoursTable.emptyNote).toBe('No pending Show & Sell hours.');
+    expect(model.approvedCreditsTable.emptyNote).toBe('No approved Show & Sell credits yet.');
+    expect(model.individualSalesTable.emptyNote).toBe('No individual orders recorded yet.');
+    expect(model.custodyTable.emptyNote).toBe('No products currently held in custody.');
+    expect(model.shiftRows[0].icsAttrs!['data-slot-window']).not.toContain('·');
     expect(model.shiftRows).toHaveLength(7);
     expect(model.shiftRows[0].icsAttrs).not.toBeNull();
     expect(model.shiftRows[0].icsAttrs!['data-unit-name']).toBe('Pack 149');
@@ -1665,18 +1708,18 @@ describe('Phase 10 report builders', () => {
     });
     const model = buildUnitShowSellTabReport(ds);
     expect(model.summary.map((m) => [m.label, m.value])).toEqual([
-      ['Total Pool', '$0.00'],
-      ['Total Sales', '3'],
+      ['Approved Pool', '$0.00'],
+      ['Recorded Sales', '3'],
       ['Confirmed Minutes', '0'],
     ]);
     expect(model.screenTable.rows[0]).toEqual([
       'Reopened Booth',
       'Reopened',
       2,
-      '$0.00',
-      '$0.00',
-      '$0.00',
-      '$0.00',
+      'Pending',
+      'Pending',
+      'Pending',
+      'Pending',
       0,
       'Cash $30.00, Venmo $20.00',
     ]);
@@ -1685,10 +1728,10 @@ describe('Phase 10 report builders', () => {
       'Fin Unapproved',
       'Finalized',
       1,
-      '$0.00',
-      '$0.00',
-      '$0.00',
-      '$0.00',
+      'Pending',
+      'Pending',
+      'Pending',
+      'Pending',
       0,
       'Cash $15.00',
     ]);
@@ -1755,5 +1798,60 @@ describe('Phase 10 report builders', () => {
     });
     expect(String(tzEvent.tables[2].rows[0][0])).toContain('MST');
     expect(tzEvent.tables[2].rows[1][0]).toBe('not-a-date');
+  });
+
+  it('numbers distinct and missing order ids per order and renders dash placeholders for zero-sale pre-finalization events', () => {
+    const ds = makeUnitDataset({
+      events: [makeEvent('ev-scheduled', 'Scheduled Booth', 'SCHEDULED')],
+      sales: [],
+      finalizations: [],
+    });
+    const showSell = buildUnitShowSellTabReport(ds);
+    expect(showSell.screenTable.rows[0]).toEqual([
+      'Scheduled Booth',
+      'Scheduled',
+      0,
+      '—',
+      '—',
+      '—',
+      '—',
+      0,
+      '',
+    ]);
+    expect(showSell.screenTable.emptyNote).toBe('No Show & Sell events recorded yet.');
+    expect(showSell.csvTable.emptyNote).toBe('No Show & Sell events recorded yet.');
+    expect(showSell.xlsxTables[1].emptyNote).toBe('No Show & Sell events recorded yet.');
+
+    const seller = buildUnitSellerTabReport(ds, [
+      makeUcOrder({ orderId: '', lineItems: [orderLineItem({ productName: 'A' }), orderLineItem({ productName: 'B' })] }),
+      makeUcOrder({ orderId: 'repeat', lineItems: [orderLineItem({ productName: 'C' })] }),
+      makeUcOrder({ orderId: 'repeat', lineItems: [orderLineItem({ productName: 'D' })] }),
+      makeUcOrder({ orderId: undefined as unknown as string, lineItems: [orderLineItem({ productName: 'E' })] }),
+    ]);
+    expect(seller.orderDetailsTable.rows.map((r) => r[0])).toEqual(['#1', '#1', '#2', '#2', '#3']);
+    expect(seller.summaryTable.emptyNote).toBe('No sellers recorded yet.');
+    expect(seller.summaryCsvTable.emptyNote).toBe('No sellers recorded yet.');
+    expect(seller.xlsxTables[2].emptyNote).toBe('No sellers recorded yet.');
+
+    expect(buildIndividualCampaignOrderReport([], 'c1').emptyNote).toBe('No individual orders recorded yet.');
+    expect(buildInventoryAndCouncilReport(ds, []).emptyNote).toBe('No product inventory recorded yet.');
+    expect(buildWeOweReport(ds).emptyNote).toBe('No We Owe obligations match this filter.');
+    expect(buildUnitShowAndSellSummaryReport(ds).emptyNote).toBe('No Show & Sell events recorded yet.');
+    expect(buildUnitWeOweTabReport(ds).xlsxTables[1].emptyNote).toBe('No We Owe obligations match this filter.');
+    const ssTables = buildShowAndSellReport({
+      mode: 'snapshot',
+      unit: { unitId: 'U1', displayName: 'Pack', councilNeedBasis: 'PHYSICAL_STOCK' },
+      unitCampaign: { unitCampaignId: 'UC1' },
+      event: makeEvent('E1', 'Booth'),
+      products: [],
+      members: [],
+      selectedFinalization: { versionNumber: 1, status: 'APPROVED', wholePoolCents: 0 },
+      availableFinalizationVersions: [1],
+    }).tables;
+    expect(ssTables.map((t) => t.emptyNote)).toEqual([
+      'No Scout credits recorded yet.',
+      'No return lines recorded yet.',
+      'No active sales recorded yet.',
+    ]);
   });
 });
