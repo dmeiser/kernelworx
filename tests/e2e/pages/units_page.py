@@ -40,24 +40,27 @@ class UnitsPage(BasePage):
     """Page object for the ``/units`` route and its ``/units/:unitId`` detail page.
 
     The list page (``UnitsPage.tsx``) renders one ``div.MuiCard-root`` card per
-    unit: an ``h6`` display name (or the ``"Type Number"`` fallback), a
-    ``body2`` identity line ``"{unitType} {unitNumber} · {city}, {state}"``, an
-    admin-count chip, and a *View* button linking to the detail page.  The
-    detail page (``UnitDetailPage.tsx``) renders four MUI tabs — Settings,
-    Unit Admins & Invites, Payment Methods, Campaigns — each a section
-    component.
+    unit (``UnitCard.tsx``): an ``h3`` display name (or the ``"Type Number"``
+    fallback), a ``body2`` identity line ``"{unitType} {unitNumber} · {city},
+    {state}"``, an admin-count chip, an optional latest-campaign block, and a
+    vertical stack of direct actions — *View Latest Campaign* (rendered only
+    when the unit holds at least one campaign), *View All Campaigns*, and
+    *Unit Settings*.  The detail page (``UnitDetailPage.tsx``) renders four
+    MUI tabs — Settings, Unit Admins & Invites, Payment Methods, Campaigns —
+    each a section component.
 
     Selector notes:
 
-    * Rows are targeted by scoping to ``div.MuiCard-root`` filtered by exact
-      text (the same pattern as :mod:`tests.e2e.pages.payment_page`).
+    * Cards are targeted by scoping to ``div.MuiCard-root`` filtered by the
+      card's ``h3`` title (the same pattern as
+      :mod:`tests.e2e.pages.payment_page`).
     * MUI ``Typography`` maps its variant to a tag: ``body1``/``body2``
       render a ``<p>`` (``body1`` is the variant-less default), ``subtitle1``
       / ``subtitle2`` an ``<h6>``, and ``caption`` a ``<span>``; the ``h1``-
-      ``h6`` variants render their heading tag.  The invite code and campaign
-      header rows are therefore ``p``/``h6`` text nodes; row-level actions
-      are reached through ``xpath=ancestor::div[1]`` from the row's action
-      button.
+      ``h6`` variants render their heading tag (``UnitCard``'s title pins
+      ``component="h3"``).  The invite code and campaign header rows are
+      therefore ``p``/``h6`` text nodes; row-level actions are reached
+      through ``xpath=ancestor::div[1]`` from the row's action button.
     * MUI ``Alert`` severity classes carry the severity (``error`` ->
       ``MuiAlert-standardError``); every Alert has ``role="alert"``.
     * The payment-methods section reuses the account page's
@@ -73,10 +76,14 @@ class UnitsPage(BasePage):
     TAB_PAYMENTS: str = "Payment Methods"
     TAB_CAMPAIGNS: str = "Campaigns"
 
-    # List page (UnitsPage.tsx)
+    # List page (UnitsPage.tsx -> UnitCard.tsx)
     _CREATE_BTN: str = "Create Unit"
     _REDEEM_INVITE_BTN: str = "Redeem Unit Invite"
-    _VIEW_BTN: str = "View"
+    # The card's three direct actions; the latest-campaign one renders only
+    # for a unit that holds at least one campaign.
+    _VIEW_LATEST_CAMPAIGN_BTN: str = "View Latest Campaign"
+    _VIEW_ALL_CAMPAIGNS_BTN: str = "View All Campaigns"
+    _UNIT_SETTINGS_BTN: str = "Unit Settings"
 
     # Create dialog (CreateUnitDialog.tsx)
     _CREATE_DIALOG_TITLE: str = "Create Unit"
@@ -237,15 +244,52 @@ class UnitsPage(BasePage):
         return str(self.page.get_by_role("heading", level=1).first.inner_text())
 
     def open_unit(self, display_name: str) -> None:
-        """Click the *View* button on the card for *display_name*.
+        """Click the *Unit Settings* action on the card for *display_name*.
+
+        Lands on the detail page's Settings tab (``/units/:unitId/settings``),
+        which is what every caller of this helper expects: the unit id is the
+        first ``/units/`` path segment either way, so the ``/units/([^/]+)``
+        parse each caller runs off ``page.url`` is unchanged.
 
         Args:
             display_name: Exact display name shown on the unit card.
         """
         row = self.unit_row(display_name)
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-        row.get_by_role("button", name=self._VIEW_BTN, exact=True).click()
+        row.get_by_role("button", name=self._UNIT_SETTINGS_BTN, exact=True).click()
         self.wait_for_url_contains("/units/")
+        self.wait_for_loading()
+
+    def open_all_campaigns(self, display_name: str) -> None:
+        """Click *View All Campaigns* on the card for *display_name*.
+
+        Lands on the unit's Campaigns tab (``/units/:unitId/campaigns``).
+
+        Args:
+            display_name: Exact display name shown on the unit card.
+        """
+        row = self.unit_row(display_name)
+        expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        row.get_by_role("button", name=self._VIEW_ALL_CAMPAIGNS_BTN, exact=True).click()
+        self.wait_for_url_contains("/campaigns")
+        self.wait_for_loading()
+
+    def open_latest_campaign(self, display_name: str) -> None:
+        """Click *View Latest Campaign* on the card for *display_name*.
+
+        The action renders only for a unit that holds at least one campaign;
+        it lands on that campaign's detail page
+        (``/units/:unitId/campaigns/:unitCampaignId``).
+
+        Args:
+            display_name: Exact display name shown on the unit card.
+        """
+        row = self.unit_row(display_name)
+        expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        button = row.get_by_role("button", name=self._VIEW_LATEST_CAMPAIGN_BTN, exact=True)
+        expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        button.click()
+        self.wait_for_url_contains("/campaigns/")
         self.wait_for_loading()
 
     # ------------------------------------------------------------------
@@ -255,10 +299,16 @@ class UnitsPage(BasePage):
     def unit_row(self, display_name: str) -> Locator:
         """Return a locator for the unit card whose display name is *display_name*.
 
+        The card's title is its ``h3``, so the card is matched through that
+        heading rather than any text node: the identity line, the admin chip,
+        and the latest-campaign block all carry text of their own, and only
+        the title is the display name.
+
         Args:
             display_name: Exact display name (case-sensitive).
         """
-        return self.page.locator("div.MuiCard-root").filter(has=self.page.get_by_text(display_name, exact=True)).first
+        heading = self.page.get_by_role("heading", level=3, name=display_name, exact=True)
+        return self.page.locator("div.MuiCard-root").filter(has=heading).first
 
     def has_unit(self, display_name: str) -> bool:
         """Return ``True`` when a card with *display_name* is visible.

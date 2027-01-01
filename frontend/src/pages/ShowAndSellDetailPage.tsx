@@ -20,7 +20,7 @@
  * start-end window in the unit's timezone (plus the address when set), a back
  * button to the campaign, the event's effective status as a chip, and a
  * "Printable Sheets" button that opens the printable Sales Sheet / Payment
- * Help Sheet dialog - which the Sales Desk section can also open.
+ * Help Sheet dialog.
  */
 
 import React, { useState, type SyntheticEvent } from 'react';
@@ -275,7 +275,6 @@ interface SectionProps {
   dataset: DatasetRow;
   roster: RosterScout[];
   refetchAll: () => Promise<void>;
-  onOpenPrintableSheets: () => void;
 }
 
 /** One renderer per tab value; each is a tiny function so the dispatch stays simple. */
@@ -310,7 +309,6 @@ const renderSalesSection = ({
   allocations,
   sales,
   refetchAll,
-  onOpenPrintableSheets,
 }: SectionProps) => (
   <EventSalesSection
     event={event}
@@ -320,7 +318,6 @@ const renderSalesSection = ({
     allocations={allocations}
     sales={sales}
     onChanged={refetchAll}
-    onOpenPrintableSheets={onOpenPrintableSheets}
   />
 );
 
@@ -417,7 +414,6 @@ const EventDetailView: React.FC<EventDetailViewProps> = ({
         dataset={dataset}
         roster={roster}
         refetchAll={refetchAll}
-        onOpenPrintableSheets={openPrintableSheets}
       />
       <PrintableSheetsDialog open={printOpen} onClose={() => setPrintOpen(false)} dataset={dataset} />
     </Box>

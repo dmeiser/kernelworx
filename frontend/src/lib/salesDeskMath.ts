@@ -2,7 +2,7 @@
  * Pure math helpers for the Show & Sell Sales Desk (PR 2: first-class split
  * payments and the rebuilt Sales Desk).
  *
- * The row draft field is named `qtys` (per the Sales Desk UX spec); it is
+ * The sale draft field is named `qtys` (per the Sales Desk UX spec); it is
  * not a dictionary word.
  * cspell:ignore qtys
  *
@@ -15,9 +15,10 @@
  * without casts.
  *
  * Two entry modes feed one planned-sale shape (`DeskSaleEntry`):
- * - Record Individual Sales: one ledger row per customer sale. A row with
- *   a single payment leg auto-covers 100% of the row total; a split row's
- *   positive legs must sum to the row total exactly.
+ * - Record Individual Sales: one customer sale at a time, typed into the
+ *   unified vertical product table. A single payment leg auto-covers 100%
+ *   of the sale total; split legs' positive amounts must sum to the sale
+ *   total exactly.
  * - Record Tallied Totals: Products Sold quantities plus Payments
  *   Collected dollar amounts, saved as one walk-up sale.
  *
@@ -115,9 +116,9 @@ export interface DeskSalePaymentInput {
   otherDetails: string | null;
 }
 
-/** One planned walk-up sale: a ledger row (individual) or the tally grid (tallied). */
+/** One planned walk-up sale: one customer sale (individual) or the tally grid (tallied). */
 export interface DeskSaleEntry {
-  /** Draft group key: `'tallied'` for Record Tallied Totals, or `row.rowId` for Record Individual Sales. */
+  /** Draft group key: `'tallied'` for Record Tallied Totals, `'individual'` for Record Individual Sales. */
   groupKey: string;
   lineItems: DeskSaleLineInput[];
   payments: DeskSalePaymentInput[];
@@ -151,15 +152,16 @@ export interface DeskSalesPlan extends DeskTotals {
 export interface DeskPaymentLegDraft {
   legId: string;
   paymentCode: string;
-  /** Raw dollar text used when the row has 2+ legs (split mode). Ignored in 1-leg mode where the single leg auto-covers 100% of rowTotalCents. */
+  /** Raw dollar text used when the sale has 2+ legs (split mode). Ignored in 1-leg mode where the single leg auto-covers 100% of the sale total. */
   amountRaw: string;
   otherDetails: string;
 }
 
-/** One Record Individual Sales ledger row's raw draft. */
-export interface DeskIndividualRowDraft {
-  rowId: string;
+/** The Record Individual Sales draft: one customer sale's product quantities and payment legs. */
+export interface DeskIndividualSaleDraft {
+  /** Product id -> raw quantity text. */
   qtys: Record<string, string>;
+  /** Payment legs: 1 leg auto-covers 100% of totalCents; 2+ legs must balance totalCents. */
   payments: DeskPaymentLegDraft[];
 }
 
@@ -490,29 +492,46 @@ const allocationRefusal = (
 const firstRefusal = (refusals: (string | null)[]): string | null =>
   refusals.find((refusal) => refusal !== null) ?? null;
 
-/** The first non-null value `pick` produces across the items, or null. */
-const firstMessage = <T>(items: ReadonlyArray<T>, pick: (item: T) => string | null): string | null => {
-  for (const item of items) {
-    const message = pick(item);
-    if (message !== null) {
-      return message;
-    }
-  }
-  return null;
+/** True when some catalog products have positive open allocation and others have zero. */
+export const hasPartialBoothAllocation = (
+  products: ReadonlyArray<DeskProduct>,
+  remainingByProduct: Record<string, number>,
+): boolean =>
+  products.some((product) => remainingFor(remainingByProduct, product.productId) > 0) &&
+  products.some((product) => remainingFor(remainingByProduct, product.productId) <= 0);
+
+/** Count of catalog products with positive open allocation. */
+export const countAllocatedProducts = (
+  products: ReadonlyArray<DeskProduct>,
+  remainingByProduct: Record<string, number>,
+): number => products.filter((product) => remainingFor(remainingByProduct, product.productId) > 0).length;
+
+/**
+ * Filters catalog products by optional allocation presence and case-insensitive
+ * substring match on productName. Preserves original catalog order.
+ */
+export const filterDeskProducts = <T extends DeskProduct>(
+  products: ReadonlyArray<T>,
+  remainingByProduct: Record<string, number>,
+  searchQuery: string,
+  onlyAllocated: boolean,
+): T[] => {
+  const needle = searchQuery.trim().toLowerCase();
+  return products.filter(
+    (product) =>
+      (!onlyAllocated || remainingFor(remainingByProduct, product.productId) > 0) &&
+      (needle === '' || product.productName.toLowerCase().includes(needle)),
+  );
 };
 
-/** The parsed cents of every leg, or null when any leg's raw text is invalid. */
-const parseLegsToCents = (legs: ReadonlyArray<DeskPaymentLegDraft>): number[] | null => {
-  const cents: number[] = [];
-  for (const leg of legs) {
-    const parsed = parseDollarAmountToCents(leg.amountRaw);
-    if (parsed === null) {
-      return null;
-    }
-    cents.push(parsed);
-  }
-  return cents;
-};
+/**
+ * The parsed cents of every leg, in leg order. A leg whose raw text is
+ * invalid contributes NaN: the split-mode validity gate refuses the sale
+ * while any NaN is present, and the money-carrying filter (`> 0`) skips
+ * NaN entries, so no invalid amount can ever reach a payment.
+ */
+const parseLegsToCents = (legs: ReadonlyArray<DeskPaymentLegDraft>): number[] =>
+  legs.map((leg) => parseDollarAmountToCents(leg.amountRaw) ?? Number.NaN);
 
 /** True when the legs reuse one payment code (the backend takes each method once per sale). */
 const hasDuplicateLegCode = (legs: ReadonlyArray<DeskPaymentLegDraft>): boolean => {
@@ -536,7 +555,7 @@ const legCarriesMoney = (leg: DeskPaymentLegDraft): boolean => {
  * The first OTHER leg whose raw details text exceeds the 500-char cap.
  * In split mode only money-carrying OTHER legs are checked (a zero-amount
  * OTHER leg's details are not in play); in single-leg mode the leg's raw
- * amount is ignored (it auto-covers the row total), so every OTHER leg is
+ * amount is ignored (it auto-covers the sale total), so every OTHER leg is
  * checked.
  */
 const oversizedOtherDetailsError = (legs: ReadonlyArray<DeskPaymentLegDraft>, prefix: string): string | null => {
@@ -564,16 +583,16 @@ const splitLegLiveError = (legs: ReadonlyArray<DeskPaymentLegDraft>, prefix: str
   if (legs.length <= 1) {
     return null;
   }
-  return parseLegsToCents(legs) === null ? `${prefix}enter a valid dollar amount.` : null;
+  return parseLegsToCents(legs).some((cents) => Number.isNaN(cents)) ? `${prefix}enter a valid dollar amount.` : null;
 };
 
 /**
  * The legs the duplicate-method and payments-cap checks see. In split mode
  * only the money-carrying (active) legs count: an inert blank or $0 leg is
  * never submitted, so its method code and its slot against the cap are not
- * in play (a split row of Cash $45.00 plus an idle blank Cash leg is one
+ * in play (a split sale of Cash $45.00 plus an idle blank Cash leg is one
  * Cash payment, not a duplicate, and one slot, not two). In single-leg mode
- * every leg counts, because the one leg auto-covers the row total whatever
+ * every leg counts, because the one leg auto-covers the sale total whatever
  * its raw text says.
  */
 const checkedLegs = (legs: ReadonlyArray<DeskPaymentLegDraft>): ReadonlyArray<DeskPaymentLegDraft> =>
@@ -661,9 +680,9 @@ const splitLegOutcome = (
   if (zeroTotal !== null) {
     return { payments: [], balanced: false, liveError: zeroTotal, submitError: null };
   }
-  const cents = parseLegsToCents(legs) ?? [];
-  const positive = legs
-    .map((leg, index) => ({ leg, cents: cents[index] ?? 0 }))
+  const cents = parseLegsToCents(legs);
+  const positive: DeskPositiveLeg[] = legs
+    .map((leg, index) => ({ leg, cents: cents[index] }))
     .filter((entry) => entry.cents > 0);
   const sumCents = positive.reduce((sum, entry) => sum + entry.cents, 0);
   if (sumCents !== totalCents) {
@@ -686,9 +705,9 @@ const splitLegOutcome = (
  * The shared payment-leg validation for one sale: a single leg auto-covers
  * 100% of `totalCents` (its raw amount is ignored), while 2+ legs must be
  * valid, duplicate-free, and sum to `totalCents` exactly. `prefix` labels
- * the sale in the messages (`"Row 3: "` for ledger rows, `""` elsewhere)
- * and `totalLabel` names the total the mismatch message quotes (`"row total"`
- * or `"sale total"`).
+ * the sale in the messages and `totalLabel` names the total the mismatch
+ * message quotes; the individual-sale builder and the correction dialog
+ * both pass `""` and `"sale total"`.
  */
 const validatePaymentLegs = (
   legs: ReadonlyArray<DeskPaymentLegDraft>,
@@ -709,8 +728,9 @@ const validatePaymentLegs = (
 
 /**
  * The correction dialog's payment validation: the same leg rules as the
- * ledger rows, balanced against the sale's fixed total, with the live and
- * submit refusals merged into the one `error` the dialog shows on Save.
+ * individual-sale builder, balanced against the sale's fixed total, with
+ * the live and submit refusals merged into the one `error` the dialog
+ * shows on Save.
  */
 export const validateCorrectionPayments = (
   legs: DeskPaymentLegDraft[],
@@ -721,7 +741,7 @@ export const validateCorrectionPayments = (
 };
 
 /**
- * The entered cents per payment code across a split row's legs, each leg
+ * The entered cents per payment code across a split sale's legs, each leg
  * parsed independently: an invalid sibling leg's text never wipes out a
  * valid sibling's live method chip (only its own cents are skipped).
  */
@@ -736,134 +756,78 @@ const methodCentsForLegs = (legs: ReadonlyArray<DeskPaymentLegDraft>): Map<strin
   return totals;
 };
 
-/** The row's per-method attribution: a single leg covers the row total; split legs their own amounts. */
-const rowMethodCents = (row: DeskIndividualRowDraft, rowTotalCents: number): Map<string, number> => {
-  const [onlyLeg] = row.payments;
-  if (row.payments.length === 1 && onlyLeg !== undefined) {
-    const totals = new Map<string, number>();
-    totals.set(onlyLeg.paymentCode, rowTotalCents);
-    return totals;
+/** The per-method cents attribution for one sale's live method chips: a single leg covers the sale total; split legs their own amounts. */
+const saleMethodCents = (legs: ReadonlyArray<DeskPaymentLegDraft>, totalCents: number): Record<string, number> => {
+  const [onlyLeg] = legs;
+  if (legs.length === 1 && onlyLeg !== undefined) {
+    return { [onlyLeg.paymentCode]: totalCents };
   }
-  return methodCentsForLegs(row.payments);
+  return Object.fromEntries(methodCentsForLegs(legs));
 };
 
-/** One ledger row's fully parsed state: its sale (when ready) and its errors. */
-interface DeskParsedRow {
-  /** The planned sale, or null when the row carries no units or its legs do not balance. */
-  entry: DeskSaleEntry | null;
-  /** The row's units state (all zeros when no cell carries units). */
-  quantities: DeskQuantities;
-  /** The row's attributed cents per payment code for the live method chips. */
-  methodCents: Map<string, number>;
-  /** The immediate-input refusal (invalid text, duplicate method, oversized details). */
-  liveError: string | null;
-  /** The save-time refusal (missing Other details or the balance mismatch). */
-  submitError: string | null;
-}
+/** The lines-cap refusal when a sale's positive cells outnumber the backend's per-sale line limit. */
+const quantitiesLinesExceededError = (lineItems: DeskSaleLineInput[]): string | null =>
+  lineItems.length > MAX_DESK_SALE_LINES ? DESK_SALE_LINES_EXCEEDED_MESSAGE : null;
 
-/** Parses one ledger row: quantities, legs, and the row's sale entry when it is ready. */
-const parseIndividualRow = (
-  row: DeskIndividualRowDraft,
-  products: DeskProduct[],
-  rowNumber: number,
-): DeskParsedRow => {
-  const prefix = `Row ${rowNumber}: `;
-  const qtyCells = quantityCells(row.qtys, products);
-  const liveError = invalidQuantityError(qtyCells, prefix);
-  const quantities = quantitiesFrom(positiveQuantities(qtyCells));
-  if (quantities.totalUnits === 0) {
-    return { entry: null, quantities, methodCents: new Map<string, number>(), liveError, submitError: null };
-  }
-  const outcome = validatePaymentLegs(row.payments, quantities.totalCents, prefix, 'row total');
+/** The plan for a draft whose cells carry no units: no sale, the quantity refusal live, and the empty-batch refusal on save. */
+const emptyIndividualPlan = (qtyLiveError: string | null): DeskSalesPlan => {
+  const submitError = qtyLiveError ?? EMPTY_DESK_BATCH_MESSAGE;
   return {
-    entry: outcome.balanced
-      ? {
-          groupKey: row.rowId,
-          lineItems: quantities.lineItems,
-          payments: outcome.payments,
-          totalCents: quantities.totalCents,
-        }
-      : null,
-    quantities,
-    methodCents: rowMethodCents(row, quantities.totalCents),
-    liveError: liveError ?? outcome.liveError,
-    submitError: outcome.submitError,
+    sales: [],
+    totalsByProduct: {},
+    totalsByMethod: {},
+    grandTotalCents: 0,
+    totalUnits: 0,
+    liveError: qtyLiveError,
+    submitError,
+    error: submitError,
   };
 };
 
-/** Merges one row's per-method cents into the batch totals. */
-const mergeMethodCents = (totals: Record<string, number>, rowCents: Map<string, number>): void => {
-  for (const [code, cents] of rowCents) {
-    totals[code] = (totals[code] ?? 0) + cents;
-  }
-};
-
-/** The batch totals across every parsed row. */
-const aggregateRows = (parsed: DeskParsedRow[]): DeskTotals => {
-  const totalsByProduct: Record<string, number> = {};
-  const totalsByMethod: Record<string, number> = {};
-  let grandTotalCents = 0;
-  let totalUnits = 0;
-  for (const row of parsed) {
-    for (const [productId, qty] of Object.entries(row.quantities.byProduct)) {
-      totalsByProduct[productId] = (totalsByProduct[productId] ?? 0) + qty;
-    }
-    mergeMethodCents(totalsByMethod, row.methodCents);
-    grandTotalCents += row.quantities.totalCents;
-    totalUnits += row.quantities.totalUnits;
-  }
-  return { totalsByProduct, totalsByMethod, grandTotalCents, totalUnits };
-};
-
-/** The 50-line refusal when ANY parsed row - balanced or not - carries more lines than the backend accepts. */
-const parsedLinesExceededError = (parsed: DeskParsedRow[]): string | null =>
-  parsed.some((row) => row.quantities.lineItems.length > MAX_DESK_SALE_LINES)
-    ? DESK_SALE_LINES_EXCEEDED_MESSAGE
-    : null;
-
-/** The live refusals of the individual batch: first row error, then the line cap on every parsed row, then sale caps, then allocation. */
-const individualLiveError = (
-  parsed: DeskParsedRow[],
-  sales: DeskSaleEntry[],
-  totals: DeskTotals,
-  products: DeskProduct[],
-  remainingByProduct: Record<string, number>,
-  checkAllocations: boolean,
-): string | null =>
-  firstMessage(parsed, (row) => row.liveError) ??
-  parsedLinesExceededError(parsed) ??
-  firstRefusal(sales.map(saleLimitRefusal)) ??
-  allocationRefusal(totals.totalsByProduct, products, remainingByProduct, checkAllocations);
-
-/** The save-time refusals of the individual batch: row submit errors, then the empty batch. */
-const individualSubmitError = (parsed: DeskParsedRow[], liveError: string | null, totalUnits: number): string | null => {
-  if (liveError !== null) {
-    return liveError;
-  }
-  const rowError = firstMessage(parsed, (row) => row.submitError);
-  return rowError ?? (totalUnits === 0 ? EMPTY_DESK_BATCH_MESSAGE : null);
-};
-
 /**
- * Plans the Record Individual Sales batch: one walk-up sale per ledger row
- * that carries units, with single-leg rows auto-covering their row total
- * and split rows requiring their positive legs to balance. Rows are
- * numbered 1-based in the messages; `totalsByMethod` attributes each
- * single-leg row's total to its method and each split row's valid positive
- * legs to their own methods, even while a row is unbalanced.
+ * Plans one Record Individual Sales sale from the unified vertical product
+ * table: the entered product quantities become the sale's line items, a
+ * single payment leg auto-covers the sale total, and 2+ legs must balance
+ * it exactly. `totalsByMethod` attributes the total to the single leg's
+ * method or each split leg's own valid amounts, even while the legs are
+ * unbalanced. With no units entered the plan carries no sale and refuses
+ * on save with the empty-batch message; the 50-line cap is checked even
+ * while split legs are unbalanced.
  */
-export const buildIndividualSalesPlan = (
-  rows: DeskIndividualRowDraft[],
+export const buildIndividualSalePlan = (
+  draft: DeskIndividualSaleDraft,
   products: DeskProduct[],
   remainingByProduct: Record<string, number>,
   checkAllocations: boolean,
 ): DeskSalesPlan => {
-  const parsed = rows.map((row, index) => parseIndividualRow(row, products, index + 1));
-  const sales = parsed.flatMap((row) => (row.entry === null ? [] : [row.entry]));
-  const totals = aggregateRows(parsed);
-  const liveError = individualLiveError(parsed, sales, totals, products, remainingByProduct, checkAllocations);
-  const submitError = individualSubmitError(parsed, liveError, totals.totalUnits);
-  return { sales, ...totals, liveError, submitError, error: submitError };
+  const qtyCells = quantityCells(draft.qtys, products);
+  const qtyLiveError = invalidQuantityError(qtyCells, '');
+  const quantities = quantitiesFrom(positiveQuantities(qtyCells));
+  if (quantities.totalUnits === 0) {
+    return emptyIndividualPlan(qtyLiveError);
+  }
+  const outcome = validatePaymentLegs(draft.payments, quantities.totalCents, '', 'sale total');
+  const sales = outcome.balanced
+    ? [{ groupKey: 'individual', lineItems: quantities.lineItems, payments: outcome.payments, totalCents: quantities.totalCents }]
+    : [];
+  const liveError = firstRefusal([
+    qtyLiveError,
+    outcome.liveError,
+    quantitiesLinesExceededError(quantities.lineItems),
+    firstRefusal(sales.map(saleLimitRefusal)),
+    allocationRefusal(quantities.byProduct, products, remainingByProduct, checkAllocations),
+  ]);
+  const submitError = liveError ?? outcome.submitError;
+  return {
+    sales,
+    totalsByProduct: quantities.byProduct,
+    totalsByMethod: saleMethodCents(draft.payments, quantities.totalCents),
+    grandTotalCents: quantities.totalCents,
+    totalUnits: quantities.totalUnits,
+    liveError,
+    submitError,
+    error: submitError,
+  };
 };
 
 /**

@@ -1,17 +1,20 @@
 /**
  * UnitsPage - the caller's scout units (Show & Sell, slice 2).
  *
- * Lists every unit the caller holds an access grant to (MY_UNITS) with its
- * display name (or "Type Number" fallback), type + number, city/state, and
- * admin count, and links each row to /units/:unitId. Header actions open the
- * Create Unit dialog and jump to the shared accept-invite page in unit mode
- * (/accept-invite/unit) to redeem a unit invite.
+ * Lists every unit the caller holds an access grant to (MY_UNITS) in a
+ * responsive card grid (1/2/3 columns across breakpoints) that mirrors the
+ * My Scouts layout. Each UnitCard shows the unit's display name (or "Type
+ * Number" fallback), type + number, city/state, admin count, and its latest
+ * campaign, with direct actions to open the latest campaign, all campaigns,
+ * or the unit's settings. Header actions open the Create Unit dialog and jump
+ * to the shared accept-invite page in unit mode (/accept-invite/unit) to
+ * redeem a unit invite.
  */
 
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Box, Button, Card, CardContent, Chip, Stack, Typography } from '@mui/material';
+import { Box, Button, Grid, Stack } from '@mui/material';
 import { Add as AddIcon, CardGiftcard as RedeemInviteIcon } from '@mui/icons-material';
 
 import { MY_UNITS } from '../lib/unitGraphql';
@@ -20,11 +23,8 @@ import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { EmptyState } from '../components/EmptyState';
 import { CreateUnitDialog } from '../components/units/CreateUnitDialog';
+import { UnitCard } from '../components/units/UnitCard';
 import type { GqlUnitFieldsFragment } from '../types';
-
-/** Friendly name for a unit row: its displayName, or "Type Number". */
-const getUnitDisplayName = (unit: GqlUnitFieldsFragment): string =>
-  unit.displayName?.trim() || `${unit.unitType} ${unit.unitNumber}`;
 
 interface HeaderActionsProps {
   onCreate: () => void;
@@ -43,51 +43,19 @@ const HeaderActions: React.FC<HeaderActionsProps> = ({ onCreate, onRedeemInvite 
   </Stack>
 );
 
-interface UnitRowProps {
-  unit: GqlUnitFieldsFragment;
-}
-
-/** One unit card: identity, location, admin count, and a link to its detail page. */
-const UnitRow: React.FC<UnitRowProps> = ({ unit }) => {
-  const navigate = useNavigate();
-  const adminLabel = `${unit.adminCount} ${unit.adminCount === 1 ? 'admin' : 'admins'}`;
-
-  return (
-    <Card variant="outlined" sx={{ mb: 2 }}>
-      <CardContent sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="h6" noWrap>
-            {getUnitDisplayName(unit)}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {unit.unitType} {unit.unitNumber} · {unit.city}, {unit.state}
-          </Typography>
-          <Chip label={adminLabel} size="small" sx={{ mt: 1 }} />
-        </Box>
-        <Button
-          variant="outlined"
-          onClick={() => {
-            void navigate(`/units/${unit.unitId}`);
-          }}
-        >
-          View
-        </Button>
-      </CardContent>
-    </Card>
-  );
-};
-
 interface UnitListProps {
   units: GqlUnitFieldsFragment[];
 }
 
-/** The stacked unit cards. */
+/** The responsive unit card grid (My Scouts layout). */
 const UnitList: React.FC<UnitListProps> = ({ units }) => (
-  <Stack spacing={0}>
+  <Grid container spacing={2}>
     {units.map((unit) => (
-      <UnitRow key={unit.unitId} unit={unit} />
+      <Grid key={unit.unitId} size={{ xs: 12, sm: 6, md: 4 }}>
+        <UnitCard unit={unit} />
+      </Grid>
     ))}
-  </Stack>
+  </Grid>
 );
 
 interface UnitsContentProps {
