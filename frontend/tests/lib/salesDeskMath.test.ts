@@ -1,27 +1,33 @@
 /**
  * Tests for lib/salesDeskMath (Show & Sell Sales Desk, PR 2 rebuild).
  *
- * The row draft field is named `qtys` (per the Sales Desk UX spec) and the
- * inactive custom fixture is `pm-oldpay`; neither is a dictionary word.
- * cspell:ignore qtys oldpay
+ * The draft field is named `qtys` (per the Sales Desk UX spec), the
+ * inactive custom fixture is `pm-oldpay`, and the booth fixture town is
+ * `pecatonica`; none is a dictionary word.
+ * cspell:ignore qtys oldpay pecatonica
  *
  * Covers the payment-option ordering, the raw quantity parser, the integer-
  * cents dollar parser and its input formatter, the shared payment-summary
  * helpers, both plan builders (single-payment and multi-method split tallies,
- * single-leg auto-total and split ledger rows, the live-vs-submit error
- * channel split, duplicate methods, invalid text, Other-details rules, the
- * zero-total sale refusal, the 50-line and 10-payment caps, allocation
- * overflow and its post-finalized bypass, and empty batches), and the
- * correction-dialog leg validator.
+ * the single-customer-sale builder with single-leg auto-total and balanced
+ * split legs, the live-vs-submit error channel split, duplicate methods,
+ * invalid text, Other-details rules, the zero-total sale refusal, the 50-line
+ * and 10-payment caps, allocation overflow and its post-finalized bypass,
+ * empty drafts), the catalog filtering helpers (search text, the At Booth
+ * allocation filter, partial-allocation detection), and the correction-
+ * dialog leg validator.
  */
 
 import { describe, it, expect } from 'vitest';
 import {
-  buildIndividualSalesPlan,
+  buildIndividualSalePlan,
   buildTalliedTotalsPlan,
   collectOtherPaymentDetails,
+  countAllocatedProducts,
+  filterDeskProducts,
   formatCentsForInput,
   formatSalePaymentsSummary,
+  hasPartialBoothAllocation,
   orderSalesPaymentOptions,
   parseDeskQuantity,
   parseDollarAmountToCents,
@@ -36,7 +42,7 @@ import {
   ZERO_TOTAL_SALE_MESSAGE,
 } from '../../src/lib/salesDeskMath';
 import type {
-  DeskIndividualRowDraft,
+  DeskIndividualSaleDraft,
   DeskPaymentLegDraft,
   DeskPaymentMethod,
   DeskProduct,
@@ -71,6 +77,49 @@ const OPTIONS = orderSalesPaymentOptions(METHODS);
 /** Plenty of allocation left unless a test narrows it. */
 const PLENTY: Record<string, number> = { 'prod-corn': 100, 'prod-kettle': 100 };
 
+/** The 24-product pecatonica booth catalog as [productName, priceCents] pairs in booth order. */
+const PECATONICA_ITEMS: Array<[string, number]> = [
+  ['Caramel Corn 50ct Bag', 500],
+  ['Kettle Corn 1lb Box', 400],
+  ['Cheese Corn 8oz Bag', 350],
+  ['Caramel Popcorn Tin', 1200],
+  ['Cheddar Cheese Corn', 450],
+  ['Hot Cheese Corn', 475],
+  ['Dill Pickle Corn', 425],
+  ['Kettle Corn Gift Box', 1500],
+  ['Caramel Corn Family Pack', 900],
+  ['Buttered Topping Mix', 300],
+  ['Cheese Powder Single', 250],
+  ['Cinnamon Sugar Mix', 275],
+  ['Cherry Popcorn 8oz', 550],
+  ['Chili Lime Corn Mix', 475],
+  ['Honey Butter Topping', 325],
+  ['Maple Butter Topping', 350],
+  ['White Cheddar Cheese', 400],
+  ['Nacho Cheese Corn', 450],
+  ['Caramel Drizzle Syrup', 600],
+  ['Popcorn Salt Shaker', 150],
+  ['Booth Tote Bag', 200],
+  ['Gift Card Sleeve', 100],
+  ['Sticker Pack', 175],
+  ['Pecatonica Magnet', 300],
+];
+
+/** The realistic 24-product fixture catalog for the sales-desk filtering tests. */
+const PECATONICA_PRODUCTS: DeskProduct[] = PECATONICA_ITEMS.map(([productName, priceCents], index) => ({
+  productId: `pec-${String(index + 1).padStart(2, '0')}`,
+  productName,
+  priceCents,
+}));
+
+/** The three pecatonica lines left with zero open allocation (the rest keep 12 each). */
+const PECATONICA_SOLD_OUT = new Set(['pec-08', 'pec-23', 'pec-24']);
+
+/** Open allocation for the fixture catalog: 12 units everywhere except the sold-out lines. */
+const PECATONICA_REMAINING: Record<string, number> = Object.fromEntries(
+  PECATONICA_PRODUCTS.map((product) => [product.productId, PECATONICA_SOLD_OUT.has(product.productId) ? 0 : 12]),
+);
+
 /** One payment leg draft; overrides replace individual fields. */
 const makeLeg = (overrides: Partial<DeskPaymentLegDraft> = {}): DeskPaymentLegDraft => ({
   legId: 'leg-1',
@@ -80,9 +129,8 @@ const makeLeg = (overrides: Partial<DeskPaymentLegDraft> = {}): DeskPaymentLegDr
   ...overrides,
 });
 
-/** One ledger row draft; overrides replace individual fields. */
-const makeRow = (overrides: Partial<DeskIndividualRowDraft> = {}): DeskIndividualRowDraft => ({
-  rowId: 'row-1',
+/** One Record Individual Sales draft; overrides replace individual fields. */
+const makeSale = (overrides: Partial<DeskIndividualSaleDraft> = {}): DeskIndividualSaleDraft => ({
   qtys: {},
   payments: [],
   ...overrides,
@@ -603,39 +651,101 @@ describe('lib/salesDeskMath', () => {
     });
   });
 
-  describe('buildIndividualSalesPlan', () => {
-    it('auto-covers the row total with a single leg and ignores its raw amount', () => {
-      const plan = buildIndividualSalesPlan(
-        [makeRow({ qtys: { 'prod-corn': '2' }, payments: [makeLeg({ amountRaw: 'abc' })] })],
+  describe('buildIndividualSalePlan', () => {
+    it('auto-covers the sale total with a single Cash leg and ignores its raw amount', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '2' }, payments: [makeLeg({ amountRaw: 'abc' })] }),
         PRODUCTS,
         PLENTY,
         true,
       );
       expect(plan.error).toBeNull();
+      expect(plan.liveError).toBeNull();
       expect(plan.sales).toEqual([
         {
-          groupKey: 'row-1',
+          groupKey: 'individual',
           lineItems: [{ productId: 'prod-corn', immediateQty: 2 }],
           payments: [{ paymentMethodCode: 'CASH', amountCents: 1000, otherDetails: null }],
           totalCents: 1000,
         },
       ]);
+      expect(plan.totalsByProduct).toEqual({ 'prod-corn': 2 });
       expect(plan.totalsByMethod).toEqual({ CASH: 1000 });
       expect(plan.grandTotalCents).toBe(1000);
       expect(plan.totalUnits).toBe(2);
     });
 
-    it('balances a split row whose positive legs sum to the row total', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [
-              makeLeg({ legId: 'leg-1', amountRaw: '20.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '25' }),
-            ],
-          }),
-        ],
+    it('sells a single Check leg and a single custom-method leg', () => {
+      const check = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-kettle': '1' }, payments: [makeLeg({ paymentCode: 'CHECK' })] }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(check.error).toBeNull();
+      expect(check.sales[0].payments).toEqual([{ paymentMethodCode: 'CHECK', amountCents: 300, otherDetails: null }]);
+      expect(check.totalsByMethod).toEqual({ CHECK: 300 });
+
+      const custom = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '1', 'prod-kettle': '2' }, payments: [makeLeg({ paymentCode: 'pm-venmo' })] }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(custom.error).toBeNull();
+      expect(custom.sales[0].totalCents).toBe(1100);
+      expect(custom.totalsByMethod).toEqual({ 'pm-venmo': 1100 });
+    });
+
+    it('trims Other details on a single-leg Other sale', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '1' },
+          payments: [makeLeg({ paymentCode: OTHER_PAYMENT_CODE, otherDetails: '  split tender  ' })],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.error).toBeNull();
+      expect(plan.sales[0].payments[0].otherDetails).toBe('split tender');
+    });
+
+    it('refuses blank Other details in submitError but not liveError on a single-leg Other sale', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '1' }, payments: [makeLeg({ paymentCode: OTHER_PAYMENT_CODE })] }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBeNull();
+      expect(plan.submitError).toBe('Other Payment Details must be non-blank text.');
+      expect(plan.error).toBe(plan.submitError);
+    });
+
+    it('refuses oversized Other details in liveError on a single-leg Other sale', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '1' },
+          payments: [makeLeg({ paymentCode: OTHER_PAYMENT_CODE, otherDetails: 'a'.repeat(MAX_OTHER_DETAILS_LENGTH + 1) })],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBe('Other Payment Details must be at most 500 characters.');
+      expect(plan.submitError).toBe(plan.liveError);
+    });
+
+    it('balances a split sale whose positive legs sum to the total', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ legId: 'leg-1', amountRaw: '20.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '25' }),
+          ],
+        }),
         PRODUCTS,
         PLENTY,
         true,
@@ -649,97 +759,215 @@ describe('lib/salesDeskMath', () => {
       expect(plan.grandTotalCents).toBe(4500);
     });
 
-    it('refuses an unbalanced split row in submitError while keeping the entered totals live', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [
-              makeLeg({ amountRaw: '20.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '' }),
-            ],
-          }),
-        ],
+    it('balances a three-leg split and attributes each leg to its method', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ legId: 'leg-1', amountRaw: '10.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '15.00' }),
+            makeLeg({ legId: 'leg-3', paymentCode: 'pm-venmo', amountRaw: '20' }),
+          ],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.error).toBeNull();
+      expect(plan.sales[0].payments).toHaveLength(3);
+      expect(plan.totalsByMethod).toEqual({ CASH: 1000, CHECK: 1500, 'pm-venmo': 2000 });
+    });
+
+    it('requires Other details for a positive Other leg in a balanced split sale', () => {
+      const blank = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ amountRaw: '20.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: OTHER_PAYMENT_CODE, amountRaw: '25.00' }),
+          ],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(blank.liveError).toBeNull();
+      expect(blank.submitError).toBe('Other Payment Details must be non-blank text.');
+      expect(blank.sales).toHaveLength(1);
+
+      const filled = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ amountRaw: '20.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: OTHER_PAYMENT_CODE, amountRaw: '25.00', otherDetails: '  gift card  ' }),
+          ],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(filled.error).toBeNull();
+      expect(filled.sales[0].payments[1]).toEqual({
+        paymentMethodCode: OTHER_PAYMENT_CODE,
+        amountCents: 2500,
+        otherDetails: 'gift card',
+      });
+    });
+
+    it('does not require details for a zero-amount Other leg in a split sale', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ amountRaw: '45.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: OTHER_PAYMENT_CODE, amountRaw: '' }),
+          ],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.error).toBeNull();
+      expect(plan.sales[0].payments).toEqual([{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }]);
+    });
+
+    it('does not flag oversized Other details on a zero-amount OTHER leg in a split sale', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ amountRaw: '45.00' }),
+            makeLeg({
+              legId: 'leg-2',
+              paymentCode: OTHER_PAYMENT_CODE,
+              amountRaw: '0',
+              otherDetails: 'a'.repeat(MAX_OTHER_DETAILS_LENGTH + 1),
+            }),
+          ],
+        }),
         PRODUCTS,
         PLENTY,
         true,
       );
       expect(plan.liveError).toBeNull();
-      expect(plan.submitError).toBe('Row 1: payments ($20.00) must match the row total ($45.00).');
+      expect(plan.error).toBeNull();
+      expect(plan.sales[0].payments).toEqual([{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }]);
+    });
+
+    it('refuses an unbalanced split sale in submitError while keeping the entered totals live', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ amountRaw: '20.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '' }),
+          ],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBeNull();
+      expect(plan.submitError).toBe('payments ($20.00) must match the sale total ($45.00).');
+      expect(plan.error).toBe(plan.submitError);
       expect(plan.sales).toEqual([]);
       expect(plan.totalsByMethod).toEqual({ CASH: 2000 });
+      expect(plan.totalsByProduct).toEqual({ 'prod-corn': 9 });
       expect(plan.grandTotalCents).toBe(4500);
     });
 
-    it('refuses a split row with every leg blank', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [makeLeg({ amountRaw: '' }), makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '' })],
-          }),
-        ],
+    it('refuses an over-allocated split sale in submitError', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [makeLeg({ amountRaw: '50.00' }), makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '' })],
+        }),
         PRODUCTS,
         PLENTY,
         true,
       );
-      expect(plan.submitError).toBe('Row 1: payments ($0.00) must match the row total ($45.00).');
+      expect(plan.submitError).toBe('payments ($50.00) must match the sale total ($45.00).');
     });
 
-    it('refuses a zero-total row in liveError and emits no sale', () => {
-      const single = buildIndividualSalesPlan(
-        [makeRow({ qtys: { 'prod-free': '2' }, payments: [makeLeg()] })],
-        [FREE_PRODUCT],
-        FREE_PLENTY,
-        true,
-      );
-      expect(single.liveError).toBe(ZERO_TOTAL_SALE_MESSAGE);
-      expect(single.sales).toEqual([]);
-      expect(single.totalUnits).toBe(2);
-
-      const split = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-free': '2' },
-            payments: [makeLeg({ amountRaw: '0' }), makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '0.00' })],
-          }),
-        ],
-        [FREE_PRODUCT],
-        FREE_PLENTY,
-        true,
-      );
-      expect(split.liveError).toBe(ZERO_TOTAL_SALE_MESSAGE);
-      expect(split.sales).toEqual([]);
-    });
-
-    it('flags a duplicate payment method on one row immediately', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [makeLeg({ amountRaw: '20.00' }), makeLeg({ legId: 'leg-2', amountRaw: '25.00' })],
-          }),
-        ],
+    it('refuses a split sale with every leg blank', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [makeLeg({ amountRaw: '' }), makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '' })],
+        }),
         PRODUCTS,
         PLENTY,
         true,
       );
-      expect(plan.liveError).toBe('Row 1: choose each payment method at most once.');
+      expect(plan.submitError).toBe('payments ($0.00) must match the sale total ($45.00).');
+    });
+
+    it('refuses units entered with no payment legs', () => {
+      const plan = buildIndividualSalePlan(makeSale({ qtys: { 'prod-corn': '1' } }), PRODUCTS, PLENTY, true);
+      expect(plan.liveError).toBeNull();
+      expect(plan.submitError).toBe('payments ($0.00) must match the sale total ($5.00).');
+      expect(plan.sales).toEqual([]);
+      expect(plan.totalsByMethod).toEqual({});
+    });
+
+    it('flags invalid split dollar text immediately', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '1' },
+          payments: [makeLeg({ amountRaw: '2.00' }), makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '-5' })],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBe('enter a valid dollar amount.');
+      expect(plan.submitError).toBe(plan.liveError);
+      expect(plan.sales).toEqual([]);
+    });
+
+    it('keeps the valid leg\'s method chip live when a sibling leg has invalid text', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [
+            makeLeg({ amountRaw: '20.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: 'abc' }),
+          ],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBe('enter a valid dollar amount.');
+      expect(plan.totalsByMethod).toEqual({ CASH: 2000 });
+      expect(plan.sales).toEqual([]);
+    });
+
+    it('flags a duplicate active payment method immediately', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [makeLeg({ amountRaw: '20.00' }), makeLeg({ legId: 'leg-2', amountRaw: '25.00' })],
+        }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBe('choose each payment method at most once.');
       expect(plan.submitError).toBe(plan.liveError);
       expect(plan.sales).toEqual([]);
     });
 
     it('does not flag an inert blank or zero sibling leg as a duplicate method', () => {
-      // A split row of Cash $45.00 plus an idle second Cash leg submits only
+      // A split sale of Cash $45.00 plus an idle second Cash leg submits only
       // the positive leg: the inert sibling is neither a duplicate method nor
       // a slot against the payments cap.
-      const blank = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [makeLeg({ amountRaw: '45.00' }), makeLeg({ legId: 'leg-2', amountRaw: '' })],
-          }),
-        ],
+      const blank = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [makeLeg({ amountRaw: '45.00' }), makeLeg({ legId: 'leg-2', amountRaw: '' })],
+        }),
         PRODUCTS,
         PLENTY,
         true,
@@ -748,13 +976,11 @@ describe('lib/salesDeskMath', () => {
       expect(blank.error).toBeNull();
       expect(blank.sales[0].payments).toEqual([{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }]);
 
-      const zero = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [makeLeg({ amountRaw: '45.00' }), makeLeg({ legId: 'leg-2', amountRaw: '0' })],
-          }),
-        ],
+      const zero = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-corn': '9' },
+          payments: [makeLeg({ amountRaw: '45.00' }), makeLeg({ legId: 'leg-2', amountRaw: '0' })],
+        }),
         PRODUCTS,
         PLENTY,
         true,
@@ -763,272 +989,12 @@ describe('lib/salesDeskMath', () => {
       expect(zero.sales[0].payments).toEqual([{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }]);
     });
 
-    it('flags invalid split dollar text immediately with the row number', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '1' },
-            payments: [
-              makeLeg({ amountRaw: '2.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '-5' }),
-            ],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.liveError).toBe('Row 1: enter a valid dollar amount.');
-      expect(plan.sales).toEqual([]);
-    });
-
-    it('keeps the valid leg\'s method chip live when a sibling leg has invalid text', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [
-              makeLeg({ amountRaw: '20.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: 'abc' }),
-            ],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.liveError).toBe('Row 1: enter a valid dollar amount.');
-      expect(plan.totalsByMethod).toEqual({ CASH: 2000 });
-      expect(plan.sales).toEqual([]);
-    });
-
-    it('requires Other details in submitError but not liveError on a single-leg Other row', () => {
-      const blank = buildIndividualSalesPlan(
-        [makeRow({ qtys: { 'prod-corn': '1' }, payments: [makeLeg({ paymentCode: OTHER_PAYMENT_CODE })] })],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(blank.liveError).toBeNull();
-      expect(blank.submitError).toBe('Row 1: Other Payment Details must be non-blank text.');
-      expect(blank.error).toBe(blank.submitError);
-
-      const filled = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '1' },
-            payments: [makeLeg({ paymentCode: OTHER_PAYMENT_CODE, otherDetails: '  split tender  ' })],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(filled.error).toBeNull();
-      expect(filled.sales[0].payments[0].otherDetails).toBe('split tender');
-    });
-
-    it('requires Other details for a positive Other leg in a balanced split row', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [
-              makeLeg({ amountRaw: '20.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: OTHER_PAYMENT_CODE, amountRaw: '25.00' }),
-            ],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.liveError).toBeNull();
-      expect(plan.submitError).toBe('Row 1: Other Payment Details must be non-blank text.');
-      expect(plan.sales).toHaveLength(1);
-    });
-
-    it('does not require details for a zero-amount Other leg in a split row', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [
-              makeLeg({ amountRaw: '45.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: OTHER_PAYMENT_CODE, amountRaw: '' }),
-            ],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.error).toBeNull();
-      expect(plan.sales[0].payments).toEqual([{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }]);
-    });
-
-    it('caps Other details at 500 characters in liveError', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '1' },
-            payments: [makeLeg({ paymentCode: OTHER_PAYMENT_CODE, otherDetails: 'a'.repeat(MAX_OTHER_DETAILS_LENGTH + 1) })],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.liveError).toBe('Row 1: Other Payment Details must be at most 500 characters.');
-    });
-
-    it('does not flag oversized Other details on a zero-amount OTHER leg in a split row', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys: { 'prod-corn': '9' },
-            payments: [
-              makeLeg({ amountRaw: '45.00' }),
-              makeLeg({
-                legId: 'leg-2',
-                paymentCode: OTHER_PAYMENT_CODE,
-                amountRaw: '0',
-                otherDetails: 'a'.repeat(MAX_OTHER_DETAILS_LENGTH + 1),
-              }),
-            ],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.liveError).toBeNull();
-      expect(plan.error).toBeNull();
-      expect(plan.sales[0].payments).toEqual([{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }]);
-    });
-
-    it('aggregates mixed single-leg and split rows into the method totals', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({ rowId: 'row-1', qtys: { 'prod-corn': '2' }, payments: [makeLeg()] }),
-          makeRow({
-            rowId: 'row-2',
-            qtys: { 'prod-corn': '4' },
-            payments: [
-              makeLeg({ legId: 'leg-1', amountRaw: '10.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '10.00' }),
-            ],
-          }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.error).toBeNull();
-      expect(plan.sales.map((entry) => entry.groupKey)).toEqual(['row-1', 'row-2']);
-      expect(plan.totalsByProduct).toEqual({ 'prod-corn': 6 });
-      expect(plan.totalsByMethod).toEqual({ CASH: 2000, CHECK: 1000 });
-      expect(plan.grandTotalCents).toBe(3000);
-      expect(plan.totalUnits).toBe(6);
-    });
-
-    it('skips rows without units and refuses a batch where none carries units', () => {
-      const blank = buildIndividualSalesPlan(
-        [makeRow({ rowId: 'row-1' }), makeRow({ rowId: 'row-2', qtys: { 'prod-corn': '0' } })],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(blank.sales).toEqual([]);
-      expect(blank.submitError).toBe(EMPTY_DESK_BATCH_MESSAGE);
-
-      const mixed = buildIndividualSalesPlan(
-        [makeRow({ rowId: 'row-1', qtys: { 'prod-kettle': '1' }, payments: [makeLeg()] }), makeRow({ rowId: 'row-2' })],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(mixed.error).toBeNull();
-      expect(mixed.sales.map((entry) => entry.groupKey)).toEqual(['row-1']);
-      expect(mixed.totalsByMethod).toEqual({ CASH: 300 });
-    });
-
-    it('refuses invalid quantities by product name with the row number', () => {
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({ rowId: 'row-1', qtys: { 'prod-corn': '1' }, payments: [makeLeg()] }),
-          makeRow({ rowId: 'row-2', qtys: { 'prod-kettle': '2.5' } }),
-        ],
-        PRODUCTS,
-        PLENTY,
-        true,
-      );
-      expect(plan.liveError).toBe('Row 2: Quantity for Kettle Corn must be a whole number from 0 to 1,000,000.');
-      expect(plan.submitError).toBe(plan.liveError);
-    });
-
-    it('refuses an aggregate allocation overflow across rows and bypasses it post-finalized', () => {
-      const rows = [
-        makeRow({ rowId: 'row-1', qtys: { 'prod-corn': '2' }, payments: [makeLeg()] }),
-        makeRow({
-          rowId: 'row-2',
-          qtys: { 'prod-corn': '2' },
-          payments: [makeLeg({ legId: 'leg-1', paymentCode: 'CHECK' })],
-        }),
-      ];
-      const overflow = buildIndividualSalesPlan(rows, PRODUCTS, { 'prod-corn': 3 }, true);
-      expect(overflow.liveError).toBe('Caramel Corn: entered 4 units but only 3 remain in the open allocation.');
-
-      const finalized = buildIndividualSalesPlan(rows, PRODUCTS, { 'prod-corn': 0 }, false);
-      expect(finalized.error).toBeNull();
-      expect(finalized.sales).toHaveLength(2);
-    });
-
-    it('refuses a 51-line row upfront with the backend message', () => {
-      expect(MAX_DESK_SALE_LINES).toBe(50);
-      const products = Array.from({ length: MAX_DESK_SALE_LINES + 1 }, (_, index) => ({
-        productId: `prod-${index}`,
-        productName: `Product ${index}`,
-        priceCents: 100,
-      }));
-      const qtys = Object.fromEntries(products.map((product) => [product.productId, '1']));
-      const plan = buildIndividualSalesPlan([makeRow({ qtys, payments: [makeLeg()] })], products, {}, false);
-      expect(plan.liveError).toBe(DESK_SALE_LINES_EXCEEDED_MESSAGE);
-      expect(plan.liveError).toBe('A sale is limited to 50 lines.');
-    });
-
-    it('flags a 51-line row in liveError even when its legs do not balance', () => {
-      const products = Array.from({ length: MAX_DESK_SALE_LINES + 1 }, (_, index) => ({
-        productId: `prod-${index}`,
-        productName: `Product ${index}`,
-        priceCents: 100,
-      }));
-      const qtys = Object.fromEntries(products.map((product) => [product.productId, '1']));
-      const plan = buildIndividualSalesPlan(
-        [
-          makeRow({
-            qtys,
-            payments: [
-              makeLeg({ amountRaw: '1.00' }),
-              makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '2.00' }),
-            ],
-          }),
-        ],
-        products,
-        {},
-        false,
-      );
-      expect(plan.liveError).toBe(DESK_SALE_LINES_EXCEEDED_MESSAGE);
-      expect(plan.submitError).toBe(DESK_SALE_LINES_EXCEEDED_MESSAGE);
-      expect(plan.sales).toEqual([]);
-    });
-
-    it('refuses more than 10 positive payment legs on one row', () => {
+    it('refuses more than 10 active payment legs with the payments cap', () => {
       expect(MAX_DESK_SALE_PAYMENTS).toBe(10);
       const legs = Array.from({ length: MAX_DESK_SALE_PAYMENTS + 1 }, (_, index) =>
         makeLeg({ legId: `leg-${index}`, paymentCode: `pm-${index}`, amountRaw: '1.00' }),
       );
-      const plan = buildIndividualSalesPlan([makeRow({ qtys: { 'prod-corn': '1' }, payments: legs })], PRODUCTS, PLENTY, true);
+      const plan = buildIndividualSalePlan(makeSale({ qtys: { 'prod-corn': '11' }, payments: legs }), PRODUCTS, PLENTY, true);
       expect(plan.liveError).toBe(DESK_SALE_PAYMENTS_EXCEEDED_MESSAGE);
       expect(plan.liveError).toBe('A sale is limited to 10 payments.');
       expect(plan.sales).toEqual([]);
@@ -1042,7 +1008,7 @@ describe('lib/salesDeskMath', () => {
           makeLeg({ legId: `leg-${index + 2}`, paymentCode: `pm-idle-${index}`, amountRaw: '' }),
         ),
       ];
-      const plan = buildIndividualSalesPlan([makeRow({ qtys: { 'prod-corn': '9' }, payments: legs })], PRODUCTS, PLENTY, true);
+      const plan = buildIndividualSalePlan(makeSale({ qtys: { 'prod-corn': '9' }, payments: legs }), PRODUCTS, PLENTY, true);
       expect(plan.liveError).toBeNull();
       expect(plan.error).toBeNull();
       expect(plan.sales[0].payments).toEqual([
@@ -1051,28 +1017,281 @@ describe('lib/salesDeskMath', () => {
       ]);
     });
 
-    it('accepts exactly 10 payment legs on a balanced row', () => {
+    it('accepts exactly 10 payment legs on a balanced sale', () => {
       const legs = [
         makeLeg({ legId: 'leg-0', paymentCode: 'CASH', amountRaw: '5.00' }),
         ...Array.from({ length: 9 }, (_, index) =>
           makeLeg({ legId: `leg-${index + 1}`, paymentCode: `pm-extra-${index}`, amountRaw: '0' }),
         ),
       ];
-      const plan = buildIndividualSalesPlan([makeRow({ qtys: { 'prod-corn': '1' }, payments: legs })], PRODUCTS, PLENTY, true);
+      const plan = buildIndividualSalePlan(makeSale({ qtys: { 'prod-corn': '1' }, payments: legs }), PRODUCTS, PLENTY, true);
       expect(plan.error).toBeNull();
       expect(plan.sales[0].payments).toEqual([{ paymentMethodCode: 'CASH', amountCents: 500, otherDetails: null }]);
     });
 
-    it('refuses an empty rows batch', () => {
-      const plan = buildIndividualSalesPlan([], PRODUCTS, PLENTY, true);
+    it('refuses a zero-total sale in liveError and emits no sale', () => {
+      const single = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-free': '2' }, payments: [makeLeg()] }),
+        [FREE_PRODUCT],
+        FREE_PLENTY,
+        true,
+      );
+      expect(single.liveError).toBe(ZERO_TOTAL_SALE_MESSAGE);
+      expect(single.submitError).toBe(ZERO_TOTAL_SALE_MESSAGE);
+      expect(single.sales).toEqual([]);
+      expect(single.totalUnits).toBe(2);
+      expect(single.grandTotalCents).toBe(0);
+
+      const split = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'prod-free': '2' },
+          payments: [makeLeg({ amountRaw: '0' }), makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '0.00' })],
+        }),
+        [FREE_PRODUCT],
+        FREE_PLENTY,
+        true,
+      );
+      expect(split.liveError).toBe(ZERO_TOTAL_SALE_MESSAGE);
+      expect(split.sales).toEqual([]);
+    });
+
+    it('refuses an empty draft with the empty-batch message and no live error', () => {
+      const plan = buildIndividualSalePlan(makeSale(), PRODUCTS, PLENTY, true);
       expect(plan.sales).toEqual([]);
+      expect(plan.totalsByProduct).toEqual({});
+      expect(plan.totalsByMethod).toEqual({});
       expect(plan.grandTotalCents).toBe(0);
       expect(plan.totalUnits).toBe(0);
+      expect(plan.liveError).toBeNull();
       expect(plan.submitError).toBe(EMPTY_DESK_BATCH_MESSAGE);
       expect(plan.error).toBe(EMPTY_DESK_BATCH_MESSAGE);
     });
+
+    it('refuses an all-zero draft the same way, ignoring any payment legs', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '0', 'prod-kettle': '00' }, payments: [makeLeg({ amountRaw: 'junk' })] }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBeNull();
+      expect(plan.submitError).toBe(EMPTY_DESK_BATCH_MESSAGE);
+      expect(plan.sales).toEqual([]);
+    });
+
+    it('refuses invalid quantities by product name in liveError without any row prefix', () => {
+      for (const bad of ['abc', '-1', '1.5', '1000001']) {
+        const plan = buildIndividualSalePlan(
+          makeSale({ qtys: { 'prod-kettle': bad }, payments: [makeLeg()] }),
+          PRODUCTS,
+          PLENTY,
+          true,
+        );
+        expect(plan.liveError).toBe('Quantity for Kettle Corn must be a whole number from 0 to 1,000,000.');
+        expect(plan.liveError).not.toContain('Row 1');
+        expect(plan.submitError).toBe(plan.liveError);
+        expect(plan.sales).toEqual([]);
+      }
+    });
+
+    it('keeps valid cells live and refuses the invalid one alongside them', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '1', 'prod-kettle': '2.5' }, payments: [makeLeg()] }),
+        PRODUCTS,
+        PLENTY,
+        true,
+      );
+      expect(plan.liveError).toBe('Quantity for Kettle Corn must be a whole number from 0 to 1,000,000.');
+      expect(plan.submitError).toBe(plan.liveError);
+      expect(plan.totalsByProduct).toEqual({ 'prod-corn': 1 });
+      expect(plan.totalUnits).toBe(1);
+    });
+
+    it('refuses an allocation overflow in liveError and bypasses it post-finalized', () => {
+      const overflow = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '4' }, payments: [makeLeg()] }),
+        PRODUCTS,
+        { 'prod-corn': 3 },
+        true,
+      );
+      expect(overflow.liveError).toBe('Caramel Corn: entered 4 units but only 3 remain in the open allocation.');
+      expect(overflow.submitError).toBe(overflow.liveError);
+
+      const finalized = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '9' }, payments: [makeLeg()] }),
+        PRODUCTS,
+        { 'prod-corn': 0 },
+        false,
+      );
+      expect(finalized.error).toBeNull();
+      expect(finalized.sales).toHaveLength(1);
+    });
+
+    it('treats a product with no open allocation entry as zero remaining', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-kettle': '1' }, payments: [makeLeg()] }),
+        PRODUCTS,
+        { 'prod-corn': 5 },
+        true,
+      );
+      expect(plan.liveError).toBe('Kettle Corn: entered 1 unit but only 0 remain in the open allocation.');
+    });
+
+    it('accepts a sale that exactly fits the allocation', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({ qtys: { 'prod-corn': '3' }, payments: [makeLeg()] }),
+        PRODUCTS,
+        { 'prod-corn': 3 },
+        true,
+      );
+      expect(plan.error).toBeNull();
+    });
+
+    it('refuses a 51-line sale upfront with the backend message, balanced or not', () => {
+      expect(MAX_DESK_SALE_LINES).toBe(50);
+      const products = Array.from({ length: MAX_DESK_SALE_LINES + 1 }, (_, index) => ({
+        productId: `prod-${index}`,
+        productName: `Product ${index}`,
+        priceCents: 100,
+      }));
+      const qtys = Object.fromEntries(products.map((product) => [product.productId, '1']));
+
+      const balanced = buildIndividualSalePlan(makeSale({ qtys, payments: [makeLeg()] }), products, {}, false);
+      expect(balanced.liveError).toBe(DESK_SALE_LINES_EXCEEDED_MESSAGE);
+      expect(balanced.liveError).toBe('A sale is limited to 50 lines.');
+      expect(balanced.submitError).toBe(DESK_SALE_LINES_EXCEEDED_MESSAGE);
+
+      const unbalanced = buildIndividualSalePlan(
+        makeSale({
+          qtys,
+          payments: [
+            makeLeg({ amountRaw: '1.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '2.00' }),
+          ],
+        }),
+        products,
+        {},
+        false,
+      );
+      expect(unbalanced.liveError).toBe(DESK_SALE_LINES_EXCEEDED_MESSAGE);
+      expect(unbalanced.submitError).toBe(DESK_SALE_LINES_EXCEEDED_MESSAGE);
+      expect(unbalanced.sales).toEqual([]);
+    });
+
+    it('plans a realistic 24-product split sale against the booth allocation', () => {
+      const plan = buildIndividualSalePlan(
+        makeSale({
+          qtys: { 'pec-01': '3', 'pec-02': '2', 'pec-04': '1', 'pec-10': '5', 'pec-18': '2', 'pec-21': '4' },
+          payments: [
+            makeLeg({ legId: 'leg-1', amountRaw: '20.00' }),
+            makeLeg({ legId: 'leg-2', paymentCode: 'CHECK', amountRaw: '30.00' }),
+            makeLeg({ legId: 'leg-3', paymentCode: 'pm-venmo', amountRaw: '17.00' }),
+          ],
+        }),
+        PECATONICA_PRODUCTS,
+        PECATONICA_REMAINING,
+        true,
+      );
+      expect(plan.error).toBeNull();
+      expect(plan.sales).toHaveLength(1);
+      expect(plan.sales[0].groupKey).toBe('individual');
+      expect(plan.sales[0].lineItems).toEqual([
+        { productId: 'pec-01', immediateQty: 3 },
+        { productId: 'pec-02', immediateQty: 2 },
+        { productId: 'pec-04', immediateQty: 1 },
+        { productId: 'pec-10', immediateQty: 5 },
+        { productId: 'pec-18', immediateQty: 2 },
+        { productId: 'pec-21', immediateQty: 4 },
+      ]);
+      expect(plan.totalsByProduct).toEqual({ 'pec-01': 3, 'pec-02': 2, 'pec-04': 1, 'pec-10': 5, 'pec-18': 2, 'pec-21': 4 });
+      expect(plan.totalsByMethod).toEqual({ CASH: 2000, CHECK: 3000, 'pm-venmo': 1700 });
+      expect(plan.grandTotalCents).toBe(6700);
+      expect(plan.totalUnits).toBe(17);
+
+      const overflow = buildIndividualSalePlan(
+        makeSale({ qtys: { 'pec-01': '13' }, payments: [makeLeg()] }),
+        PECATONICA_PRODUCTS,
+        PECATONICA_REMAINING,
+        true,
+      );
+      expect(overflow.liveError).toBe('Caramel Corn 50ct Bag: entered 13 units but only 12 remain in the open allocation.');
+    });
   });
 
+  describe('hasPartialBoothAllocation', () => {
+    it('is true when some products have allocation and others are sold out', () => {
+      expect(hasPartialBoothAllocation(PECATONICA_PRODUCTS, PECATONICA_REMAINING)).toBe(true);
+    });
+
+    it('is false when every product still has allocation', () => {
+      const allAllocated = Object.fromEntries(PECATONICA_PRODUCTS.map((product) => [product.productId, 5]));
+      expect(hasPartialBoothAllocation(PECATONICA_PRODUCTS, allAllocated)).toBe(false);
+    });
+
+    it('is false when no product has allocation, including missing entries', () => {
+      expect(hasPartialBoothAllocation(PECATONICA_PRODUCTS, {})).toBe(false);
+      expect(hasPartialBoothAllocation(PECATONICA_PRODUCTS, { 'pec-01': 0 })).toBe(false);
+    });
+
+    it('is false for an empty catalog', () => {
+      expect(hasPartialBoothAllocation([], {})).toBe(false);
+    });
+  });
+
+  describe('countAllocatedProducts', () => {
+    it('counts the products with positive open allocation', () => {
+      expect(countAllocatedProducts(PECATONICA_PRODUCTS, PECATONICA_REMAINING)).toBe(21);
+    });
+
+    it('counts zero when nothing is allocated or the catalog is empty', () => {
+      expect(countAllocatedProducts(PECATONICA_PRODUCTS, {})).toBe(0);
+      expect(countAllocatedProducts([], PECATONICA_REMAINING)).toBe(0);
+    });
+  });
+
+  describe('filterDeskProducts', () => {
+    it('keeps the full catalog in order when no filter is set', () => {
+      expect(filterDeskProducts(PECATONICA_PRODUCTS, PECATONICA_REMAINING, '', false)).toEqual(PECATONICA_PRODUCTS);
+    });
+
+    it('matches search text case-insensitively and trims it', () => {
+      const matches = filterDeskProducts(PECATONICA_PRODUCTS, PECATONICA_REMAINING, '  CARAMEL ', false);
+      expect(matches.map((product) => product.productId)).toEqual(['pec-01', 'pec-04', 'pec-09', 'pec-19']);
+    });
+
+    it('returns nothing when no product name contains the search text', () => {
+      expect(filterDeskProducts(PECATONICA_PRODUCTS, PECATONICA_REMAINING, 'zzz', false)).toEqual([]);
+    });
+
+    it('drops sold-out products when onlyAllocated is set', () => {
+      const matches = filterDeskProducts(PECATONICA_PRODUCTS, PECATONICA_REMAINING, '', true);
+      expect(matches).toHaveLength(21);
+      expect(matches.some((product) => PECATONICA_SOLD_OUT.has(product.productId))).toBe(false);
+    });
+
+    it('combines the allocation filter with the search text', () => {
+      // "corn" is a substring match, so the popcorn tin, cherry popcorn, and
+      // salt-shaker lines match as well; only the sold-out Kettle Corn Gift
+      // Box drops out of the allocated set.
+      const all = filterDeskProducts(PECATONICA_PRODUCTS, PECATONICA_REMAINING, 'corn', false);
+      expect(all).toHaveLength(13);
+      const allocated = filterDeskProducts(PECATONICA_PRODUCTS, PECATONICA_REMAINING, 'corn', true);
+      expect(allocated.map((product) => product.productId)).toEqual([
+        'pec-01',
+        'pec-02',
+        'pec-03',
+        'pec-04',
+        'pec-05',
+        'pec-06',
+        'pec-07',
+        'pec-09',
+        'pec-13',
+        'pec-14',
+        'pec-18',
+        'pec-20',
+      ]);
+    });
+  });
   describe('validateCorrectionPayments', () => {
     it('auto-covers the sale total with a single leg and ignores its raw amount', () => {
       const result = validateCorrectionPayments([makeLeg({ amountRaw: 'ignored' })], 1000);

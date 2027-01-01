@@ -15,9 +15,9 @@
  * canonicalization onto the bare-UUID path, and tab clicks navigating to the
  * clean replace path with zero query strings),
  * the ACTIVE-only roster
- * handed to the slots section, the printable-sheets dialog opened from both
- * the header button and the sales section, and the dataset + inventory refetch
- * triggered by a section's onChanged. The sections and the dialog are stubbed
+ * handed to the slots section, the printable-sheets dialog opened from the
+ * header button, and the dataset + inventory refetch triggered by a section's
+ * onChanged. The sections and the dialog are stubbed
  * here; each has its own test file.
  */
 
@@ -99,8 +99,8 @@ vi.mock('react-router-dom', async () => {
 // Stub the five Show & Sell sections and the printable-sheets dialog: each
 // renders a testid; the allocations stub also renders the position count it is
 // handed (so the inventory refetch is observable), the sales stub also renders
-// the sale count and exposes onOpenPrintableSheets as a button, and every
-// section stub exposes its onChanged callback as a "Changed" button. The stubs
+// the sale count, and every section stub exposes its onChanged callback as a
+// "Changed" button. The stubs
 // are inlined per factory because vi.mock factories are hoisted above the
 // imports and cannot reference outer consts.
 vi.mock('../src/components/showSell/EventAllocationsSection', () => ({
@@ -157,19 +157,14 @@ vi.mock('../src/components/showSell/EventSalesSection', () => ({
   EventSalesSection: ({
     sales,
     onChanged,
-    onOpenPrintableSheets,
   }: {
     sales: Array<{ saleId: string }>;
     onChanged: () => void;
-    onOpenPrintableSheets: () => void;
   }) => (
     <div data-testid="sales-section">
       <span data-testid="sales-section-count">{sales.length}</span>
       <button data-testid="sales-section-changed" onClick={onChanged}>
         Changed
-      </button>
-      <button data-testid="sales-section-open-sheets" onClick={onOpenPrintableSheets}>
-        Open Sheets
       </button>
     </div>
   ),
@@ -882,7 +877,7 @@ describe('ShowAndSellDetailPage', () => {
     });
   });
 
-  test('the sales desk section receives the dataset sales and can open the sheets', async () => {
+  test('the sales desk section receives the dataset sales', async () => {
     const user = userEvent.setup();
     renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
     await waitForLoaded();
@@ -910,23 +905,6 @@ describe('ShowAndSellDetailPage', () => {
     await user.click(screen.getByTestId('printable-sheets-close'));
     await waitFor(() => {
       expect(screen.queryByTestId('printable-sheets-dialog')).not.toBeInTheDocument();
-    });
-  });
-
-  test('the sales section onOpenPrintableSheets opens the dialog', async () => {
-    const user = userEvent.setup();
-    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
-    await waitForLoaded();
-
-    await user.click(screen.getByRole('tab', { name: /sales desk/i }));
-    await waitFor(() => {
-      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
-    });
-
-    expect(screen.queryByTestId('printable-sheets-dialog')).not.toBeInTheDocument();
-    await user.click(screen.getByTestId('sales-section-open-sheets'));
-    await waitFor(() => {
-      expect(screen.getByTestId('printable-sheets-dialog')).toBeInTheDocument();
     });
   });
 

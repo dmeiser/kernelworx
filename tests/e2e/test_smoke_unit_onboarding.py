@@ -7,7 +7,8 @@ Walkthrough coverage (docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md):
   invite, cross-role redemption and denial, revoked-invite refusal,
   cross-tenant access denial, the sole-admin revocation guard, the
   duplicate-geography warning, and same-number/different-city creation.
-* SS-SM-02 — Unit Campaign and scout roster: the campaign join code and a
+* SS-SM-02 — Unit Campaign and scout roster: the campaign join code, the unit
+  card's campaign actions (View Latest Campaign / View All Campaigns), and a
   membership join/removal round trip (the plan's five-profile roster is
   adapted to the fixed e2e personas; see the join test docstring).
 
@@ -118,7 +119,7 @@ def test_create_unit(owner_page: Page, _module_state: dict[str, str]) -> None:
     expect(row.get_by_text("1 admin", exact=True).first).to_be_visible(timeout=10_000)
     units.open_unit(display_name)
     match = re.search(r"/units/([^/]+)", owner_page.url)
-    assert match, f"Expected a /units/{{unitId}} URL after View; got: {owner_page.url}"
+    assert match, f"Expected a /units/{{unitId}} URL after Unit Settings; got: {owner_page.url}"
     _module_state["unit_display_name"] = display_name
     _module_state["unit_id"] = match.group(1)
     _module_state["unit_type"] = "Pack"
@@ -341,8 +342,13 @@ def test_create_unit_campaign_and_join_code(
 
     The campaign references the unit's id and renders an Active chip with an
     empty roster; the join code is a campaign credential, not a profile share.
+    The unit card's campaign actions are exercised on the same unit and
+    campaign: with a campaign on the unit the card features it, so *View
+    Latest Campaign* lands on that campaign's detail page and *View All
+    Campaigns* lands on the unit's Campaigns tab.
     """
     unit_id = _require(_module_state, "unit_id")
+    display_name = _require(_module_state, "unit_display_name")
     campaign_name = f"Smoke Fall Campaign {uuid4().hex[:8]}"
     units = UnitsPage(owner_page)
     units.goto_unit(unit_id)
@@ -357,6 +363,22 @@ def test_create_unit_campaign_and_join_code(
     expect(row.get_by_text("Active", exact=True).first).to_be_visible(timeout=10_000)
     assert "0 sellers" in row.inner_text(), "A fresh campaign's roster must read 0 sellers"
     _module_state["join_code"] = code
+
+    # The card's campaign actions, exercised on the unit and campaign this
+    # test just created (no extra resources, so cleanup is unchanged).
+    units.goto()
+    units.open_latest_campaign(display_name)
+    match = re.search(r"/units/([^/]+)/campaigns/([^/]+)", owner_page.url)
+    assert match, f"View Latest Campaign must land on the campaign's detail page; got: {owner_page.url}"
+    assert match.group(1) == unit_id, f"The campaign URL must name the unit; got: {owner_page.url}"
+    expect(owner_page.get_by_text(campaign_name).first).to_be_visible(timeout=10_000)
+
+    units.goto()
+    units.open_all_campaigns(display_name)
+    assert "/campaigns/" not in owner_page.url, (
+        f"View All Campaigns must land on the Campaigns tab, not a campaign; got: {owner_page.url}"
+    )
+    assert units.has_campaign(campaign_name), "The Campaigns tab must render the unit's campaign"
 
 
 @pytest.mark.smoke

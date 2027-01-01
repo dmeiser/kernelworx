@@ -848,8 +848,8 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     overage 2``.  Four scouts confirm 180/60/60/60 minutes; the morning sale
     is a two-box immediate CASH sale — a nameless *Walk-up* buyer, 2 Caramel,
     $60, mirroring the live morning oracle's stock shape — recorded through
-    the Sales Desk Quick Entry panel's *Record Tallied Totals* grid
-    (``save_tallied_totals``); the *Record Individual Sales* grid stays
+    the Sales Desk Quick Entry panel's *Record Tallied Totals* tables
+    (``save_tallied_totals``); the *Record Individual Sales* table stays
     exercised by the subsequent split-payment / Other-payment tests.
     Finalization settles the stock to physical 2 /
     sellable 2, splits the $60 pool by confirmed minutes into
@@ -874,7 +874,7 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     )
     units.open_unit(unit_display_name)
     match = re.search(r"/units/([^/]+)", owner_page.url)
-    assert match, f"Expected a /units/{{unitId}} URL after View; got: {owner_page.url}"
+    assert match, f"Expected a /units/{{unitId}} URL after Unit Settings; got: {owner_page.url}"
     unit_id = match.group(1)
 
     # Pin the unit's timezone: the create dialog's wall-clock inputs and the
@@ -1005,21 +1005,23 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     assert sales.page.get_by_role("button", name="Record Sale").count() == 0, (
         "The retired Record Sale button must not render anywhere on the Sales Desk"
     )
-    # The rebuilt Quick Entry panel (mode toggle + the active grid) renders on
-    # every event open for sales — this ENDED morning event included (ACTIVE /
-    # ENDED / REOPENED all show the panel).  Switching modes is a pure
-    # client-side toggle, so it must not move a single number before the sale
-    # below; the sale itself rides the *Record Tallied Totals* grids
-    # (save_tallied_totals), whose "Qty sold for Caramel" cell carries the
-    # quantity and whose single Save submits ONE atomic Walk-up sale.
+    # The Option C Quick Entry panel renders on every event open for sales —
+    # this ENDED morning event included (ACTIVE / ENDED / REOPENED all show
+    # it) — but it lands with NEITHER mode pre-selected: the two choice cards
+    # and their prompt render until one is clicked, so no entry table exists
+    # on landing.  Picking a mode is a pure client-side choice, so it must not
+    # move a single number before the sale below; the sale itself rides the
+    # *Record Tallied Totals* tables (save_tallied_totals), whose "Qty sold
+    # for Caramel" cell carries the quantity and whose single Save submits ONE
+    # atomic Walk-up sale.
     expect(sales.get_by_role_button(sales._INDIVIDUAL_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
     expect(sales.get_by_role_button(sales._TALLIED_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-    assert sales.has_individual_sales_table(), "Record Individual Sales is the panel's default mode"
-    sales.switch_sales_entry_mode(sales._TALLIED_MODE_BTN)
-    assert sales.has_tallied_sales_tables(), "Both tallied grids must render in Record Tallied Totals mode"
+    assert not sales.has_individual_sales_table(), "Landing must pre-select neither mode: no individual table"
+    assert not sales.has_tallied_sales_tables(), "Landing must pre-select neither mode: no tallied tables"
     sales.switch_sales_entry_mode(sales._INDIVIDUAL_MODE_BTN)
-    assert sales.has_individual_sales_table(), "Switching back must restore the individual grid"
+    assert sales.has_individual_sales_table(), "Record Individual Sales must mount its table once picked"
     sales.switch_sales_entry_mode(sales._TALLIED_MODE_BTN)
+    assert sales.has_tallied_sales_tables(), "Both tallied tables must render in Record Tallied Totals mode"
     sales.save_tallied_totals({"Caramel": 2}, {"Cash": "60.00"})
     row = sales.sale_row_text("Walk-up")
     assert "· Cash · $60.00" in row, f"Sale row must carry the cash snapshot and total: {row!r}"
@@ -1083,7 +1085,7 @@ def test_sales_other_payments_printable_sheets_and_cash_reconciliation(
     """SS-SM-07: Other-payment sales, the printable sheets, and the cash pair.
 
     Continues story 1's stack.  The story's market event records the three
-    nameless Walk-up sales through the *Record Individual Sales* grid: a $25
+    nameless Walk-up sales through the *Record Individual Sales* table: a $25
     immediate Chocolate split Cash $15 + Check $10, a $20 immediate Butter
     split Cash $10 + Other $10 (details "Check #42"), and a $75 immediate
     Other Chocolate (3 boxes).  The Printable Sheets dialog shows the Sales
@@ -1150,11 +1152,11 @@ def test_sales_other_payments_printable_sheets_and_cash_reconciliation(
         sched.confirm_work(scout["name"], "Sales Shift", 30)
 
     # The three Walk-up sales, all recorded through the *Record Individual
-    # Sales* grid (the panel's default mode, three blank rows): the $25
-    # Chocolate and $20 Butter rows are real split payments whose legs must
-    # balance to the row total, and the $75 Other Chocolate row is a single
-    # Other payment.  The Cash legs ($15 + $10) keep the finalization's $25
-    # calculated expected cash intact.
+    # Sales* table (one sale at a time, each save resetting the draft to zero
+    # quantities and Cash): the $25 Chocolate and $20 Butter sales are real
+    # split payments whose legs must balance to the sale total, and the $75
+    # Other Chocolate sale is a single Other payment.  The Cash legs ($15 +
+    # $10) keep the finalization's $25 calculated expected cash intact.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
     sales.save_individual_sale(
         {"Chocolate": 1},
@@ -1315,7 +1317,7 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
         sched.confirm_work(scout["name"], "Council Shift", 30)
 
     # The sale: 4 immediate Chocolate under the unit's Venmo method, recorded
-    # as a nameless Walk-up sale through the individual grid.
+    # as a nameless Walk-up sale through the individual table.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
     sales.save_individual_sale({"Chocolate": 4}, "Venmo")
     row = sales.sale_card_with_payment("Venmo · $100.00").inner_text()

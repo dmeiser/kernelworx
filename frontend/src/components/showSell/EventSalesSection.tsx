@@ -42,9 +42,11 @@
  * "Void" opens the void dialog with a required "Void Reason" and invokes
  * VOID_SHOW_AND_SELL_SALE. Every dialog surfaces validation and mutation
  * errors in one dismissible `<Alert severity="error">` and stays open; a
- * successful write closes the dialog and calls `onChanged()`. When the
- * caller supplies `onOpenPrintableSheets`, the header offers "Printable
- * Sheets".
+ * successful write closes the dialog and calls `onChanged()`.
+ *
+ * The header carries only the "Sales Desk" heading: the "Printable Sheets"
+ * action lives in the event header of ShowAndSellDetailPage, right above
+ * the tabs, so the section deliberately offers no second one.
  */
 
 import React, { useRef, useState } from 'react';
@@ -1074,23 +1076,7 @@ export interface EventSalesSectionProps {
   sales: SaleRow[];
   /** Refreshes the dataset after a write; may be async. */
   onChanged: () => void | Promise<unknown>;
-  /** Opens the printable Sales Sheet / Payment Help Sheet dialog when supplied. */
-  onOpenPrintableSheets?: () => void;
 }
-
-/** The Sales Desk header: the heading and the optional Printable Sheets action. */
-const SalesDeskHeader: React.FC<{
-  onOpenPrintableSheets?: () => void;
-}> = ({ onOpenPrintableSheets }) => (
-  <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
-    <Typography variant="h6">Sales Desk</Typography>
-    {onOpenPrintableSheets !== undefined && (
-      <Button variant="outlined" onClick={onOpenPrintableSheets}>
-        Printable Sheets
-      </Button>
-    )}
-  </Stack>
-);
 
 /** The sales desk section for one Show & Sell event. */
 export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
@@ -1101,7 +1087,6 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
   allocations,
   sales,
   onChanged,
-  onOpenPrintableSheets,
 }) => {
   const saleOpen = isSaleOpen(event.effectiveStatus);
 
@@ -1169,7 +1154,7 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
 
   return (
     <Stack spacing={2}>
-      <SalesDeskHeader onOpenPrintableSheets={onOpenPrintableSheets} />
+      <Typography variant="h6">Sales Desk</Typography>
       <SalesStatusNotice event={event} />
       {saleOpen && catalogProducts.length > 0 && (
         // Keyed by the event id: the pathless layout route can swap
