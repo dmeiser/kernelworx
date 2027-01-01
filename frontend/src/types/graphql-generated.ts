@@ -382,8 +382,10 @@ export type GqlCorrectShowAndSellSaleInput = {
   lineItems: Array<GqlShowAndSellSaleLineInput>;
   /** Free-text details the buyer supplied (for example a check number), or null. */
   otherDetails?: InputMaybe<Scalars['String']['input']>;
-  /** The payment method code the buyer paid with. */
-  paymentMethodCode: Scalars['String']['input'];
+  /** The payment method code the buyer paid with; shorthand for a single-payment sale. */
+  paymentMethodCode?: InputMaybe<Scalars['String']['input']>;
+  /** Provide either payments or paymentMethodCode, not both: the split form for multi-tender sales. */
+  payments?: InputMaybe<Array<GqlSalePaymentInput>>;
   /** Free-text reason for the correction; required because a correction must be explainable. */
   reason: Scalars['String']['input'];
   /** The instant the sale was recorded; omitted keeps the sale's current saleAt. */
@@ -511,8 +513,10 @@ export type GqlCreateShowAndSellSaleInput = {
   lineItems: Array<GqlShowAndSellSaleLineInput>;
   /** Free-text details the buyer supplied (for example a check number), or null. */
   otherDetails?: InputMaybe<Scalars['String']['input']>;
-  /** The payment method code the buyer paid with. */
-  paymentMethodCode: Scalars['String']['input'];
+  /** The payment method code the buyer paid with; shorthand for a single-payment sale. */
+  paymentMethodCode?: InputMaybe<Scalars['String']['input']>;
+  /** Provide either payments or paymentMethodCode, not both: the split form for multi-tender sales. */
+  payments?: InputMaybe<Array<GqlSalePaymentInput>>;
   /** The instant the sale was recorded; omitted means now. */
   saleAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
   /** The event the sale is recorded at. */
@@ -2431,6 +2435,29 @@ export type GqlS3UploadInfo = {
   uploadUrl: Scalars['String']['output'];
 };
 
+/** One payment leg submitted when recording or correcting a Show & Sell sale. */
+export type GqlSalePaymentInput = {
+  /** Amount tendered via this payment method, in integer cents (strictly positive). */
+  amountCents: Scalars['Int']['input'];
+  /** Free-text details for the OTHER payment method (required non-blank <= 500 chars for OTHER; refused elsewhere). */
+  otherDetails?: InputMaybe<Scalars['String']['input']>;
+  /** Built-in code (CASH, CHECK, OTHER) or an active custom paymentMethodId. */
+  paymentMethodCode: Scalars['String']['input'];
+};
+
+/** One payment leg of a Show & Sell sale, captured at sale time so later edits to the unit's payment methods cannot rewrite sale history. */
+export type GqlSalePaymentSnapshot = {
+  __typename?: 'SalePaymentSnapshot';
+  /** Amount tendered via this payment method, in integer cents (strictly positive). */
+  amountCents: Scalars['Int']['output'];
+  /** The payment method's display name captured at sale time. */
+  displayName: Scalars['String']['output'];
+  /** Built-in code (CASH, CHECK, OTHER) or the unit's custom paymentMethodId. */
+  methodCode: Scalars['String']['output'];
+  /** Free-text details captured for the OTHER payment method, or null. */
+  otherDetails?: Maybe<Scalars['String']['output']>;
+};
+
 /** A scout's credit summary on a seller campaign: every finalization's credit to the scout profile, with the campaign-level total. */
 export type GqlScoutCampaignCreditSummary = {
   __typename?: 'ScoutCampaignCreditSummary';
@@ -2826,6 +2853,8 @@ export type GqlShowAndSellSale = {
   lineItems: Array<GqlShowAndSellSaleLine>;
   /** The payment method the buyer paid with, captured at sale time. */
   paymentMethodSnapshot: GqlPaymentMethodSnapshot;
+  /** Every payment leg of the sale; a split sale carries one leg per tendered method, a single-method sale exactly one. */
+  payments: Array<GqlSalePaymentSnapshot>;
   /** Every recorded correction to the sale, oldest first. */
   priorRevisions: Array<GqlShowAndSellSaleRevision>;
   /** The sale's current revision number (1 for the original recording). */
@@ -2896,6 +2925,8 @@ export type GqlShowAndSellSaleRevision = {
   lineItems: Array<GqlShowAndSellSaleLine>;
   /** The payment method the buyer paid with at the correction. */
   paymentMethodSnapshot: GqlPaymentMethodSnapshot;
+  /** Every payment leg of the sale at the correction; a single-method sale carries exactly one leg. */
+  payments: Array<GqlSalePaymentSnapshot>;
   /** Free-text reason for the correction. */
   reason: Scalars['String']['output'];
   /** The revision number (1 for the first correction). */
@@ -5681,6 +5712,13 @@ export type GqlUnitCampaignDatasetQuery = {
         displayName: string;
         otherDetails?: string | null | undefined;
       };
+      payments: Array<{
+        __typename?: 'SalePaymentSnapshot';
+        methodCode: string;
+        displayName: string;
+        otherDetails?: string | null | undefined;
+        amountCents: number;
+      }>;
       lineItems: Array<{
         __typename?: 'ShowAndSellSaleLine';
         lineItemId: string;
@@ -5707,6 +5745,13 @@ export type GqlUnitCampaignDatasetQuery = {
           displayName: string;
           otherDetails?: string | null | undefined;
         };
+        payments: Array<{
+          __typename?: 'SalePaymentSnapshot';
+          methodCode: string;
+          displayName: string;
+          otherDetails?: string | null | undefined;
+          amountCents: number;
+        }>;
         lineItems: Array<{
           __typename?: 'ShowAndSellSaleLine';
           lineItemId: string;
@@ -6126,6 +6171,14 @@ export type GqlPaymentMethodSnapshotFieldsFragment = {
   otherDetails?: string | null | undefined;
 };
 
+export type GqlSalePaymentSnapshotFieldsFragment = {
+  __typename?: 'SalePaymentSnapshot';
+  methodCode: string;
+  displayName: string;
+  otherDetails?: string | null | undefined;
+  amountCents: number;
+};
+
 export type GqlShowAndSellSaleLineFieldsFragment = {
   __typename?: 'ShowAndSellSaleLine';
   lineItemId: string;
@@ -6161,6 +6214,13 @@ export type GqlShowAndSellSaleFieldsFragment = {
     displayName: string;
     otherDetails?: string | null | undefined;
   };
+  payments: Array<{
+    __typename?: 'SalePaymentSnapshot';
+    methodCode: string;
+    displayName: string;
+    otherDetails?: string | null | undefined;
+    amountCents: number;
+  }>;
   lineItems: Array<{
     __typename?: 'ShowAndSellSaleLine';
     lineItemId: string;
@@ -6187,6 +6247,13 @@ export type GqlShowAndSellSaleFieldsFragment = {
       displayName: string;
       otherDetails?: string | null | undefined;
     };
+    payments: Array<{
+      __typename?: 'SalePaymentSnapshot';
+      methodCode: string;
+      displayName: string;
+      otherDetails?: string | null | undefined;
+      amountCents: number;
+    }>;
     lineItems: Array<{
       __typename?: 'ShowAndSellSaleLine';
       lineItemId: string;
@@ -6594,6 +6661,13 @@ export type GqlShowAndSellDatasetQuery = {
         displayName: string;
         otherDetails?: string | null | undefined;
       };
+      payments: Array<{
+        __typename?: 'SalePaymentSnapshot';
+        methodCode: string;
+        displayName: string;
+        otherDetails?: string | null | undefined;
+        amountCents: number;
+      }>;
       lineItems: Array<{
         __typename?: 'ShowAndSellSaleLine';
         lineItemId: string;
@@ -6620,6 +6694,13 @@ export type GqlShowAndSellDatasetQuery = {
           displayName: string;
           otherDetails?: string | null | undefined;
         };
+        payments: Array<{
+          __typename?: 'SalePaymentSnapshot';
+          methodCode: string;
+          displayName: string;
+          otherDetails?: string | null | undefined;
+          amountCents: number;
+        }>;
         lineItems: Array<{
           __typename?: 'ShowAndSellSaleLine';
           lineItemId: string;
@@ -7211,6 +7292,13 @@ export type GqlCreateShowAndSellSaleMutation = {
       displayName: string;
       otherDetails?: string | null | undefined;
     };
+    payments: Array<{
+      __typename?: 'SalePaymentSnapshot';
+      methodCode: string;
+      displayName: string;
+      otherDetails?: string | null | undefined;
+      amountCents: number;
+    }>;
     lineItems: Array<{
       __typename?: 'ShowAndSellSaleLine';
       lineItemId: string;
@@ -7237,6 +7325,13 @@ export type GqlCreateShowAndSellSaleMutation = {
         displayName: string;
         otherDetails?: string | null | undefined;
       };
+      payments: Array<{
+        __typename?: 'SalePaymentSnapshot';
+        methodCode: string;
+        displayName: string;
+        otherDetails?: string | null | undefined;
+        amountCents: number;
+      }>;
       lineItems: Array<{
         __typename?: 'ShowAndSellSaleLine';
         lineItemId: string;
@@ -7281,6 +7376,13 @@ export type GqlCorrectShowAndSellSaleMutation = {
       displayName: string;
       otherDetails?: string | null | undefined;
     };
+    payments: Array<{
+      __typename?: 'SalePaymentSnapshot';
+      methodCode: string;
+      displayName: string;
+      otherDetails?: string | null | undefined;
+      amountCents: number;
+    }>;
     lineItems: Array<{
       __typename?: 'ShowAndSellSaleLine';
       lineItemId: string;
@@ -7307,6 +7409,13 @@ export type GqlCorrectShowAndSellSaleMutation = {
         displayName: string;
         otherDetails?: string | null | undefined;
       };
+      payments: Array<{
+        __typename?: 'SalePaymentSnapshot';
+        methodCode: string;
+        displayName: string;
+        otherDetails?: string | null | undefined;
+        amountCents: number;
+      }>;
       lineItems: Array<{
         __typename?: 'ShowAndSellSaleLine';
         lineItemId: string;
@@ -7351,6 +7460,13 @@ export type GqlVoidShowAndSellSaleMutation = {
       displayName: string;
       otherDetails?: string | null | undefined;
     };
+    payments: Array<{
+      __typename?: 'SalePaymentSnapshot';
+      methodCode: string;
+      displayName: string;
+      otherDetails?: string | null | undefined;
+      amountCents: number;
+    }>;
     lineItems: Array<{
       __typename?: 'ShowAndSellSaleLine';
       lineItemId: string;
@@ -7377,6 +7493,13 @@ export type GqlVoidShowAndSellSaleMutation = {
         displayName: string;
         otherDetails?: string | null | undefined;
       };
+      payments: Array<{
+        __typename?: 'SalePaymentSnapshot';
+        methodCode: string;
+        displayName: string;
+        otherDetails?: string | null | undefined;
+        amountCents: number;
+      }>;
       lineItems: Array<{
         __typename?: 'ShowAndSellSaleLine';
         lineItemId: string;

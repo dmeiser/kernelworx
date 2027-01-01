@@ -41,7 +41,7 @@ type RawInventoryPosition = RawUnitDataset['inventoryPositions'][number];
 type RawCreditSummary = RawUnitDataset['creditSummaries'][number];
 type RawRosterMember = RawUnitDataset['roster'][number];
 
-/** One sale, with its payment snapshot's nullable details normalized. */
+/** One sale, with its payment snapshot's and every payment leg's nullable details normalized. */
 function toSaleInput(sale: RawSale): SaleInput {
   return {
     saleId: sale.saleId,
@@ -53,6 +53,12 @@ function toSaleInput(sale: RawSale): SaleInput {
       displayName: sale.paymentMethodSnapshot.displayName,
       otherDetails: sale.paymentMethodSnapshot.otherDetails ?? null,
     },
+    payments: sale.payments.map((leg) => ({
+      methodCode: leg.methodCode,
+      displayName: leg.displayName,
+      otherDetails: leg.otherDetails ?? null,
+      amountCents: leg.amountCents,
+    })),
     lineItems: sale.lineItems,
     totalCents: sale.totalCents,
   };

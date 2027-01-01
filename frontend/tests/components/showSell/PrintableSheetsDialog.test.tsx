@@ -1,8 +1,9 @@
 /**
  * Tests for PrintableSheetsDialog (Show & Sell, slice 5, PRINT-01..03).
  *
- * Covers the Sales Sheet default tab (the "Generated" stamp, buyer/payment/total
- * rows with the Walk-up fallback, product-line labels, the running total, and
+ * Covers the Sales Sheet default tab (the "Generated" stamp, buyer/payment
+ * summary/total rows with the Walk-up fallback, split-leg payment summaries,
+ * OTHER-leg details, product-line labels, the running total, and
  * the exclusion of voided sales), the Payment Help Sheet tab (the embedded QR
  * image for an active method that carries one, no image for built-ins, and the
  * omission of inactive methods), the QR loading gate (Print Sheet disabled
@@ -133,6 +134,9 @@ const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
     displayName: 'Cash',
     otherDetails: null,
   },
+  payments: [
+    { __typename: 'SalePaymentSnapshot', methodCode: 'CASH', displayName: 'Cash', otherDetails: null, amountCents: 1000 },
+  ],
   lineItems: [makeSaleLine()],
   priorRevisions: [],
   ...overrides,
@@ -141,7 +145,8 @@ const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
 /**
  * The default sales: an ACTIVE Cash sale, an ACTIVE Venmo sale with a
  * nameless buyer (the Walk-up fallback), and a VOIDED sale that must not
- * count toward the sheet's total.
+ * count toward the sheet's total. Every sale's payment legs match its
+ * snapshot and total (a single-method sale carries exactly one leg).
  */
 const DEFAULT_SALES: SaleRow[] = [
   makeSale(),
@@ -155,6 +160,9 @@ const DEFAULT_SALES: SaleRow[] = [
       displayName: 'Venmo',
       otherDetails: null,
     },
+    payments: [
+      { __typename: 'SalePaymentSnapshot', methodCode: 'pm-venmo', displayName: 'Venmo', otherDetails: null, amountCents: 900 },
+    ],
     lineItems: [
       makeSaleLine({
         lineItemId: 'line-2',
@@ -174,6 +182,9 @@ const DEFAULT_SALES: SaleRow[] = [
     voidedByAccountId: 'acct-2',
     voidedAt: '2026-03-01T12:00:00.000Z',
     voidReason: 'Duplicate sale',
+    payments: [
+      { __typename: 'SalePaymentSnapshot', methodCode: 'CASH', displayName: 'Cash', otherDetails: null, amountCents: 500 },
+    ],
     lineItems: [makeSaleLine({ lineItemId: 'line-3', immediateQty: 1, subtotalCents: 500 })],
     totalCents: 500,
   }),
@@ -309,7 +320,7 @@ describe('PrintableSheetsDialog', () => {
     // The generation stamp (PRINT-03) frames the sheet.
     expect(await screen.findByText(/^Generated /)).toBeInTheDocument();
 
-    // Buyer, payment method snapshot, and total per sale; the Walk-up
+    // Buyer, payment summary, and total per sale; the Walk-up
     // fallback stands in for the nameless buyer.
     expect(screen.getByText('Ada Buyer · Cash · $10.00')).toBeInTheDocument();
     expect(screen.getByText('Walk-up · Venmo · $9.00')).toBeInTheDocument();
@@ -535,17 +546,40 @@ describe('PrintableSheetsDialog', () => {
     expect(screen.queryByText('Printable Sheets')).not.toBeInTheDocument();
   });
 
-  test('the sales sheet renders paymentMethodSnapshot.otherDetails when present', async () => {
+  test('the sales sheet renders split payment legs with their own amounts', async () => {
     renderDialog(
       makeDataset({
         sales: [
           makeSale({
-            paymentMethodSnapshot: {
-              __typename: 'PaymentMethodSnapshot',
-              methodCode: 'OTHER',
-              displayName: 'Other',
-              otherDetails: 'Split: $5 cash, $5 check #104',
-            },
+            buyerName: null,
+            totalCents: 2500,
+            payments: [
+              { __typename: 'SalePaymentSnapshot', methodCode: 'CASH', displayName: 'Cash', otherDetails: null, amountCents: 1000 },
+              { __typename: 'SalePaymentSnapshot', methodCode: 'pm-venmo', displayName: 'Venmo', otherDetails: null, amountCents: 1500 },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    // A split sale lists each leg's name and amount; the total stays the sale's own.
+    expect(await screen.findByText('Walk-up · Cash $10.00 + Venmo $15.00 · $25.00')).toBeInTheDocument();
+  });
+
+  test('the sales sheet renders the OTHER payment leg details when present', async () => {
+    renderDialog(
+      makeDataset({
+        sales: [
+          makeSale({
+            payments: [
+              {
+                __typename: 'SalePaymentSnapshot',
+                methodCode: 'OTHER',
+                displayName: 'Other',
+                otherDetails: 'Split: $5 cash, $5 check #104',
+                amountCents: 1000,
+              },
+            ],
           }),
         ],
       }),

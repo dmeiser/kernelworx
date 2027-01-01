@@ -2,7 +2,7 @@
 through the inventory ledger in the sale's version-guarded transaction."""
 
 import uuid
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 # Handle both Lambda (absolute) and unit test (relative) imports.
 try:  # pragma: no cover
@@ -62,8 +62,10 @@ def _clamp_into(value: str, low: str, high: str) -> str:
     return min(max(value, low), high) if low and high else value
 
 
-def _sale_inputs(bundle: Row, arguments: Dict[str, Any], ids: Optional[Dict[str, str]], code: Optional[str]) -> Any:
-    """The validated sale lines and total, buyer snapshot, and payment-method snapshot."""
+def _sale_inputs(
+    bundle: Row, arguments: Dict[str, Any], ids: Optional[Dict[str, str]], codes: Set[str]
+) -> Tuple[Rows, int, Row, Row, Rows]:
+    """The validated sale lines and total, buyer snapshot, payment summary, and payment legs."""
     lines, total = sales_rules.validate_sale_lines(
         arguments.get("lineItems"),
         store._catalog_products_full(bundle["catalogId"]),
@@ -71,18 +73,29 @@ def _sale_inputs(bundle: Row, arguments: Dict[str, Any], ids: Optional[Dict[str,
     )
     name, phone, email = arguments.get("buyerName"), arguments.get("buyerPhone"), arguments.get("buyerEmail")
     buyer = sales_rules.validate_sale_buyer(name, phone, email)
-    method, details = arguments.get("paymentMethodCode"), arguments.get("otherDetails")
     methods = bundle["metadata"].get("paymentMethods") or []
-    snapshot = sales_rules.resolve_payment_method_snapshot(method, details, methods, allow_inactive_code=code)
-    return lines, total, buyer, snapshot
+    snapshot, payments = sales_rules.resolve_sale_payments(
+        arguments.get("payments"),
+        arguments.get("paymentMethodCode"),
+        arguments.get("otherDetails"),
+        total,
+        methods,
+        allow_inactive_codes=codes,
+    )
+    return lines, total, buyer, snapshot, payments
 
 
-def _stored_sale_context(sale: Row, now: str) -> Tuple[str, Dict[str, str], str]:
-    """The stored sale's saleAt, its line item ids by product, and its payment method code."""
+def _stored_sale_context(sale: Row, now: str) -> Tuple[str, Dict[str, str], Set[str]]:
+    """The stored sale's saleAt, its line item ids by product, and its payment method codes.
+
+    The code set covers every method the stored sale already paid through --
+    all legs of a split sale -- so a correction may keep any of them even when
+    the unit has since deactivated one.
+    """
     sale_at = str(sale.get("saleAt", "")) or now
     ids = {str(line.get("productId", "")): str(line.get("lineItemId", "")) for line in sale.get("lineItems") or []}
-    method_code = str((sale.get("paymentMethodSnapshot") or {}).get("methodCode", ""))
-    return sale_at, ids, method_code
+    codes = {str(leg.get("methodCode", "")) for leg in sales_rules.sale_payments(sale)}
+    return sale_at, ids, codes
 
 
 def _qty_totals(rows: Optional[Rows], field: str) -> Dict[str, int]:
@@ -197,11 +210,12 @@ def create_show_and_sell_sale(arguments: Dict[str, Any], caller_id: str) -> Any:
     event, now, ctx = _sale_write_parts(bundle, arguments, caller_id)
     sale_id = str(uuid.uuid4())
     sale_at = _sale_at(arguments, event, now)
-    lines, total, buyer, snapshot = _sale_inputs(bundle, arguments, None, None)
+    lines, total, buyer, snapshot, payments = _sale_inputs(bundle, arguments, None, set())
     sale_row: Row = {**store._sale_key(ctx["bundle"]["pk"], ctx["event_id"], sale_id), "saleId": sale_id}
     sale_row.update({"showAndSellId": ctx["event_id"], "unitCampaignId": str(ctx["bundle"]["ucId"]), "saleAt": sale_at})
     sale_row.update({"status": sales_rules.SALE_STATUS_ACTIVE, "revision": 1, "priorRevisions": []})
-    sale_row.update({**buyer, "paymentMethodSnapshot": snapshot, "lineItems": lines, "totalCents": total})
+    sale_row.update({**buyer, "paymentMethodSnapshot": snapshot, "payments": payments})
+    sale_row.update({"lineItems": lines, "totalCents": total})
     sale_row.update({"enteredByAccountId": ctx["actor"], "voidedByAccountId": None, "voidedAt": None})
     sale_row.update({"voidReason": None, "version": 1, "createdAt": ctx["now"], "updatedAt": ctx["now"]})
     effects = [
@@ -231,10 +245,10 @@ def correct_show_and_sell_sale(arguments: Dict[str, Any], caller_id: str) -> Any
     sale_id = payment._clean_text(arguments, "saleId")
     expected_sale_version = store._require_non_neg_int(arguments.get("expectedSaleVersion"), "expectedSaleVersion")
     sale = _load_active_sale(bundle, sale_id, expected_sale_version)
-    stored_sale_at, line_ids, method_code = _stored_sale_context(sale, now)
+    stored_sale_at, line_ids, codes = _stored_sale_context(sale, now)
     sale_at = _sale_at(arguments, event, stored_sale_at)
     reason = sales_rules.validate_reason(arguments.get("reason"))
-    lines, total, buyer, snapshot = _sale_inputs(bundle, arguments, line_ids, method_code)
+    lines, total, buyer, snapshot, payments = _sale_inputs(bundle, arguments, line_ids, codes)
     old_q, new_q = _qty_totals(sale.get("lineItems"), "immediateQty"), _qty_totals(lines, "immediateQty")
     effects = [
         _product_effect(ctx, pid, old_q.get(pid, 0), new_q.get(pid, 0), _MOVEMENT_SALE_CORRECTION, reason)
@@ -245,11 +259,13 @@ def correct_show_and_sell_sale(arguments: Dict[str, Any], caller_id: str) -> Any
     prior_snapshot.update(
         {"buyerEmail": sale.get("buyerEmail"), "paymentMethodSnapshot": sale.get("paymentMethodSnapshot")}
     )
+    prior_snapshot.update({"payments": store._payments_view(sale, store._int_of(sale.get("totalCents")))})
     prior_snapshot.update({"lineItems": sale.get("lineItems"), "totalCents": store._int_of(sale.get("totalCents"))})
     prior_snapshot.update({"editedByAccountId": ctx["actor"], "editedAt": now, "reason": reason})
     prior = [*(sale.get("priorRevisions", [])), prior_snapshot]
     updated_sale: Row = {**sale}
-    updated_sale.update({"saleAt": sale_at, "paymentMethodSnapshot": snapshot, "lineItems": lines, "totalCents": total})
+    updated_sale.update({"saleAt": sale_at, "paymentMethodSnapshot": snapshot, "payments": payments})
+    updated_sale.update({"lineItems": lines, "totalCents": total})
     updated_sale.update(buyer)
     updated_sale.update({"revision": store._int_of(sale.get("revision")) + 1, "priorRevisions": prior})
     updated_sale.update({"version": expected_sale_version + 1, "updatedAt": now})

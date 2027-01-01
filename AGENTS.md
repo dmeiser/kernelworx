@@ -286,7 +286,7 @@ cutting a reader over to cents-only reads.
 
 ### Reporting is browser-only
 
-The reports (seller, scout campaign, show & sell, inventory/council, We Owe) are built
+The reports (seller, scout campaign, show & sell, inventory/council) are built
 client-side: `frontend/src/lib/reports/` (the `build*Report` builders, `loadUnitOrderLines`,
 `adaptGraphqlDatasets`) plus `frontend/src/lib/reportExport.ts` assemble the workbook from the
 GraphQL datasets a page already fetched. There is no server-side report generation path anymore —

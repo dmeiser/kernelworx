@@ -3,11 +3,13 @@
  * for one Show & Sell event (Show & Sell, slice 5, PRINT-01..03).
  *
  * Two tabs: "Sales Sheet" lists the event's countable (non-VOIDED) sales -
- * each with its buyer (falling back to "Walk-up"), payment method snapshot,
- * integer-cents total, and product lines - plus the running total; "Payment
- * Help Sheet" lists the unit's active payment methods, embedding each QR
- * code as an offline-safe base64 `data:` URL so the sheet prints identically
- * forever after its pre-signed URL expires (PRINT-02).
+ * each with its buyer (falling back to "Walk-up"), payment summary (the
+ * single method's name, or each split leg's name and amount joined with
+ * " + "), the OTHER leg's details when present, integer-cents total, and
+ * product lines - plus the running total; "Payment Help Sheet" lists the
+ * unit's active payment methods, embedding each QR code as an offline-safe
+ * base64 `data:` URL so the sheet prints identically forever after its
+ * pre-signed URL expires (PRINT-02).
  *
  * The QR pipeline: while the dialog is open, every active method with a QR
  * upload gets its pre-signed URL from UNIT_PAYMENT_METHOD_QR_DOWNLOAD_URL
@@ -53,6 +55,7 @@ import { downloadBoothSheetPdf } from '../../lib/boothSheetPdf';
 import type { BoothSheetPdfInput } from '../../lib/boothSheetPdf';
 import { resolvePaymentQrDataUrls, formatPrintTimestamp } from '../../lib/printSheets';
 import type { PaymentQrMethod } from '../../lib/printSheets';
+import { formatSalePaymentsSummary, collectOtherPaymentDetails } from '../../lib/salesDeskMath';
 import { formatCents } from '../../lib/money';
 import type {
   GqlShowAndSellDatasetQuery,
@@ -148,19 +151,13 @@ interface SaleSheetRowProps {
   sale: SaleRow;
 }
 
-/** Trimmed Other payment details when present, else null. */
-const paymentOtherDetails = (sale: SaleRow): string | null => {
-  const trimmed = (sale.paymentMethodSnapshot.otherDetails ?? '').trim();
-  return trimmed === '' ? null : trimmed;
-};
-
-/** One sale's sheet row: buyer, payment method, other details, total, and its product lines. */
+/** One sale's sheet row: buyer, payment summary, other details, total, and its product lines. */
 const SaleSheetRow: React.FC<SaleSheetRowProps> = ({ sale }) => {
-  const otherDetails = paymentOtherDetails(sale);
+  const otherDetails = collectOtherPaymentDetails(sale.payments);
   return (
     <Stack spacing={0.5}>
       <Typography variant="body2">
-        {`${sale.buyerName ?? 'Walk-up'} · ${sale.paymentMethodSnapshot.displayName} · ${formatCents(sale.totalCents)}`}
+        {`${sale.buyerName ?? 'Walk-up'} · ${formatSalePaymentsSummary(sale.payments)} · ${formatCents(sale.totalCents)}`}
       </Typography>
       {otherDetails !== null && (
         <Typography variant="caption" color="text.secondary">

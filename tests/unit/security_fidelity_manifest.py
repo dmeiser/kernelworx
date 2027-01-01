@@ -350,7 +350,7 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
         "disclosing existence, and a global application ADMIN with no Unit "
         "grant gets no implicit access. Stock moves only through bounded "
         "ledger rules: a receipt or adjustment that would drive physical "
-        "stock below zero or below the sold-in-possession balance is a "
+        "stock below zero is a "
         "CONFLICT, a missing required reason is INVALID_INPUT, a council "
         "on-order balance may never go negative, a Scout issue may not "
         "exceed the unassigned kernel balance, a multi-product Scout "

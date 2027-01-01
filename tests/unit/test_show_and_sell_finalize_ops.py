@@ -220,8 +220,15 @@ def _seed_sale(
     total_cents: int = 1000,
     qty: int = 1,
     product_id: str = PRODUCT,
+    payment_method_snapshot: Optional[Dict[str, Any]] = None,
+    payments: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Seed one SALE# row carrying both the view shape and the preview shape."""
+    snapshot: Dict[str, Any] = (
+        payment_method_snapshot
+        if payment_method_snapshot is not None
+        else {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None}
+    )
     item: Dict[str, Any] = {
         "pk": LEDGER_PK,
         "sk": f"SALE#{event_id}#{sale_id}",
@@ -233,7 +240,7 @@ def _seed_sale(
         "totalCents": total_cents,
         "version": 1,
         "buyerName": "Sam Buyer",
-        "paymentMethodSnapshot": {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None},
+        "paymentMethodSnapshot": snapshot,
         "lineItems": [
             {
                 "productId": product_id,
@@ -245,6 +252,8 @@ def _seed_sale(
         ],
         "lines": [{"productId": product_id, "immediateQty": qty}],
     }
+    if payments is not None:
+        item["payments"] = payments
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
@@ -740,6 +749,10 @@ class TestFinalizeFirstEvent:
             (EVENT_ID, 334, 10),
             (EVENT_ID, 333, 20),
         ]
+        # The seeded row predates split payments: its snapshot projects one synthesized leg.
+        assert final_rows[0]["salesSnapshot"][0]["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 1000}
+        ]
         assert entries[0]["finalizationId"] == finalization["finalizationId"]
         # ONE movement: the release, with every delta zero and no reason.
         movements = _mov_rows()
@@ -761,6 +774,71 @@ class TestFinalizeFirstEvent:
         marker = _marker("finalizeShowAndSell", "finalize-1")
         assert marker is not None
         assert marker["resultId"] == finalization["finalizationId"]
+
+    def test_split_sale_counts_only_its_cash_leg_in_the_reconciliation(self, dynamodb_table: Any) -> None:
+        """A $45 sale paid $20 cash + $25 check adds exactly the $20 leg to the expected cash."""
+        _seed_finalize_stack()
+        _seed_sale(
+            total_cents=4500,
+            qty=3,
+            payment_method_snapshot={"methodCode": "SPLIT", "displayName": "Split", "otherDetails": None},
+            payments=[
+                {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000},
+                {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": 2500},
+            ],
+        )
+        result = ops.finalize_show_and_sell(
+            _finalize_args(
+                roundingAssignments=[],  # a 4500 pool splits evenly over three scouts: no leftover cent
+                manualCashAdjustmentCents=0,
+                manualCashAdjustmentReason=None,
+                actualCashCents=2000,
+                cashDiscrepancyExplanation=None,
+            ),
+            ADMIN_SUB,
+        )
+        cash = result["finalization"]["cash"]
+        assert cash["calculatedExpectedCashCents"] == 2000  # the CASH leg, not the $45 total
+        assert cash["manualAdjustmentCents"] == 0
+        assert cash["manualAdjustmentReason"] is None
+        assert cash["actualCashCents"] == 2000
+        assert cash["discrepancyCents"] == 0
+        assert cash["discrepancyExplanation"] is None
+        assert cash["adjustedExpectedCashCents"] == 2000
+        # The stored snapshot rides the split legs through the sale view's coercion.
+        final_rows = _finalization_rows()
+        snapshot = final_rows[0]["salesSnapshot"][0]
+        assert snapshot["paymentMethodSnapshot"] == {
+            "methodCode": "SPLIT",
+            "displayName": "Split",
+            "otherDetails": None,
+        }
+        assert snapshot["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000},
+            {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": 2500},
+        ]
+
+    def test_sale_row_missing_its_snapshot_projects_an_amount_only_leg(self, dynamodb_table: Any) -> None:
+        """A legacy row with neither payments nor snapshot degrades gracefully: no cash, no crash."""
+        _seed_finalize_stack()
+        key: Dict[str, Any] = {"pk": LEDGER_PK, "sk": f"SALE#{EVENT_ID}#sale-1"}
+        row: Dict[str, Any] = tables.unit_campaign_ledger.get_item(Key=key)["Item"]
+        del row["paymentMethodSnapshot"]
+        tables.unit_campaign_ledger.put_item(Item=row)
+        result = ops.finalize_show_and_sell(
+            _finalize_args(
+                manualCashAdjustmentCents=0,
+                manualCashAdjustmentReason=None,
+                actualCashCents=0,
+                cashDiscrepancyExplanation=None,
+            ),
+            ADMIN_SUB,
+        )
+        cash = result["finalization"]["cash"]
+        assert cash["calculatedExpectedCashCents"] == 0  # the amount-only leg names no method
+        assert cash["discrepancyCents"] == 0
+        stored = _finalization_rows()[0]["salesSnapshot"][0]
+        assert stored["payments"] == [{"amountCents": 1000}]
 
     def test_idempotency_replay_returns_the_stored_payload(self, dynamodb_table: Any) -> None:
         _seed_finalize_stack()

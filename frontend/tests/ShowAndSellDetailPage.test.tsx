@@ -67,6 +67,8 @@ type SignupRow = DatasetRow['signups'][number];
 type SaleLineRow = DatasetRow['sales'][number]['lineItems'][number];
 /** One recorded sale. */
 type SaleRow = DatasetRow['sales'][number];
+/** One recorded payment leg of a sale (split-tender aware). */
+type SalePaymentRow = SaleRow['payments'][number];
 /** The finalization dry-run preview. */
 type PreviewRow = DatasetRow['finalizationPreview'];
 
@@ -361,6 +363,16 @@ const makeSaleLine = (overrides: Partial<SaleLineRow> = {}): SaleLineRow => ({
   ...overrides,
 });
 
+/** One recorded sale's payment leg; overrides replace individual fields. */
+const makeSalePayment = (overrides: Partial<SalePaymentRow> = {}): SalePaymentRow => ({
+  __typename: 'SalePaymentSnapshot',
+  methodCode: 'CASH',
+  displayName: 'Cash',
+  otherDetails: null,
+  amountCents: 1000,
+  ...overrides,
+});
+
 /** One recorded sale; overrides replace individual fields. */
 const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
   __typename: 'ShowAndSellSale',
@@ -387,6 +399,7 @@ const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
     displayName: 'Cash',
     otherDetails: null,
   },
+  payments: [makeSalePayment()],
   lineItems: [makeSaleLine()],
   priorRevisions: [],
   ...overrides,

@@ -178,17 +178,17 @@ them) therefore carry business-depth claimants only (no `reachability`
 token) — exactly the claimants the registry's `covered_by` data lists for
 them.
 
-## 4. GraphQL operation inventory (105 root operations)
+## 4. GraphQL operation inventory (117 root operations)
 
-Generated from `tofu/application/schema/schema.graphql` (33 Query + 72
+Generated from `tofu/application/schema/schema.graphql` (41 Query + 76
 Mutation root fields):
 
-* **Security/API coverage: 105/105.** Every root operation maps to a security
+* **Security/API coverage: 117/117.** Every root operation maps to a security
   contract in `tests/unit/security_fidelity_manifest.py`, enforced offline by
   `test_security_contract_closure.py` + `test_security_fidelity_proof.py`
   (16 tests, passing) and at runtime by `tests/live_api/` (10 suite files,
   run in CI with `LIVE_API_REQUIRED=1`).
-* **Frontend reference: 104/105.** Appendix B lists each operation's frontend
+* **Frontend reference: 116/117.** Appendix B lists each operation's frontend
   callers. The single unreferenced operation is the `shareProfileDirect`
   mutation — a server-only surface with no browser happy path; it is proven at
   API level only (see §9-B5). This is an inventory fact, not a gap to paper
@@ -273,7 +273,7 @@ business assertions live in sibling flows as noted.
 | Browser tests collected (`pytest tests/e2e`) | 219 (177 pre-existing/sibling-lane + 42 new) |
 | New proof tests | 23 reachability + 10 controls + 9 overlap |
 | Registry drift-guard assertions (offline) | 128, passing (incl. Appendix A drift + exact-matcher mutation guards) |
-| Root GraphQL operations | 105 (105/105 live-API contract coverage, gate-enforced; 104/105 frontend-referenced) |
+| Root GraphQL operations | 117 (117/117 live-API contract coverage, gate-enforced; 116/117 frontend-referenced) |
 | Overlap/actionability viewports | desktop 1280×720 + phone 390×844 |
 
 ## 9. Blockers & items requiring the integrated live run
@@ -428,7 +428,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-SS-04` | show-sell | Slots, capacity, signups, and ICS download | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics` | Also proves the /show-sells parent hub (the retired opportunities route's successor), ICS parsing (the calendar carries the booth-sheet URL + Booth Sales Sheet (PDF) reference), the detail view's Download Booth PDF export, and the /show-sells/:showAndSellId/booth-sheet deep-link card. |
 | `FLOW-SS-05` | show-sell | Reschedule event & pre-start cancellation | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_reschedule_and_pre_start_cancellation` |  |
 | `FLOW-SS-06` | show-sell | Sale with time worked → finalize → auto reduction | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction` |  |
-| `FLOW-SS-07` | show-sell | Other payments, printable sheets, and cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_and_cash_reconciliation` | Printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's Download Booth PDF action exports the landscape PDF. |
+| `FLOW-SS-07` | show-sell | Other payments, printable sheets, and cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_and_cash_reconciliation` | Three nameless Walk-up sales recorded through the rebuilt Quick Entry grids — two as real split payments; printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's Download Booth PDF action exports the landscape PDF. |
 | `FLOW-SS-08` | show-sell | Whole-event pool payment snapshot + rounding cent block | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block` |  |
 | `FLOW-SS-09` | show-sell | Reopen suspends credit, preserves stock, refinalizes | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_reopen_suspends_credit_preserves_stock_and_refinalizes` |  |
 | `FLOW-SS-10` | reports | Inventory list, council needs, and exports | **proven** | `test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports` |  |
@@ -491,6 +491,14 @@ business assertions live in sibling flows as noted.
 | Query | `adminGetUserCatalogs` | `lib/graphql.ts`, `pages/UserDataPage.tsx` | covered (fidelity gate) |
 | Query | `adminGetUserCampaigns` | `lib/graphql.ts`, `pages/UserDataPage.tsx` | covered (fidelity gate) |
 | Query | `adminGetProfileShares` | `lib/graphql.ts`, `pages/UserDataPage.tsx` | covered (fidelity gate) |
+| Query | `getMyAccount` | `lib/graphql.ts`, `contexts/AuthContext.tsx`, `pages/ScoutsPage.tsx` +1 more | covered (fidelity gate) |
+| Query | `listCatalogsInUse` | `lib/graphql.ts`, `pages/CatalogsPage.tsx` | covered (fidelity gate) |
+| Query | `listManagedCatalogs` | `lib/graphql.ts`, `hooks/useCatalogsData.ts`, `pages/AdminPage.tsx` +2 more | covered (fidelity gate) |
+| Query | `listMyCatalogs` | `lib/graphql.ts`, `hooks/useCatalogsData.ts`, `pages/CampaignSettingsPage.tsx` +1 more | covered (fidelity gate) |
+| Query | `listMyShares` | `lib/graphql.ts`, `lib/apollo.ts`, `lib/unitCampaignJoin.ts` +3 more | covered (fidelity gate) |
+| Query | `myPaymentMethods` | `lib/graphql.ts`, `hooks/useCampaignPublicOrderSettings.ts`, `pages/PaymentMethodsPage.tsx` | covered (fidelity gate) |
+| Query | `myUnits` | `lib/unitGraphql.ts`, `pages/CampaignReportsPage.tsx`, `pages/UnitsPage.tsx` | covered (fidelity gate) |
+| Query | `participantPaymentMethodQrDownloadUrl` | `lib/unitGraphql.ts`, `pages/ScoutOpportunitiesPage.tsx` | covered (fidelity gate) |
 | Mutation | `updateMyAccount` | `lib/graphql.ts`, `pages/SignupPage.tsx`, `pages/UserSettingsPage.tsx` | covered (fidelity gate) |
 | Mutation | `updateMyPreferences` | `lib/graphql.ts` | covered (fidelity gate) |
 | Mutation | `createSellerProfile` | `lib/graphql.ts` | covered (fidelity gate) |
@@ -563,3 +571,7 @@ business assertions live in sibling flows as noted.
 | Mutation | `adminDeleteUserProfiles` | `lib/graphql.ts`, `pages/AdminPage.tsx` | covered (fidelity gate) |
 | Mutation | `adminDeleteShare` | `lib/graphql.ts` | covered (fidelity gate) |
 | Mutation | `createManagedCatalog` | `lib/graphql.ts`, `pages/AdminPage.tsx` | covered (fidelity gate) |
+| Mutation | `createShowAndSellSlots` | `lib/showAndSellGraphql.ts`, `components/showSell/EventSlotsAndSignupsSection.tsx` | covered (fidelity gate) |
+| Mutation | `deleteMyAccount` | `lib/graphql.ts`, `hooks/useAccountDeletion.ts` | covered (fidelity gate) |
+| Mutation | `issueStockBatchToScout` | `lib/inventoryGraphql.ts` | covered (fidelity gate) |
+| Mutation | `recordInventoryReceipts` | `lib/inventoryGraphql.ts` | covered (fidelity gate) |

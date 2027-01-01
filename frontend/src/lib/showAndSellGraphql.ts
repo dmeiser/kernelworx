@@ -193,6 +193,19 @@ export const PAYMENT_METHOD_SNAPSHOT_FRAGMENT = gql`
 `;
 
 /**
+ * One payment leg of a Show & Sell sale (single or split tender), captured
+ * at sale time so later edits to the method cannot rewrite sale history.
+ */
+export const SALE_PAYMENT_SNAPSHOT_FRAGMENT = gql`
+  fragment SalePaymentSnapshotFields on SalePaymentSnapshot {
+    methodCode
+    displayName
+    otherDetails
+    amountCents
+  }
+`;
+
+/**
  * One product line of a Show & Sell sale, with the product, price, and
  * quantities captured at sale time.
  */
@@ -209,10 +222,11 @@ export const SHOW_AND_SELL_SALE_LINE_FRAGMENT = gql`
 
 /**
  * A sale recorded at a Show & Sell event, with its buyer, payment snapshot,
- * product lines, and every recorded correction in `priorRevisions`.
+ * payment legs, product lines, and every recorded correction in `priorRevisions`.
  */
 export const SHOW_AND_SELL_SALE_FRAGMENT = gql`
   ${PAYMENT_METHOD_SNAPSHOT_FRAGMENT}
+  ${SALE_PAYMENT_SNAPSHOT_FRAGMENT}
   ${SHOW_AND_SELL_SALE_LINE_FRAGMENT}
   fragment ShowAndSellSaleFields on ShowAndSellSale {
     saleId
@@ -227,6 +241,9 @@ export const SHOW_AND_SELL_SALE_FRAGMENT = gql`
     paymentMethodSnapshot {
       ...PaymentMethodSnapshotFields
     }
+    payments {
+      ...SalePaymentSnapshotFields
+    }
     lineItems {
       ...ShowAndSellSaleLineFields
     }
@@ -239,6 +256,9 @@ export const SHOW_AND_SELL_SALE_FRAGMENT = gql`
       buyerEmail
       paymentMethodSnapshot {
         ...PaymentMethodSnapshotFields
+      }
+      payments {
+        ...SalePaymentSnapshotFields
       }
       lineItems {
         ...ShowAndSellSaleLineFields

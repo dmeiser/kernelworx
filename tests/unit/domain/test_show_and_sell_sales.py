@@ -115,6 +115,8 @@ def test_contract_constants():
     assert sales.FINALIZE_ALLOWED_STATUSES == frozenset({"ENDED", "REOPENED"})
     assert sales.BUILTIN_PAYMENT_METHODS == {"CASH": "Cash", "CHECK": "Check", "OTHER": "Other"}
     assert sales.MAX_SALE_LINES == 50
+    assert sales.MAX_SALE_PAYMENTS == 10
+    assert sales.SPLIT_PAYMENT_SNAPSHOT == {"methodCode": "SPLIT", "displayName": "Split", "otherDetails": None}
     assert sales.MAX_SALE_QTY == 1_000_000
     assert sales.MAX_REASON_LEN == 500
     assert sales.MAX_BUYER_NAME_LEN == 100
@@ -200,6 +202,226 @@ class TestPaymentMethodSnapshot:
         _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_payment_method_snapshot("   ", None, []))
         _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_payment_method_snapshot(None, None, []))
         _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_payment_method_snapshot(5, None, []))
+
+    def test_allow_inactive_codes_set_names_a_correction_allowance(self):
+        """The code-set allowance (every method a stored sale paid through) works like the single code."""
+        snapshot = sales.resolve_payment_method_snapshot("PM#zelle", None, METHODS, allow_inactive_codes={"PM#zelle"})
+        assert snapshot["displayName"] == "Zelle"
+        snapshot = sales.resolve_payment_method_snapshot(
+            "PM#zelle", None, METHODS, allow_inactive_codes=frozenset({"PM#zelle"})
+        )
+        assert snapshot["displayName"] == "Zelle"
+        _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: sales.resolve_payment_method_snapshot("PM#zelle", None, METHODS, allow_inactive_codes={"PM#venmo"}),
+        )
+        _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: sales.resolve_payment_method_snapshot("PM#zelle", None, METHODS, allow_inactive_codes=frozenset()),
+        )
+
+
+class TestResolveSalePayments:
+    """The split-payment resolver: legs, the summary snapshot, and every refusal (pure)."""
+
+    def test_split_sale_resolves_legs_and_the_split_summary(self):
+        summary, legs = sales.resolve_sale_payments(
+            [
+                {"paymentMethodCode": "cash", "amountCents": 2000},
+                {"paymentMethodCode": "CHECK", "amountCents": 2500},
+            ],
+            None,
+            None,
+            4500,
+            [],
+        )
+        assert summary == sales.SPLIT_PAYMENT_SNAPSHOT
+        assert legs == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000},
+            {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": 2500},
+        ]
+        # The summary is a fresh copy: mutating it never leaks into the shared constant.
+        summary["methodCode"] = "MUTATED"
+        assert sales.SPLIT_PAYMENT_SNAPSHOT["methodCode"] == "SPLIT"
+
+    def test_single_leg_resolves_to_its_own_summary(self):
+        summary, legs = sales.resolve_sale_payments(
+            [{"paymentMethodCode": "other", "amountCents": 1500, "otherDetails": "  Check 4102  "}],
+            None,
+            None,
+            1500,
+            [],
+        )
+        assert summary == {"methodCode": "OTHER", "displayName": "Other", "otherDetails": "Check 4102"}
+        assert legs == [
+            {"methodCode": "OTHER", "displayName": "Other", "otherDetails": "Check 4102", "amountCents": 1500}
+        ]
+
+    def test_shorthand_single_payment_becomes_one_leg_tendering_the_total(self):
+        summary, legs = sales.resolve_sale_payments(None, "Cash", None, 3000, [])
+        assert summary == {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None}
+        assert legs == [{"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 3000}]
+
+    def test_shorthand_refuses_a_non_positive_total(self):
+        """The shorthand's one leg tendering the whole total still needs a positive total."""
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments(None, "CASH", None, 0, [])
+        )
+        assert "positive integer" in raised.message
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments(None, "CASH", None, -5, []))
+
+    def test_both_forms_together_are_refused(self):
+        legs = [{"paymentMethodCode": "CASH", "amountCents": 100}]
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments(legs, "CASH", None, 100, [])
+        )
+        assert raised.message == "Specify either payments or paymentMethodCode, not both"
+        # The shorthand's details alone also collide with the split form.
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments(legs, None, "details", 100, []))
+
+    def test_shape_refusals(self):
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments("CASH", None, None, 100, []))
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: sales.resolve_sale_payments({"paymentMethodCode": "CASH", "amountCents": 100}, None, None, 100, []),
+        )
+        raised = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments([], None, None, 0, []))
+        assert raised.message == "Payments must be a non-empty list"
+
+    def test_leg_count_cap_allows_ten_and_refuses_eleven(self):
+        methods = [_method(f"PM#m{i}", f"Method {i}") for i in range(7)]
+        codes = ["CASH", "CHECK", "OTHER", *[f"PM#m{i}" for i in range(7)]]
+        legs = [
+            {
+                "paymentMethodCode": code,
+                "amountCents": 100,
+                **({"otherDetails": "gift card"} if code == "OTHER" else {}),
+            }
+            for code in codes
+        ]
+        summary, resolved = sales.resolve_sale_payments(legs, None, None, 1000, methods)
+        assert summary == sales.SPLIT_PAYMENT_SNAPSHOT
+        assert len(resolved) == 10
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: sales.resolve_sale_payments(
+                [*legs, {"paymentMethodCode": "CASH", "amountCents": 100}], None, None, 1100, methods
+            ),
+        )
+        assert "10 payment legs" in raised.message
+
+    def test_leg_must_be_an_object(self):
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments(["CASH"], None, None, 100, [])
+        )
+        assert raised.message == "Each payment leg must be an object"
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments([5], None, None, 100, []))
+
+    def test_amount_must_be_a_positive_true_int(self):
+        for bad in (0, -5, True, False, 1.5, "100", None):
+            with pytest.raises(AppError) as raised:
+                sales.resolve_sale_payments([{"paymentMethodCode": "CASH", "amountCents": bad}], None, None, 100, [])
+            assert raised.value.error_code == ErrorCode.INVALID_INPUT
+            assert "positive integer" in raised.value.message
+
+    def test_duplicate_methods_are_refused_case_insensitively(self):
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: sales.resolve_sale_payments(
+                [
+                    {"paymentMethodCode": "CASH", "amountCents": 100},
+                    {"paymentMethodCode": "cash", "amountCents": 50},
+                ],
+                None,
+                None,
+                150,
+                [],
+            ),
+        )
+        assert raised.message == "Payment methods cannot be duplicated in one sale"
+
+    def test_legs_must_sum_to_the_total_exactly(self):
+        legs = [
+            {"paymentMethodCode": "CASH", "amountCents": 100},
+            {"paymentMethodCode": "CHECK", "amountCents": 50},
+        ]
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments(legs, None, None, 140, [])
+        )
+        assert raised.message == "Payment amounts must sum to the sale total"
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sales.resolve_sale_payments(legs, None, None, 100, []))
+
+    def test_method_errors_ride_the_leg(self):
+        _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: sales.resolve_sale_payments(
+                [{"paymentMethodCode": "PM#ghost", "amountCents": 100}], None, None, 100, METHODS
+            ),
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: sales.resolve_sale_payments([{"paymentMethodCode": "  ", "amountCents": 100}], None, None, 100, []),
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: sales.resolve_sale_payments(
+                [{"paymentMethodCode": "OTHER", "amountCents": 100}], None, None, 100, []
+            ),
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: sales.resolve_sale_payments(
+                [{"paymentMethodCode": "CASH", "amountCents": 100, "otherDetails": "huh"}], None, None, 100, []
+            ),
+        )
+
+    def test_inactive_custom_method_refused_on_create(self):
+        raised = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: sales.resolve_sale_payments(
+                [{"paymentMethodCode": "PM#zelle", "amountCents": 100}], None, None, 100, METHODS
+            ),
+        )
+        assert "PM#zelle" in raised.message
+
+    def test_correction_allowance_by_code_set_keeps_a_deactivated_method(self):
+        legs = [{"paymentMethodCode": "PM#zelle", "amountCents": 100}]
+        summary, resolved = sales.resolve_sale_payments(
+            legs, None, None, 100, METHODS, allow_inactive_codes={"PM#zelle"}
+        )
+        assert summary == {"methodCode": "PM#zelle", "displayName": "Zelle", "otherDetails": None}
+        assert resolved[0]["displayName"] == "Zelle"
+        _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: sales.resolve_sale_payments(legs, None, None, 100, METHODS, allow_inactive_codes={"PM#venmo"}),
+        )
+
+
+class TestSalePaymentsHelper:
+    """The read-side leg projection: stored splits pass through; legacy rows synthesize."""
+
+    def test_stored_payments_pass_through_as_a_copy(self):
+        legs = [{"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000}]
+        sale = {"payments": legs, "totalCents": 2000}
+        result = sales.sale_payments(sale)
+        assert result == legs
+        assert result is not sale["payments"]  # a copy: callers cannot mutate the row through it
+
+    def test_legacy_row_synthesizes_one_leg_tendering_the_total(self):
+        snapshot = {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None}
+        assert sales.sale_payments({"paymentMethodSnapshot": snapshot, "totalCents": 4500}) == [
+            {**snapshot, "amountCents": 4500}
+        ]
+
+    def test_row_missing_both_still_degrades_to_an_amount_only_leg(self):
+        assert sales.sale_payments({"totalCents": 700}) == [{"amountCents": 700}]
+        assert sales.sale_payments({}) == [{"amountCents": 0}]
+
+    def test_empty_payments_list_falls_back_to_the_legacy_shape(self):
+        snapshot = {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None}
+        assert sales.sale_payments({"payments": [], "paymentMethodSnapshot": snapshot, "totalCents": 100}) == [
+            {**snapshot, "amountCents": 100}
+        ]
 
 
 class TestSaleBuyer:
@@ -438,6 +660,42 @@ class TestCashReconciliation:
         summary = sales.validate_cash_reconciliation([], 0, None, 0, None)
         assert summary["calculatedExpectedCashCents"] == 0
         assert summary["discrepancyCents"] == 0
+
+    def test_split_sale_contributes_only_its_cash_leg(self):
+        """A $45 sale paid $20 cash + $25 check adds exactly the $20 cash leg to the drawer."""
+        split = {
+            "status": "ACTIVE",
+            "totalCents": 4500,
+            "paymentMethodSnapshot": sales.SPLIT_PAYMENT_SNAPSHOT,
+            "payments": [
+                {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000},
+                {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": 2500},
+            ],
+            "lines": [],
+        }
+        active = [split, _sale_row(5000, "CHECK", [])]
+        summary = sales.validate_cash_reconciliation(active, 0, None, 2000, None)
+        assert summary["calculatedExpectedCashCents"] == 2000
+        assert summary["discrepancyCents"] == 0
+
+    def test_split_sale_without_a_cash_leg_adds_nothing(self):
+        split = {
+            "status": "ACTIVE",
+            "totalCents": 1500,
+            "paymentMethodSnapshot": sales.SPLIT_PAYMENT_SNAPSHOT,
+            "payments": [
+                {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": 1000},
+                {
+                    "methodCode": "OTHER",
+                    "displayName": "Other",
+                    "otherDetails": "gift card",
+                    "amountCents": 500,
+                },
+            ],
+            "lines": [],
+        }
+        summary = sales.validate_cash_reconciliation([split], 0, None, 0, None)
+        assert summary["calculatedExpectedCashCents"] == 0
 
 
 def _sale_line(product_id: str, immediate: int) -> dict[str, Any]:

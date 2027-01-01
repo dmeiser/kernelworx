@@ -94,6 +94,7 @@ function sale(overrides: Partial<SaleInput> = {}): SaleInput {
     saleAt: '2026-01-01T10:00:00.000Z',
     status: 'ACTIVE',
     paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' },
+    payments: [{ methodCode: 'CASH', displayName: 'Cash', otherDetails: null, amountCents: 1500 }],
     lineItems: [saleLine()],
     totalCents: 1500,
     ...overrides,

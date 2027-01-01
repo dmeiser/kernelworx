@@ -37,6 +37,7 @@ import type {
   InventoryPositionInput,
   SaleInput,
   SaleLineInput,
+  SalePaymentInput,
   ScoutCampaignDatasetInput,
   ScoutCreditSummaryInput,
   ScoutCustodyInput,
@@ -64,6 +65,17 @@ function saleLine(overrides: Partial<SaleLineInput> = {}): SaleLineInput {
   };
 }
 
+/** One payment leg of a recorded sale; the default is a single $10.00 Cash leg. */
+function salePayment(overrides: Partial<SalePaymentInput> = {}): SalePaymentInput {
+  return {
+    methodCode: 'CASH',
+    displayName: 'Cash',
+    otherDetails: null,
+    amountCents: 1000,
+    ...overrides,
+  };
+}
+
 function sale(overrides: Partial<SaleInput> = {}): SaleInput {
   return {
     saleId: 'sale-1',
@@ -71,6 +83,7 @@ function sale(overrides: Partial<SaleInput> = {}): SaleInput {
     saleAt: '2026-01-01T10:00:00.000Z',
     status: 'ACTIVE',
     paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' },
+    payments: [salePayment()],
     lineItems: [saleLine()],
     totalCents: 1000,
     ...overrides,
@@ -500,8 +513,8 @@ describe('buildShowAndSellReport', () => {
     return event({
       sales: [
         sale({ saleId: 's1', paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' }, totalCents: 1000 }),
-        sale({ saleId: 's2', paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' }, totalCents: 2000 }),
-        sale({ saleId: 's3', paymentMethodSnapshot: { methodCode: 'CHECK', displayName: 'Check' }, totalCents: 500, status: 'VOIDED' }),
+        sale({ saleId: 's2', paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' }, payments: [salePayment({ amountCents: 2000 })], totalCents: 2000 }),
+        sale({ saleId: 's3', paymentMethodSnapshot: { methodCode: 'CHECK', displayName: 'Check' }, payments: [salePayment({ methodCode: 'CHECK', displayName: 'Check', amountCents: 500 })], totalCents: 500, status: 'VOIDED' }),
       ],
       finalizations: [
         finalization({
@@ -559,8 +572,8 @@ describe('buildShowAndSellReport', () => {
     const mixed = event({
       showAndSellId: 'event-3',
       sales: [
-        sale({ saleId: 'm1', paymentMethodSnapshot: { methodCode: 'CHECK', displayName: 'Check' }, totalCents: 40 }),
-        sale({ saleId: 'm2', paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' }, totalCents: 60 }),
+        sale({ saleId: 'm1', paymentMethodSnapshot: { methodCode: 'CHECK', displayName: 'Check' }, payments: [salePayment({ methodCode: 'CHECK', displayName: 'Check', amountCents: 40 })], totalCents: 40 }),
+        sale({ saleId: 'm2', paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' }, payments: [salePayment({ amountCents: 60 })], totalCents: 60 }),
       ],
       approvedFinalizationId: null,
       finalizations: [],
@@ -570,8 +583,41 @@ describe('buildShowAndSellReport', () => {
     expect(report.table.rows[0][12]).toBe('Cash: $0.60; Check: $0.40');
   });
 
+  it('attributes each split sale leg to its own method, never the whole total to one', () => {
+    const splitEvent = event({
+      approvedFinalizationId: null,
+      finalizations: [],
+      sales: [
+        sale({
+          saleId: 'split-1',
+          totalCents: 4500,
+          // A split sale's legacy snapshot names no single method; the legs do.
+          paymentMethodSnapshot: { methodCode: 'SPLIT', displayName: 'Split' },
+          payments: [
+            salePayment({ methodCode: 'CASH', displayName: 'Cash', amountCents: 2000 }),
+            salePayment({ methodCode: 'CREDIT_CARD', displayName: 'Credit Card', amountCents: 2500 }),
+          ],
+        }),
+        sale({
+          saleId: 'split-2',
+          status: 'VOIDED',
+          totalCents: 9900,
+          payments: [salePayment({ amountCents: 9900 })],
+        }),
+      ],
+    });
+
+    const report = buildShowAndSellReport(unitDataset({ events: [splitEvent] }));
+
+    // $20.00 lands on Cash and $25.00 on Credit Card — not $45.00 on "Split" —
+    // and the VOIDED split sale contributes nothing.
+    expect(report.events[0].saleCount).toBe(1);
+    expect(report.events[0].paymentMethodBreakdown).toEqual({ Cash: 2000, 'Credit Card': 2500 });
+    expect(report.table.rows[0][12]).toBe('Cash: $20.00; Credit Card: $25.00');
+  });
+
   it('reports zeros for events without an approved finalization', () => {
-    const notFinalized = event({ approvedFinalizationId: null, finalizations: [], sales: [sale({ totalCents: 700 })] });
+    const notFinalized = event({ approvedFinalizationId: null, finalizations: [], sales: [sale({ payments: [salePayment({ amountCents: 700 })], totalCents: 700 })] });
     // An approvedFinalizationId that matches no finalization in the history also reads as none.
     const dangling = event({ approvedFinalizationId: 'fin-x', finalizations: [finalization({ finalizationId: 'fin-1' })] });
 
@@ -594,7 +640,7 @@ describe('buildShowAndSellReport', () => {
     const second = event({
       showAndSellId: 'event-2',
       approvedFinalizationId: 'fin-2',
-      sales: [sale({ saleId: 'x1', totalCents: 300 })],
+      sales: [sale({ saleId: 'x1', payments: [salePayment({ amountCents: 300 })], totalCents: 300 })],
       finalizations: [
         finalization({ finalizationId: 'fin-2', versionNumber: 1, wholePoolCents: 3000, saleCount: 1, totalConfirmedMinutes: 30 }),
       ],
@@ -634,10 +680,10 @@ describe('buildShowAndSellReport', () => {
       approvedFinalizationId: null,
       finalizations: [],
       sales: [
-        sale({ saleId: 'p1', paymentMethodSnapshot: { methodCode: 'X', displayName: '__proto__' }, totalCents: 100 }),
-        sale({ saleId: 'p2', paymentMethodSnapshot: { methodCode: 'X', displayName: '__proto__' }, totalCents: 50 }),
-        sale({ saleId: 'p3', paymentMethodSnapshot: { methodCode: 'Y', displayName: 'constructor' }, totalCents: 200 }),
-        sale({ saleId: 'p4', paymentMethodSnapshot: { methodCode: 'Z', displayName: 'toString' }, totalCents: 300 }),
+        sale({ saleId: 'p1', paymentMethodSnapshot: { methodCode: 'X', displayName: '__proto__' }, payments: [salePayment({ methodCode: 'X', displayName: '__proto__', amountCents: 100 })], totalCents: 100 }),
+        sale({ saleId: 'p2', paymentMethodSnapshot: { methodCode: 'X', displayName: '__proto__' }, payments: [salePayment({ methodCode: 'X', displayName: '__proto__', amountCents: 50 })], totalCents: 50 }),
+        sale({ saleId: 'p3', paymentMethodSnapshot: { methodCode: 'Y', displayName: 'constructor' }, payments: [salePayment({ methodCode: 'Y', displayName: 'constructor', amountCents: 200 })], totalCents: 200 }),
+        sale({ saleId: 'p4', paymentMethodSnapshot: { methodCode: 'Z', displayName: 'toString' }, payments: [salePayment({ methodCode: 'Z', displayName: 'toString', amountCents: 300 })], totalCents: 300 }),
       ],
     });
 
@@ -1285,6 +1331,7 @@ function rawSale(overrides: Partial<RawSale> = {}): RawSale {
     createdAt: '2026-01-01T10:00:00.000Z',
     updatedAt: '2026-01-01T10:00:00.000Z',
     paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash' },
+    payments: [{ methodCode: 'CASH', displayName: 'Cash', amountCents: 1000 }],
     lineItems: [
       { lineItemId: 'line-1', productId: 'prod-1', productNameSnapshot: 'Cookies', unitPriceCentsSnapshot: 500, immediateQty: 2, subtotalCents: 1000 },
     ],
@@ -1435,8 +1482,21 @@ describe('adaptUnitCampaignDataset', () => {
       ],
       sales: [
         rawSale(),
-        rawSale({ saleId: 'sale-2', paymentMethodSnapshot: { methodCode: 'CHECK', displayName: 'Check', otherDetails: 'Blue check' }, totalCents: 2000 }),
-        rawSale({ saleId: 'sale-3', showAndSellId: 'event-2', totalCents: 700 }),
+        rawSale({
+          saleId: 'sale-2',
+          paymentMethodSnapshot: { methodCode: 'CHECK', displayName: 'Check', otherDetails: 'Blue check' },
+          payments: [{ methodCode: 'CHECK', displayName: 'Check', otherDetails: 'Blue check', amountCents: 2000 }],
+          totalCents: 2000,
+        }),
+        rawSale({
+          saleId: 'sale-3',
+          showAndSellId: 'event-2',
+          totalCents: 700,
+          payments: [
+            { methodCode: 'CASH', displayName: 'Cash', amountCents: 400 },
+            { methodCode: 'OTHER', displayName: 'Other', otherDetails: 'Gift card balance', amountCents: 300 },
+          ],
+        }),
       ],
       signups: [
         rawSignup(),
@@ -1503,6 +1563,7 @@ describe('adaptUnitCampaignDataset', () => {
       saleAt: '2026-01-01T10:00:00.000Z',
       status: 'ACTIVE',
       paymentMethodSnapshot: { methodCode: 'CASH', displayName: 'Cash', otherDetails: null },
+      payments: [{ methodCode: 'CASH', displayName: 'Cash', otherDetails: null, amountCents: 1000 }],
       lineItems: [{ lineItemId: 'line-1', productId: 'prod-1', productNameSnapshot: 'Cookies', unitPriceCentsSnapshot: 500, immediateQty: 2, subtotalCents: 1000 }],
       totalCents: 1000,
     });
@@ -1533,6 +1594,24 @@ describe('adaptUnitCampaignDataset', () => {
     // approvedFinalizationId: the value stays, the null stays null (never undefined).
     expect(first.approvedFinalizationId).toBe('fin-1');
     expect(adapted.events[1].approvedFinalizationId).toBe(null);
+  });
+
+  it('preserves every payment leg and normalizes nullable otherDetails to null', () => {
+    const adapted = adaptUnitCampaignDataset(flatDataset());
+
+    // sale-1's single leg: the raw row carries no otherDetails, so it lands as null.
+    expect(adapted.events[0].sales[0].payments).toEqual([
+      { methodCode: 'CASH', displayName: 'Cash', otherDetails: null, amountCents: 1000 },
+    ]);
+    // sale-2's leg keeps its present otherDetails unchanged.
+    expect(adapted.events[0].sales[1].payments).toEqual([
+      { methodCode: 'CHECK', displayName: 'Check', otherDetails: 'Blue check', amountCents: 2000 },
+    ]);
+    // event-2's split sale keeps every leg, in order, each with its own amount.
+    expect(adapted.events[1].sales[0].payments).toEqual([
+      { methodCode: 'CASH', displayName: 'Cash', otherDetails: null, amountCents: 400 },
+      { methodCode: 'OTHER', displayName: 'Other', otherDetails: 'Gift card balance', amountCents: 300 },
+    ]);
   });
 
   it('preserves the campaign identity and maps the flat lists onto their inputs', () => {

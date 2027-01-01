@@ -34,11 +34,33 @@ export type SignupStatus = 'ACTIVE' | 'CANCELLED';
 /** The outcome of a finalization (schema `FinalizationStatus`). */
 export type FinalizationStatus = 'APPROVED' | 'SUSPENDED' | 'SUPERSEDED';
 
-/** The payment method a buyer paid with, captured at sale time. */
+/**
+ * The payment method a buyer paid with, captured at sale time. Kept for
+ * backward compatibility with pre-split-sales rows; the split-payment
+ * reports attribute money per leg through `SaleInput.payments` instead.
+ */
 export interface PaymentMethodSnapshotInput {
   methodCode: string;
   displayName: string;
   otherDetails?: string | null;
+}
+
+/**
+ * One payment leg of a recorded sale (schema `SalePaymentSnapshot`): a
+ * single tendered method's share of the sale total. A single-method sale
+ * carries exactly one leg covering `SaleInput.totalCents`; a split sale
+ * carries one leg per tendered method, summing to the total.
+ */
+export interface SalePaymentInput {
+  methodCode: string;
+  displayName: string;
+  /**
+   * Optional like `PaymentMethodSnapshotInput.otherDetails`, so the
+   * generated `GqlSalePaymentSnapshot` (whose `otherDetails` is a
+   * `Maybe<String>`) assigns to it directly, without a remapping step.
+   */
+  otherDetails?: string | null;
+  amountCents: number;
 }
 
 /** One product line of a Show & Sell sale, with sale-time price and quantities. */
@@ -58,6 +80,8 @@ export interface SaleInput {
   saleAt: string;
   status: ShowAndSellSaleStatus;
   paymentMethodSnapshot: PaymentMethodSnapshotInput;
+  /** Every payment leg: one per tendered method, summing to `totalCents`. */
+  payments: SalePaymentInput[];
   lineItems: SaleLineInput[];
   totalCents: number;
 }

@@ -31,6 +31,7 @@ or call S3 directly, this test fails — the signal needed to re-scope the role.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, List
 
 import boto3
@@ -241,7 +242,7 @@ def _seed_order(orders_table: Any) -> None:
             "campaignId": CAMPAIGN_ID,
             "orderId": ORDER_ID,
             "sellerName": "My Profile",
-            "orderDate": "2026-01-01",
+            "orderDate": datetime.now(timezone.utc).date().isoformat(),
             "paymentMethod": "Venmo",
             "status": "NEW",
             "receiptToken": RECEIPT_TOKEN,

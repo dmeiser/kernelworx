@@ -50,6 +50,7 @@ FAR_FUTURE = "2099-03-01T09:00:00.000000Z"
 FAR_END = "2099-03-01T12:00:00.000000Z"
 REASON = "Buyer bought one more widget"
 _CASH_SNAPSHOT = {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None}
+_SPLIT_SNAPSHOT = {"methodCode": "SPLIT", "displayName": "Split", "otherDetails": None}
 _CANONICAL_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 _UUID_SHAPE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _PRICES = {PRODUCT: PRICE_CENTS, OTHER_PRODUCT: OTHER_PRICE_CENTS, ALPHA_PRODUCT: ALPHA_PRICE_CENTS}
@@ -227,6 +228,25 @@ def _arg_line(product: str, immediate: int) -> Dict[str, Any]:
     return {"productId": product, "immediateQty": immediate}
 
 
+def _stored_leg(
+    method_code: str, display_name: str, amount_cents: int, *, other_details: Optional[str] = None
+) -> Dict[str, Any]:
+    """One stored payment leg in the snapshot shape the sale writes store."""
+    return {
+        "methodCode": method_code,
+        "displayName": display_name,
+        "otherDetails": other_details,
+        "amountCents": amount_cents,
+    }
+
+
+def _payment_arg(method_code: str, amount_cents: int, **extra: Any) -> Dict[str, Any]:
+    """One incoming SalePaymentInput argument: a method code, an amount, optional extras."""
+    arg: Dict[str, Any] = {"paymentMethodCode": method_code, "amountCents": amount_cents}
+    arg.update(extra)
+    return arg
+
+
 def _seed_sale_row(
     *,
     sale_id: str = SALE_ID,
@@ -237,6 +257,7 @@ def _seed_sale_row(
     buyer_phone: Optional[str] = None,
     buyer_email: Optional[str] = None,
     payment_method_snapshot: Optional[Dict[str, Any]] = None,
+    payments: Optional[List[Dict[str, Any]]] = None,
     line_items: Optional[List[Dict[str, Any]]] = None,
     total_cents: Optional[int] = None,
     revision: Optional[int] = None,
@@ -265,6 +286,8 @@ def _seed_sale_row(
         item["buyerEmail"] = buyer_email
     if payment_method_snapshot is not None:
         item["paymentMethodSnapshot"] = payment_method_snapshot
+    if payments is not None:
+        item["payments"] = payments
     if line_items is not None:
         item["lineItems"] = line_items
     if total_cents is not None:
@@ -393,6 +416,7 @@ class TestCreateShowAndSellSale:
         assert view["version"] == 1
         assert view["totalCents"] == 3000
         assert view["paymentMethodSnapshot"] == _CASH_SNAPSHOT
+        assert view["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 3000}]
         assert view["buyerName"] is None
         assert view["buyerPhone"] is None
         assert view["buyerEmail"] is None
@@ -477,6 +501,9 @@ class TestCreateShowAndSellSale:
             "displayName": "Scan & Pay",
             "otherDetails": None,
         }
+        assert first["payments"] == [
+            {"methodCode": "scan-pay", "displayName": "Scan & Pay", "otherDetails": None, "amountCents": 1500}
+        ]
         second = ops.create_show_and_sell_sale(
             _create_args(
                 lineItems=[_arg_line(PRODUCT, 1)],
@@ -492,6 +519,14 @@ class TestCreateShowAndSellSale:
             "displayName": "Other",
             "otherDetails": "Gift card received",
         }
+        assert second["payments"] == [
+            {
+                "methodCode": "OTHER",
+                "displayName": "Other",
+                "otherDetails": "Gift card received",
+                "amountCents": 1500,
+            }
+        ]
         assert len(_sale_rows()) == 2
         assert len(_movements()) == 2
         balance = _balance_row()
@@ -682,6 +717,262 @@ class TestCreateShowAndSellSale:
         assert len(_movements()) == 1
 
 
+class TestCreateShowAndSellSplitPayments:
+    """createShowAndSellSale with the split `payments` form: the summary, the legs, the row."""
+
+    def test_split_sale_stores_the_summary_and_every_leg(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack(
+            payment_methods=[{"paymentMethodId": "scan-pay", "displayName": "Scan & Pay", "isActive": True}]
+        )
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=10, version=5)
+        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        view = ops.create_show_and_sell_sale(
+            _create_args(
+                lineItems=[_arg_line(PRODUCT, 3)],
+                paymentMethodCode=None,
+                payments=[_payment_arg("CASH", 2000), _payment_arg("scan-pay", 2500)],
+                idempotencyKey="split-1",
+            ),
+            ADMIN_SUB,
+        )
+        assert view["totalCents"] == 4500
+        assert view["paymentMethodSnapshot"] == _SPLIT_SNAPSHOT
+        assert view["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000},
+            {"methodCode": "scan-pay", "displayName": "Scan & Pay", "otherDetails": None, "amountCents": 2500},
+        ]
+        row = _sale_row(view["saleId"])
+        assert row is not None
+        assert row["paymentMethodSnapshot"] == _SPLIT_SNAPSHOT
+        assert row["payments"] == view["payments"]
+        balance = _balance_row()
+        assert balance is not None
+        assert balance["kernelPhysicalQty"] == 7
+
+    def test_split_sale_other_leg_carries_its_details(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=10, version=5)
+        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        view = ops.create_show_and_sell_sale(
+            _create_args(
+                lineItems=[_arg_line(PRODUCT, 1)],
+                paymentMethodCode=None,
+                payments=[_payment_arg("CASH", 1000), _payment_arg("OTHER", 500, otherDetails="Check 4102")],
+                idempotencyKey="split-2",
+            ),
+            ADMIN_SUB,
+        )
+        assert view["paymentMethodSnapshot"] == _SPLIT_SNAPSHOT
+        assert view["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 1000},
+            {"methodCode": "OTHER", "displayName": "Other", "otherDetails": "Check 4102", "amountCents": 500},
+        ]
+
+    def test_single_leg_via_payments_summarizes_to_that_leg(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=10, version=5)
+        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        view = ops.create_show_and_sell_sale(
+            _create_args(
+                lineItems=[_arg_line(PRODUCT, 2)],
+                paymentMethodCode=None,
+                payments=[_payment_arg("CASH", 3000)],
+                idempotencyKey="split-3",
+            ),
+            ADMIN_SUB,
+        )
+        # One leg is still one method: the summary is that leg, never the SPLIT placeholder.
+        assert view["paymentMethodSnapshot"] == _CASH_SNAPSHOT
+        assert view["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 3000}]
+
+
+class TestSalePaymentFormValidation:
+    """The split form's refusals at the create boundary: no sale ever lands."""
+
+    def _seed_refusal_stack(self, *, payment_methods: Optional[List[Dict[str, Any]]] = None) -> None:
+        """The minimal stack a payment-form refusal needs: validation runs before any stock read."""
+        _seed_unit_stack(payment_methods=payment_methods)
+        _seed_catalog()
+        _seed_event()
+
+    def test_both_payment_forms_together_are_refused(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack()
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    payments=[_payment_arg("CASH", 1500)],
+                    idempotencyKey="refuse-1",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert raised.message == "Specify either payments or paymentMethodCode, not both"
+        assert _sale_rows() == []
+
+    def test_payments_beside_the_shorthand_details_are_refused(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack()
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    otherDetails="Check 4102",
+                    payments=[_payment_arg("CASH", 1500)],
+                    idempotencyKey="refuse-2",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert _sale_rows() == []
+
+    def test_empty_and_non_object_batches_are_refused(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack()
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    payments=[],
+                    idempotencyKey="refuse-3",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    payments=["CASH"],
+                    idempotencyKey="refuse-4",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert _sale_rows() == []
+
+    def test_bad_amounts_are_refused(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack()
+        for bad in (0, -1, True, 1.5, "1500", None):
+            _expect_app_error(
+                ErrorCode.INVALID_INPUT,
+                lambda bad=bad: ops.create_show_and_sell_sale(
+                    _create_args(
+                        lineItems=[_arg_line(PRODUCT, 1)],
+                        paymentMethodCode=None,
+                        payments=[{"paymentMethodCode": "CASH", "amountCents": bad}],
+                        idempotencyKey="refuse-5",
+                    ),
+                    ADMIN_SUB,
+                ),
+            )
+        assert _sale_rows() == []
+
+    def test_duplicate_methods_are_refused(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack()
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 2)],
+                    paymentMethodCode=None,
+                    payments=[_payment_arg("CASH", 1500), _payment_arg("cash", 1500)],
+                    idempotencyKey="refuse-6",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert raised.message == "Payment methods cannot be duplicated in one sale"
+        assert _sale_rows() == []
+
+    def test_legs_must_sum_to_the_total(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack()
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    payments=[_payment_arg("CASH", 1000), _payment_arg("CHECK", 1000)],
+                    idempotencyKey="refuse-7",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert raised.message == "Payment amounts must sum to the sale total"
+        assert _sale_rows() == []
+
+    def test_other_leg_demands_details_and_other_legs_refuse_them(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack()
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    payments=[_payment_arg("OTHER", 1500)],
+                    idempotencyKey="refuse-8",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    payments=[_payment_arg("CASH", 1500, otherDetails="huh")],
+                    idempotencyKey="refuse-9",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert _sale_rows() == []
+
+    def test_inactive_and_unknown_custom_methods_are_refused_on_create(self, dynamodb_table: Any) -> None:
+        self._seed_refusal_stack(
+            payment_methods=[{"paymentMethodId": "old-scan", "displayName": "Old Scan", "isActive": False}]
+        )
+        raised = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    payments=[_payment_arg("old-scan", 1500)],
+                    idempotencyKey="refuse-10",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert "old-scan" in raised.message
+        _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: ops.create_show_and_sell_sale(
+                _create_args(
+                    lineItems=[_arg_line(PRODUCT, 1)],
+                    paymentMethodCode=None,
+                    payments=[_payment_arg("scan-pay", 1500)],
+                    idempotencyKey="refuse-11",
+                ),
+                ADMIN_SUB,
+            ),
+        )
+        assert _sale_rows() == []
+
+
 class TestCorrectShowAndSellSale:
     def test_correction_grows_immediate_stock_and_freezes_a_revision(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -701,6 +992,7 @@ class TestCorrectShowAndSellSale:
         assert view["revision"] == 2
         assert view["version"] == 2
         assert view["totalCents"] == 4500
+        assert view["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 4500}]
         assert view["saleAt"] == SALE_TS  # omitted from the correction: the stored value survives
         assert view["lineItems"][0]["lineItemId"] == LINE_ITEM_ID  # kept through the correction
         assert view["lineItems"][0]["immediateQty"] == 3
@@ -711,6 +1003,7 @@ class TestCorrectShowAndSellSale:
         assert prior["buyerPhone"] is None
         assert prior["buyerEmail"] is None
         assert prior["paymentMethodSnapshot"] == _CASH_SNAPSHOT
+        assert prior["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 3000}]
         assert len(prior["lineItems"]) == 1
         assert prior["lineItems"][0]["immediateQty"] == 2
         assert prior["totalCents"] == 3000
@@ -951,6 +1244,13 @@ class TestCorrectShowAndSellSale:
             "displayName": "Old Scan",
             "otherDetails": None,
         }
+        assert view["payments"] == [
+            {"methodCode": "old-scan", "displayName": "Old Scan", "otherDetails": None, "amountCents": 1500}
+        ]
+        prior = view["priorRevisions"][0]
+        assert prior["payments"] == [
+            {"methodCode": "old-scan", "displayName": "Old Scan", "otherDetails": None, "amountCents": 1500}
+        ]
         balance = _balance_row()
         assert balance is not None
         assert balance["version"] == 5  # no delta, no release: untouched
@@ -984,12 +1284,14 @@ class TestCorrectShowAndSellSale:
         _assert_canonical_ts(view["saleAt"])  # minted from the clock
         assert view["buyerName"] is None
         assert view["paymentMethodSnapshot"] == _CASH_SNAPSHOT
+        assert view["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 1500}]
         _assert_uuid(view["lineItems"][0]["lineItemId"])  # minted, not kept
         prior = view["priorRevisions"][0]
         assert prior["revision"] == 0
         assert prior["saleAt"] == ""
         assert prior["lineItems"] == []
         assert prior["paymentMethodSnapshot"] is None
+        assert prior["payments"] == [{"amountCents": 0}]  # the bare row synthesized its only leg
         assert prior["totalCents"] == 0
         assert prior["buyerName"] is None
         assert prior["reason"] == REASON
@@ -1012,6 +1314,104 @@ class TestCorrectShowAndSellSale:
         event = _event_row()
         assert event is not None
         assert event["version"] == 2
+
+    def test_correction_switches_a_legacy_single_sale_to_a_split(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=10, version=5)
+        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        _seed_sale_row(
+            payment_method_snapshot=_CASH_SNAPSHOT,
+            line_items=[_stored_line(PRODUCT, 2)],
+            total_cents=3000,
+            revision=1,
+        )
+        view = ops.correct_show_and_sell_sale(
+            _correct_args(
+                lineItems=[_arg_line(PRODUCT, 2)],
+                paymentMethodCode=None,
+                payments=[_payment_arg("CASH", 2000), _payment_arg("CHECK", 1000)],
+                idempotencyKey="correct-split-1",
+            ),
+            ADMIN_SUB,
+        )
+        assert view["revision"] == 2
+        assert view["totalCents"] == 3000
+        assert view["paymentMethodSnapshot"] == _SPLIT_SNAPSHOT
+        assert view["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000},
+            {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": 1000},
+        ]
+        prior = view["priorRevisions"][0]
+        assert prior["paymentMethodSnapshot"] == _CASH_SNAPSHOT
+        # The legacy row carried no payments: the prior revision synthesizes its single leg.
+        assert prior["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 3000}]
+        row = _sale_row()
+        assert row is not None
+        assert row["payments"] == view["payments"]
+        assert row["priorRevisions"][0]["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 3000}]
+
+    def test_correction_switches_a_split_sale_to_a_single_payment(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack(
+            payment_methods=[{"paymentMethodId": "scan-pay", "displayName": "Scan & Pay", "isActive": True}]
+        )
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=10, version=5)
+        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        _seed_sale_row(
+            payment_method_snapshot=_SPLIT_SNAPSHOT,
+            payments=[_stored_leg("CASH", "Cash", 2000), _stored_leg("scan-pay", "Scan & Pay", 2500)],
+            line_items=[_stored_line(PRODUCT, 3)],
+            total_cents=4500,
+            revision=1,
+        )
+        # The shorthand form (paymentMethodCode CASH, no payments) collapses the split to one leg.
+        view = ops.correct_show_and_sell_sale(
+            _correct_args(lineItems=[_arg_line(PRODUCT, 3)], idempotencyKey="correct-split-2"),
+            ADMIN_SUB,
+        )
+        assert view["revision"] == 2
+        assert view["paymentMethodSnapshot"] == _CASH_SNAPSHOT
+        assert view["payments"] == [{**_CASH_SNAPSHOT, "amountCents": 4500}]
+        prior = view["priorRevisions"][0]
+        assert prior["paymentMethodSnapshot"] == _SPLIT_SNAPSHOT
+        assert prior["payments"] == [_stored_leg("CASH", "Cash", 2000), _stored_leg("scan-pay", "Scan & Pay", 2500)]
+
+    def test_correction_may_keep_a_deactivated_custom_method_in_a_split(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack(
+            payment_methods=[{"paymentMethodId": "scan-pay", "displayName": "Scan & Pay", "isActive": False}]
+        )
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=10, version=5)
+        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        _seed_sale_row(
+            payment_method_snapshot=_SPLIT_SNAPSHOT,
+            payments=[_stored_leg("CASH", "Cash", 500), _stored_leg("scan-pay", "Scan & Pay", 1000)],
+            line_items=[_stored_line(PRODUCT, 1)],
+            total_cents=1500,
+            revision=1,
+        )
+        view = ops.correct_show_and_sell_sale(
+            _correct_args(
+                lineItems=[_arg_line(PRODUCT, 1)],
+                paymentMethodCode=None,
+                payments=[_payment_arg("CASH", 1000), _payment_arg("scan-pay", 500)],
+                idempotencyKey="correct-split-3",
+            ),
+            ADMIN_SUB,
+        )
+        # scan-pay was deactivated after the sale, but the stored sale already paid through it.
+        assert view["revision"] == 2
+        assert view["paymentMethodSnapshot"] == _SPLIT_SNAPSHOT
+        assert view["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 1000},
+            {"methodCode": "scan-pay", "displayName": "Scan & Pay", "otherDetails": None, "amountCents": 500},
+        ]
+        prior = view["priorRevisions"][0]
+        assert prior["payments"] == [_stored_leg("CASH", "Cash", 500), _stored_leg("scan-pay", "Scan & Pay", 1000)]
 
 
 class TestVoidShowAndSellSale:
