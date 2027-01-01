@@ -6,21 +6,20 @@ import React from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Box, Grid, Paper, Typography, Stack } from '@mui/material';
-import { ShoppingCart, AttachMoney, People } from '@mui/icons-material';
+import { ShoppingCart, AttachMoney, People, Assessment } from '@mui/icons-material';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
-import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../lib/graphql';
+import { GET_PAYMENT_METHODS_FOR_PROFILE } from '../lib/graphql';
+import { SCOUT_CAMPAIGN_CREDIT_SUMMARY } from '../lib/reportingGraphql';
+import type { ScoutCampaignCreditSummaryQuery } from '../lib/reportingGraphql';
 import { ensureCampaignId, ensureProfileId } from '../lib/ids';
 import { formatCents } from '../lib/money';
+import { useCampaignOrders } from '../hooks/useCampaignOrders';
 import type { GqlOrder } from '../types';
 import type { GqlPaymentMethod } from '../types/graphql-generated';
 
 // Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
-
-// Helper to get orders from query data
-const getOrders = (data: { listOrdersByCampaign: { orders: GqlOrder[] } } | undefined): GqlOrder[] =>
-  data?.listOrdersByCampaign.orders || [];
 
 // Helper to get active payment method names (lowercase for comparison)
 const getActiveMethodNames = (methods: GqlPaymentMethod[]): Set<string> =>
@@ -102,6 +101,41 @@ const MetricCard: React.FC<MetricCardProps> = ({ icon, value, label }) => (
   </Paper>
 );
 
+interface JoinedScoutMetricCardsProps {
+  isJoined: boolean;
+  approvedCreditTotalCents: number;
+  totalRevenueCents: number;
+}
+
+/** The two Show & Sell metric cards; renders nothing for a campaign that is not joined to a Unit Campaign. */
+const JoinedScoutMetricCards: React.FC<JoinedScoutMetricCardsProps> = ({
+  isJoined,
+  approvedCreditTotalCents,
+  totalRevenueCents,
+}) => {
+  if (!isJoined) {
+    return null;
+  }
+  return (
+    <>
+      <Grid size={{ xs: 12, sm: 6, md: 6 }}>
+        <MetricCard
+          icon={<AttachMoney color="primary" sx={{ fontSize: 40 }} />}
+          value={formatCents(approvedCreditTotalCents)}
+          label="Show & Sell Credits"
+        />
+      </Grid>
+      <Grid size={{ xs: 12, sm: 6, md: 6 }}>
+        <MetricCard
+          icon={<Assessment color="primary" sx={{ fontSize: 40 }} />}
+          value={formatCents(totalRevenueCents + approvedCreditTotalCents)}
+          label="Scout Campaign Total"
+        />
+      </Grid>
+    </>
+  );
+};
+
 interface PaymentMethodItemProps {
   method: string;
   totals: PaymentTotal;
@@ -151,15 +185,34 @@ const TopProductItem: React.FC<TopProductItemProps> = ({ productName, stats }) =
 
 // --- Custom Hook ---
 
-function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string | null) {
-  const {
-    data: ordersData,
-    loading: ordersLoading,
-    error: ordersError,
-  } = useQuery<{ listOrdersByCampaign: { orders: GqlOrder[] } }>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: dbCampaignId },
-    skip: !dbCampaignId,
+/**
+ * The narrow SCOUT_CAMPAIGN_CREDIT_SUMMARY query, skipped when the route
+ * carries no profile or campaign.
+ */
+const useScoutCampaignCreditSummaryQuery = (dbProfileId: string | null, dbCampaignId: string | null) =>
+  useQuery<ScoutCampaignCreditSummaryQuery>(SCOUT_CAMPAIGN_CREDIT_SUMMARY, {
+    variables: { campaignId: dbCampaignId ?? '' },
+    skip: !dbProfileId || !dbCampaignId,
+    fetchPolicy: 'cache-and-network',
   });
+
+/**
+ * The summary's Show & Sell enrichment: the joined flag and the approved
+ * credit total, both false/zero when the query is absent or still loading.
+ * A failed load is deliberately ignored — the orders summary never blocks on
+ * it (an unmocked or errored query simply leaves the cards hidden).
+ */
+const useScoutCredits = (dbProfileId: string | null, dbCampaignId: string | null) => {
+  const { data } = useScoutCampaignCreditSummaryQuery(dbProfileId, dbCampaignId);
+  const creditSummary = data?.scoutCampaignDataset;
+  return {
+    isJoinedToUnitCampaign: creditSummary?.isJoinedToUnitCampaign === true,
+    approvedCreditTotalCents: creditSummary?.approvedCreditTotalCents ?? 0,
+  };
+};
+
+function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string | null) {
+  const { orders, loading: ordersLoading, error: ordersError } = useCampaignOrders(dbCampaignId);
 
   const { data: paymentMethodsData, loading: paymentMethodsLoading } = useQuery<{
     paymentMethodsForProfile: GqlPaymentMethod[];
@@ -168,7 +221,8 @@ function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string
     skip: !dbProfileId,
   });
 
-  const orders = getOrders(ordersData);
+  const { isJoinedToUnitCampaign, approvedCreditTotalCents } = useScoutCredits(dbProfileId, dbCampaignId);
+
   const paymentMethods = paymentMethodsData?.paymentMethodsForProfile ?? [];
   const activeMethodNames = getActiveMethodNames(paymentMethods);
 
@@ -177,6 +231,8 @@ function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string
     activeMethodNames,
     loading: ordersLoading || paymentMethodsLoading,
     error: ordersError,
+    isJoinedToUnitCampaign,
+    approvedCreditTotalCents,
   };
 }
 
@@ -192,7 +248,8 @@ export const CampaignSummaryPage: React.FC = () => {
   const dbProfileId = ensureProfileId(profileId);
   const dbCampaignId = ensureCampaignId(campaignId);
 
-  const { orders, activeMethodNames, loading, error } = useCampaignSummaryData(dbCampaignId, dbProfileId);
+  const { orders, activeMethodNames, loading, error, isJoinedToUnitCampaign, approvedCreditTotalCents } =
+    useCampaignSummaryData(dbCampaignId, dbProfileId);
 
   // Calculate statistics
   const totalOrders = orders.length;
@@ -210,7 +267,7 @@ export const CampaignSummaryPage: React.FC = () => {
   }
 
   if (error) {
-    return <ErrorAlert message={`Failed to load summary: ${error.message}`} />;
+    return <ErrorAlert message={`Failed to load summary: ${error}`} />;
   }
 
   return (
@@ -219,9 +276,11 @@ export const CampaignSummaryPage: React.FC = () => {
         Campaign Summary
       </Typography>
 
-      {/* Key Metrics */}
+      {/* Key Metrics. The three base cards stay 3-up at `sm` AND `md+`
+          (`sm: 4, md: 4`), so a joined campaign lays out as a clean 3+2
+          (row 2's two cards at `sm: 6, md: 6`) — never 2+2+1. */}
       <Grid container spacing={3} mb={4}>
-        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+        <Grid size={{ xs: 12, sm: 4, md: 4 }}>
           <MetricCard
             icon={<ShoppingCart color="primary" sx={{ fontSize: 40 }} />}
             value={totalOrders}
@@ -229,7 +288,7 @@ export const CampaignSummaryPage: React.FC = () => {
           />
         </Grid>
 
-        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+        <Grid size={{ xs: 12, sm: 4, md: 4 }}>
           <MetricCard
             icon={<AttachMoney color="success" sx={{ fontSize: 40 }} />}
             value={formatCents(totalRevenueCents)}
@@ -237,13 +296,19 @@ export const CampaignSummaryPage: React.FC = () => {
           />
         </Grid>
 
-        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+        <Grid size={{ xs: 12, sm: 4, md: 4 }}>
           <MetricCard
             icon={<People color="info" sx={{ fontSize: 40 }} />}
             value={uniqueCustomers}
             label="Unique Customers"
           />
         </Grid>
+
+        <JoinedScoutMetricCards
+          isJoined={isJoinedToUnitCampaign}
+          approvedCreditTotalCents={approvedCreditTotalCents}
+          totalRevenueCents={totalRevenueCents}
+        />
       </Grid>
 
       {/* Payment Methods */}

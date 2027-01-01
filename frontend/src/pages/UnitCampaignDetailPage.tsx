@@ -19,7 +19,7 @@
  * path (retired aliases map onto their canonical spellings). Breadcrumbs lead
  * back to /units and the unit; the header carries the campaign name and year,
  * the unit's display name, the unit's council-need basis as a chip, and an
- * Open Reports button that leads to /campaign-reports/unit/:unitId/:unitCampaignId
+ * Open Reports button that leads to /units/:unitId/reports/:unitCampaignId
  * for this unit and campaign — zero query params, zero UC# prefixes.
  */
 
@@ -489,7 +489,7 @@ export const UnitCampaignDetailPage: React.FC = () => {
         void navigate(`/units/${unitId}`);
       }}
       onOpenReports={() => {
-        void navigate(`/campaign-reports/unit/${unitId}/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}`);
+        void navigate(`/units/${unitId}/reports/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}`);
       }}
       refetchInventory={() => {
         void inventoryQuery.refetch().catch(() => undefined);

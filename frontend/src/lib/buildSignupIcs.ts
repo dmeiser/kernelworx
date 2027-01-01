@@ -17,10 +17,15 @@ export interface SignupIcsInput {
   boothSheetUrl?: string | null;
 }
 
+/** Canonical in-app path of one event's booth-sheet deep-link view (zero query strings). */
+export function buildBoothSheetPath(showAndSellId: string): string {
+  return `/show-sells/${encodeURIComponent(showAndSellId)}/booth-sheet`;
+}
+
 /** Canonical clean-slash booth-sheet URL for an event (zero query strings). */
 export function buildBoothSheetUrl(origin: string, showAndSellId: string): string {
-  const cleanOrigin = origin.replace(/\/+$/, '');
-  return `${cleanOrigin}/show-sells/${encodeURIComponent(showAndSellId)}/booth-sheet`;
+  const base = origin.replace(/\/+$/, '');
+  return `${base}${buildBoothSheetPath(showAndSellId)}`;
 }
 
 const PROD_ID = '-//KernelWorx//Show and Sell//EN';

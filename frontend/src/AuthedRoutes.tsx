@@ -4,7 +4,7 @@
  * Sets up routing, authentication, Apollo Client, and theme.
  */
 
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { Suspense, lazy, useEffect } from 'react';
 import { ApolloProvider } from '@apollo/client/react';
 import { Box, CircularProgress } from '@mui/material';
@@ -13,6 +13,7 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DevFooter } from './components/DevFooter';
 import { publicApolloClient } from './lib/publicApollo';
+import { toUnitCampaignUrlId } from './lib/ids';
 import './lib/amplify'; // Initialize Amplify configuration (loaded only for authenticated shell)
 import { AppLayout } from './components/AppLayout';
 import { RouteErrorBoundary } from './components/RouteErrorBoundary';
@@ -57,9 +58,6 @@ const UserDataPage = lazyRoute(() => import('./pages/UserDataPage').then((m) => 
 const CatalogsPage = lazyRoute(() => import('./pages/CatalogsPage').then((m) => ({ default: m.CatalogsPage })));
 const CatalogPreviewPage = lazyRoute(() =>
   import('./pages/CatalogPreviewPage').then((m) => ({ default: m.CatalogPreviewPage })),
-);
-const CampaignReportsPage = lazyRoute(() =>
-  import('./pages/CampaignReportsPage').then((m) => ({ default: m.CampaignReportsPage })),
 );
 const CreateCampaignPage = lazyRoute(() =>
   import('./pages/CreateCampaignPage').then((m) => ({ default: m.CreateCampaignPage })),
@@ -140,6 +138,49 @@ function ProtectedAppRoute({ children, requireAdmin }: { children: React.ReactNo
       </AppLayout>
     </ProtectedRoute>
   );
+}
+
+/**
+ * Redirects legacy /campaign-reports/unit/:unitId/:unitCampaignId bookmarks to
+ * /units/:unitId/reports/:bareCampaignUuid. `useParams()` already URI-decodes
+ * route params, so the params are fed to `toUnitCampaignUrlId`/`encodeURIComponent`
+ * raw — a second `decodeURIComponent` here would throw on a malformed `%`
+ * sequence and would corrupt ids that legitimately carry a decoded `%`.
+ */
+function LegacyUnitReportRedirect() {
+  const { unitId = '', unitCampaignId = '' } = useParams<{ unitId?: string; unitCampaignId?: string }>();
+  const bareCampaign = toUnitCampaignUrlId(unitCampaignId);
+  return <Navigate to={`/units/${encodeURIComponent(unitId)}/reports/${encodeURIComponent(bareCampaign)}`} replace />;
+}
+
+/** The three legacy query params, trimmed: a blank param counts as absent. */
+const readLegacyCampaignReportsParams = (searchParams: URLSearchParams) => ({
+  mode: (searchParams.get('mode') ?? '').trim(),
+  unitId: (searchParams.get('unitId') ?? '').trim(),
+  unitCampaignId: (searchParams.get('unitCampaignId') ?? '').trim(),
+});
+
+/**
+ * Where a legacy /campaign-reports query-string bookmark lands: ?mode=scout
+ * wins first, then a unit+campaign bookmark (re-composed into the bare-UUID
+ * reports URL), else the units list. Extracted as a pure helper to keep the
+ * redirect component's cyclomatic complexity trivial.
+ */
+const legacyCampaignReportsTarget = (searchParams: URLSearchParams): string => {
+  const { mode, unitId, unitCampaignId } = readLegacyCampaignReportsParams(searchParams);
+  if (mode === 'scout') {
+    return '/scouts';
+  }
+  if (unitId !== '' && unitCampaignId !== '') {
+    return `/units/${encodeURIComponent(unitId)}/reports/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}`;
+  }
+  return '/units';
+};
+
+/** Redirects legacy /campaign-reports?unitId=...&unitCampaignId=... and ?mode=scout query-string bookmarks. */
+function LegacyCampaignReportsRootRedirect() {
+  const [searchParams] = useSearchParams();
+  return <Navigate to={legacyCampaignReportsTarget(searchParams)} replace />;
 }
 
 function AuthedRoutes() {
@@ -330,21 +371,42 @@ function AuthedRoutes() {
                   }
                 />
 
-                {/* Campaign Reports: the report mode and the unit/campaign
-                    selection are clean path segments, zero query strings.
-                    /campaign-reports/unit/:unitId/:unitCampaignId carries the
-                    bare campaign UUID (never the UC# composite). */}
+                {/* Legacy Campaign Reports bookmarks: the page moved under
+                    /units/:unitId/reports/:unitCampaignId (unit-scoped
+                    reports). Old path- and query-string links redirect into
+                    the new routes instead of 404ing. */}
                 <Route
+                  path="/campaign-reports/unit/:unitId/:unitCampaignId"
                   element={
                     <ProtectedAppRoute>
-                      <CampaignReportsPage />
+                      <LegacyUnitReportRedirect />
                     </ProtectedAppRoute>
                   }
-                >
-                  <Route path="/campaign-reports" element={null} />
-                  <Route path="/campaign-reports/:mode" element={null} />
-                  <Route path="/campaign-reports/unit/:unitId/:unitCampaignId" element={null} />
-                </Route>
+                />
+                <Route
+                  path="/campaign-reports/scout"
+                  element={
+                    <ProtectedAppRoute>
+                      <Navigate to="/scouts" replace />
+                    </ProtectedAppRoute>
+                  }
+                />
+                <Route
+                  path="/campaign-reports/:mode"
+                  element={
+                    <ProtectedAppRoute>
+                      <LegacyCampaignReportsRootRedirect />
+                    </ProtectedAppRoute>
+                  }
+                />
+                <Route
+                  path="/campaign-reports"
+                  element={
+                    <ProtectedAppRoute>
+                      <LegacyCampaignReportsRootRedirect />
+                    </ProtectedAppRoute>
+                  }
+                />
 
                 <Route
                   path="/payment-methods"
@@ -381,6 +443,7 @@ function AuthedRoutes() {
                 >
                   <Route path="/units/:unitId" element={null} />
                   <Route path="/units/:unitId/:tab" element={null} />
+                  <Route path="/units/:unitId/reports/:unitCampaignId" element={null} />
                 </Route>
 
                 <Route

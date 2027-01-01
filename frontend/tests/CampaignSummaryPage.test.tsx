@@ -9,6 +9,8 @@
  * - READ shared user sees owner's totals
  * - Deleted payment methods show "(inactive)" label
  * - QR codes are never shown (names only)
+ * - Walks every nextToken page of LIST_ORDERS_BY_CAMPAIGN (fails loudly on a cyclic token)
+ * - Show & Sell enrichment comes from the narrow SCOUT_CAMPAIGN_CREDIT_SUMMARY query
  */
 
 import '@testing-library/jest-dom';
@@ -18,6 +20,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../src/lib/graphql';
+import { SCOUT_CAMPAIGN_CREDIT_SUMMARY } from '../src/lib/reportingGraphql';
 import { CampaignSummaryPage } from '../src/pages/CampaignSummaryPage';
 
 // Test constants - use raw IDs (without prefix) since they will be in URL
@@ -143,6 +146,51 @@ const mockPaymentMethods = {
     { __typename: 'PaymentMethod', name: 'Venmo', qrCodeUrl: 'https://example.com/venmo-qr.png' },
   ],
 };
+
+/** One order for the pagination-walk test (minimal but complete for the summary math). */
+const makeSummaryOrder = (
+  orderId: string,
+  customerName: string,
+  paymentMethod: string,
+  totalAmountCents: number,
+): Record<string, unknown> => ({
+  __typename: 'Order',
+  orderId,
+  profileId: TEST_PROFILE_ID,
+  campaignId: TEST_CAMPAIGN_ID,
+  customerName,
+  customerPhone: null,
+  customerAddress: null,
+  orderDate: '2024-01-01T00:00:00Z',
+  lineItems: [
+    {
+      __typename: 'LineItem',
+      productId: 'PROD~1',
+      productName: 'Product A',
+      pricePerUnitCents: totalAmountCents,
+      quantity: 1,
+      subtotalCents: totalAmountCents,
+    },
+  ],
+  totalAmountCents,
+  paymentMethod,
+  notes: null,
+  createdAt: '2024-01-01T00:00:00Z',
+  updatedAt: '2024-01-01T00:00:00Z',
+});
+
+// The narrow Show & Sell credit-summary fixture: SCOUT_CAMPAIGN_CREDIT_SUMMARY's
+// two fields only — the summary page never pulls the heavy full dataset.
+const scoutDatasetFixture = {
+  __typename: 'ScoutCampaignDataset',
+  isJoinedToUnitCampaign: true,
+  approvedCreditTotalCents: 2500,
+};
+
+const scoutDatasetMock = (dataset: Record<string, unknown>): MockedResponse => ({
+  request: { query: SCOUT_CAMPAIGN_CREDIT_SUMMARY, variables: { campaignId: TEST_CAMPAIGN_ID } },
+  result: { data: { __typename: 'Query', scoutCampaignDataset: dataset } },
+});
 
 // Helper to create standard mocks
 function createMocks(orders = mockOrdersData, paymentMethods = mockPaymentMethods): MockedResponse[] {
@@ -396,6 +444,205 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
       });
 
       expect(screen.getByText(/Network error loading orders/i)).toBeInTheDocument();
+    });
+
+    test('surfaces an error when the orders response carries no connection', async () => {
+      const mocks = [
+        {
+          request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID } },
+          result: { data: {} },
+        },
+        {
+          request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: TEST_PROFILE_ID } },
+          result: { data: mockPaymentMethods },
+        },
+      ];
+
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Failed to load summary/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/returned no data/i)).toBeInTheDocument();
+    });
+  });
+
+  describe('Orders pagination (nextToken walk)', () => {
+    test('walks every nextToken page of LIST_ORDERS_BY_CAMPAIGN and sums all pages', async () => {
+      const mocks: MockedResponse[] = [
+        {
+          request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID } },
+          result: {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [makeSummaryOrder('ORDER#P1', 'Page One Buyer', 'Cash', 2000)],
+                nextToken: 'token-2',
+              },
+            },
+          },
+        },
+        {
+          request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID, nextToken: 'token-2' } },
+          result: {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [makeSummaryOrder('ORDER#P2', 'Page Two Buyer', 'Venmo', 3000)],
+                nextToken: null,
+              },
+            },
+          },
+        },
+        {
+          request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: TEST_PROFILE_ID } },
+          result: { data: mockPaymentMethods },
+        },
+      ];
+
+      renderWithRouter(mocks);
+
+      // The page renders aggregates (never customer names), so prove the walk
+      // followed the nextToken chain through them: page 1 contributes Cash and
+      // page 2 contributes Venmo, and both land in the totals.
+      await waitFor(() => {
+        expect(screen.getByText('Payment Methods')).toBeInTheDocument();
+      });
+      expect(screen.getByText('Cash')).toBeInTheDocument();
+      expect(screen.getByText('Venmo')).toBeInTheDocument();
+      // Total sales sums both pages: $20.00 + $30.00 = $50.00.
+      expect(screen.getAllByText('$50.00').length).toBeGreaterThanOrEqual(1);
+    });
+
+    test('fails loudly on cyclic nextToken pagination', async () => {
+      const mocks: MockedResponse[] = [
+        {
+          request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID } },
+          result: {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [makeSummaryOrder('ORDER#C1', 'Cycle Buyer', 'Cash', 1000)],
+                nextToken: 'repeat-tok',
+              },
+            },
+          },
+        },
+        {
+          request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID, nextToken: 'repeat-tok' } },
+          result: {
+            data: {
+              listOrdersByCampaign: { __typename: 'OrderConnection', orders: [], nextToken: 'repeat-tok' },
+            },
+          },
+        },
+        {
+          request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: TEST_PROFILE_ID } },
+          result: { data: mockPaymentMethods },
+        },
+      ];
+
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText(/Failed to load summary/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/Cyclic orders pagination/i)).toBeInTheDocument();
+    });
+
+    test('ignores a delayed orders response and error after unmount', async () => {
+      // Success case: unmount while the first (delayed) page is in flight, so
+      // the walk's abort check fires instead of settling state on a dead tree.
+      const { unmount } = renderWithRouter([
+        {
+          request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID } },
+          delay: 50,
+          result: {
+            data: {
+              listOrdersByCampaign: {
+                __typename: 'OrderConnection',
+                orders: [makeSummaryOrder('ORDER#D1', 'Late Buyer', 'Cash', 1000)],
+                nextToken: null,
+              },
+            },
+          },
+        },
+        {
+          request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: TEST_PROFILE_ID } },
+          result: { data: mockPaymentMethods },
+        },
+      ]);
+      unmount();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      // Error case: unmount while a delayed failing walk is in flight; the
+      // rejection is swallowed by the hook's abort guard, never re-thrown.
+      const { unmount: unmountErr } = renderWithRouter([
+        {
+          request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: TEST_CAMPAIGN_ID } },
+          delay: 50,
+          error: new Error('late failure'),
+        },
+        {
+          request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: TEST_PROFILE_ID } },
+          result: { data: mockPaymentMethods },
+        },
+      ]);
+      unmountErr();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+  });
+
+  describe('Show & Sell enrichment (scout dataset)', () => {
+    test('joined campaign shows the Show & Sell Credits and Scout Campaign Total cards', async () => {
+      const mocks = [...createMocks(), scoutDatasetMock(scoutDatasetFixture)];
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText('Show & Sell Credits')).toBeInTheDocument();
+      });
+
+      // Approved credits $25.00; the scout campaign total is $110.00 orders + $25.00 credits.
+      expect(screen.getByText('$25.00')).toBeInTheDocument();
+      expect(screen.getByText('$135.00')).toBeInTheDocument();
+      // The orders-derived cards are unaffected.
+      expect(screen.getByText('Total Orders')).toBeInTheDocument();
+      expect(screen.getByText('Total Sales')).toBeInTheDocument();
+      expect(screen.getByText('$110.00')).toBeInTheDocument();
+      expect(screen.getByText('Unique Customers')).toBeInTheDocument();
+    });
+
+    test('non-joined campaign omits the Show & Sell cards', async () => {
+      const mocks = [...createMocks(), scoutDatasetMock({ ...scoutDatasetFixture, isJoinedToUnitCampaign: false })];
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText('Payment Methods')).toBeInTheDocument();
+      });
+
+      expect(screen.queryByText('Show & Sell Credits')).not.toBeInTheDocument();
+      expect(screen.queryByText('Scout Campaign Total')).not.toBeInTheDocument();
+      expect(screen.queryByText('$25.00')).not.toBeInTheDocument();
+      expect(screen.getByText('$110.00')).toBeInTheDocument();
+    });
+
+    test('a failed scout dataset load never blocks the orders summary', async () => {
+      const mocks = [
+        ...createMocks(),
+        {
+          request: { query: SCOUT_CAMPAIGN_CREDIT_SUMMARY, variables: { campaignId: TEST_CAMPAIGN_ID } },
+          error: new Error('scout dataset boom'),
+        },
+      ];
+      renderWithRouter(mocks);
+
+      await waitFor(() => {
+        expect(screen.getByText('Payment Methods')).toBeInTheDocument();
+      });
+
+      expect(screen.getByText('$110.00')).toBeInTheDocument();
+      expect(screen.queryByText('Show & Sell Credits')).not.toBeInTheDocument();
+      expect(screen.queryByText('Scout Campaign Total')).not.toBeInTheDocument();
     });
   });
 

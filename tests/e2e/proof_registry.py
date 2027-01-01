@@ -87,9 +87,12 @@ class Route:
 # that equality in BOTH directions, so a stale or bogus token (the old
 # FLOW-INVENTORY / FLOW-UNIT-CAMPAIGN / FLOW-SS / FLOW-ORDERS class) fails CI
 # instead of shipping a false coverage claim.  FLOW-PROOF-ROUTES appears only
-# on the 23 routes REACHABILITY_PROOF_ROUTES lists — the ones the
+# on the 22 routes REACHABILITY_PROOF_ROUTES lists — the ones the
 # reachability file actually visits; every other route's claimants are the
-# flows with real business-depth evidence for it.
+# flows with real business-depth evidence for it.  The legacy
+# /campaign-reports* redirects ship in the router, so they keep matrix rows
+# (the drift guard parses every ``path="..."`` declaration, redirects
+# included) with FLOW-REPORTS as their non-reachability claimant.
 # ---------------------------------------------------------------------------
 
 PUBLIC_ROUTES: tuple[Route, ...] = (
@@ -142,9 +145,10 @@ AUTHED_ROUTES: tuple[Route, ...] = (
         "FLOW-CATALOGS-06, FLOW-CATALOGS-07, FLOW-CATALOGS-08, FLOW-PROOF-ROUTES",
     ),
     Route("/catalogs/:catalogId/preview", "cognito", "FLOW-CATALOGS-09, FLOW-PROOF-ROUTES"),
-    Route("/campaign-reports", "cognito", "FLOW-PROOF-ROUTES, FLOW-REPORTS"),
-    Route("/campaign-reports/:mode", "cognito", "FLOW-REPORTS, FLOW-SS-10"),
-    Route("/campaign-reports/unit/:unitId/:unitCampaignId", "cognito", "FLOW-REPORTS, FLOW-SS-10"),
+    Route("/campaign-reports", "cognito", "FLOW-REPORTS"),
+    Route("/campaign-reports/scout", "cognito", "FLOW-REPORTS"),
+    Route("/campaign-reports/:mode", "cognito", "FLOW-REPORTS"),
+    Route("/campaign-reports/unit/:unitId/:unitCampaignId", "cognito", "FLOW-REPORTS"),
     Route("/payment-methods", "cognito", "FLOW-PAYMENTS, FLOW-PROOF-ROUTES"),
     Route(
         "/units",
@@ -163,6 +167,7 @@ AUTHED_ROUTES: tuple[Route, ...] = (
         "FLOW-INVENTORY-01, FLOW-PROOF-SEED, FLOW-SS-01, FLOW-UNIT-PAYMENTS, FLOW-UNITS-03, FLOW-UNITS-04, "
         "FLOW-UNITS-09, FLOW-UNITS-12, FLOW-UNITS-15",
     ),
+    Route("/units/:unitId/reports/:unitCampaignId", "cognito", "FLOW-REPORTS, FLOW-SS-10"),
     Route(
         "/units/:unitId/campaigns/:unitCampaignId",
         "cognito",
@@ -242,13 +247,15 @@ CATCH_ALL_ROUTE = Route("*", "public", "FLOW-PROOF-ROUTES")
 ALL_ROUTES: tuple[Route, ...] = PUBLIC_ROUTES + AUTHED_ROUTES + NESTED_CAMPAIGN_ROUTES + (CATCH_ALL_ROUTE,)
 
 #: The routes ``test_proof_route_reachability.py`` actually visits — the
-#: complete inventory of that file's navigation targets (23 entries, the
+#: complete inventory of that file's navigation targets (22 entries, the
 #: catch-all included).  FLOW-PROOF-ROUTES claims ONLY these: a reachability
 #: claim for a route the file never visits would be a false proof.  The
-#: public-order /o/ and /r/ pair, the seeded unit-campaign surfaces, and the
-#: nested campaign tabs are deliberately left to their deep flows — the
-#: registry guard requires every real route except the catch-all to be claimed
-#: by at least one NON-reachability flow.
+#: public-order /o/ and /r/ pair, the seeded unit-campaign surfaces, the
+#: nested campaign tabs, and the legacy /campaign-reports* redirects (they
+#: render no page of their own — they redirect into /units and /scouts) are
+#: deliberately left to their deep flows — the registry guard requires every
+#: real route except the catch-all to be claimed by at least one
+#: NON-reachability flow.
 REACHABILITY_PROOF_ROUTES: tuple[str, ...] = (
     "/",
     "/login",
@@ -264,7 +271,6 @@ REACHABILITY_PROOF_ROUTES: tuple[str, ...] = (
     "/account/settings",
     "/catalogs",
     "/catalogs/:catalogId/preview",
-    "/campaign-reports",
     "/payment-methods",
     "/units",
     "/show-sells",
@@ -1161,12 +1167,14 @@ FLOWS: tuple[Flow, ...] = (
         (
             "/units/:unitId/campaigns/:unitCampaignId",
             "/units/:unitId/campaigns/:unitCampaignId/:tab",
-            "/campaign-reports/:mode",
-            "/campaign-reports/unit/:unitId/:unitCampaignId",
+            "/units/:unitId/reports/:unitCampaignId",
         ),
         ("test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports",),
         "proven",
-        "",
+        "The inventory report surface lives under the unit's Reports tab "
+        "(/units/:unitId/reports/:unitCampaignId — bare campaign UUID segment) since the "
+        "CampaignReportsPage retirement; the unit-campaign rows stay cited as the surfaces "
+        "the story's seeding drives.",
     ),
     Flow(
         "FLOW-SS-11",
@@ -1259,7 +1267,9 @@ FLOWS: tuple[Flow, ...] = (
         "reports",
         (
             "/scouts/:profileId/campaigns/:campaignId/reports",
+            "/units/:unitId/reports/:unitCampaignId",
             "/campaign-reports",
+            "/campaign-reports/scout",
             "/campaign-reports/:mode",
             "/campaign-reports/unit/:unitId/:unitCampaignId",
         ),
@@ -1268,7 +1278,10 @@ FLOWS: tuple[Flow, ...] = (
             "test_smoke_browser_reports.py::test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization",
         ),
         "proven",
-        "Campaign reports tab is render-level; the browser-report builder test asserts file contents + formula neutralization.",
+        "Campaign reports tab is render-level; the browser-report builder test asserts file contents + formula "
+        "neutralization. The unit reports surface moved under /units/:unitId/reports/:unitCampaignId (the retired "
+        "CampaignReportsPage's unit mode); the four /campaign-reports* rows are legacy bookmark redirects into the "
+        "two canonical routes — claimed here so every shipped redirect keeps a non-reachability claimant.",
     ),
     # -- Public surfaces -------------------------------------------------------------------
     Flow(
@@ -1395,10 +1408,11 @@ FLOWS: tuple[Flow, ...] = (
         ("test_proof_route_reachability.py::",),
         "new",
         "Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on "
-        "screenshot. The routes listed are EXACTLY the ones test_proof_route_reachability.py visits (the 23 "
+        "screenshot. The routes listed are EXACTLY the ones test_proof_route_reachability.py visits (the 22 "
         "entries of REACHABILITY_PROOF_ROUTES, catch-all included) — a reachability claim for a route the "
         "file never visits would be a false proof, so the public-order /o/ and /r/ pair, the seeded "
-        "unit-campaign surfaces, and the nested campaign tabs stay covered by their deep flows alone. "
+        "unit-campaign surfaces, the nested campaign tabs, and the legacy /campaign-reports* redirects stay "
+        "covered by their deep flows alone. "
         "Depth is reachability; business depth lives in the flow rows above.",
     ),
     Flow(

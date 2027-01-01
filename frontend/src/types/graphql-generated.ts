@@ -6014,6 +6014,19 @@ export type GqlScoutCampaignDatasetQuery = {
   };
 };
 
+export type GqlScoutCampaignCreditSummaryQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlScoutCampaignCreditSummaryQuery = {
+  __typename?: 'Query';
+  scoutCampaignDataset: {
+    __typename?: 'ScoutCampaignDataset';
+    isJoinedToUnitCampaign: boolean;
+    approvedCreditTotalCents: number;
+  };
+};
+
 export type GqlShowAndSellSlotFieldsFragment = {
   __typename?: 'ShowAndSellSlot';
   slotId: string;

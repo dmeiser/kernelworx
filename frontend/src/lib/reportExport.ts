@@ -54,34 +54,47 @@ export function sanitizeReportValue(value: string | number): string | number {
   return value;
 }
 
-function prepareReportData(orders: ReportOrder[]) {
+/**
+ * The Orders sheet of a report workbook: one row per order and one column
+ * per unique product (sorted alphabetically), with the exact Name / Phone /
+ * Address / ...products / Total columns the CSV and single-sheet XLSX
+ * exports use. Cells are returned RAW on purpose — {@link
+ * downloadWorkbookXlsx} runs every header and cell through {@link
+ * sanitizeReportValue} exactly once, and a value already carrying the
+ * formula-neutralizing leading apostrophe never matches
+ * `FORMULA_TRIGGER_RE`, so neutralization can never double-escape.
+ */
+export function buildOrdersWorkbookSheet(orders: ReportOrder[]): WorkbookSheetInput {
   const allProducts = getUniqueProducts(orders);
-  const headers: (string | number)[] = ['Name', 'Phone', 'Address', ...allProducts, 'Total'].map(sanitizeReportValue);
+  const headers = ['Name', 'Phone', 'Address', ...allProducts, 'Total'];
 
-  const rows = [
-    headers,
-    ...orders.map((order) => {
-      const quantities = order.lineItems.reduce<Record<string, number>>(
-        (acc, item) => ({
-          ...acc,
-          [item.productName]: (acc[item.productName] || 0) + item.quantity,
-        }),
-        {},
-      );
+  const rows = orders.map((order) => {
+    // A Map (not a plain object) so a product literally named "toString",
+    // "constructor", or "valueOf" can never read an Object.prototype member.
+    const quantities = order.lineItems.reduce((acc, item) => {
+      acc.set(item.productName, (acc.get(item.productName) ?? 0) + item.quantity);
+      return acc;
+    }, new Map<string, number>());
 
-      const productCounts = allProducts.map((product) => quantities[product] || '');
+    const productCounts = allProducts.map((product) => quantities.get(product) ?? '');
 
-      return [
-        sanitizeReportValue(order.customerName),
-        sanitizeReportValue(formatPhone(order.customerPhone ?? undefined)),
-        sanitizeReportValue(formatAddress(order.customerAddress)),
-        ...productCounts.map(sanitizeReportValue),
-        sanitizeReportValue(formatCents(order.totalAmountCents)),
-      ];
-    }),
-  ];
+    return [
+      order.customerName,
+      formatPhone(order.customerPhone ?? undefined),
+      formatAddress(order.customerAddress),
+      ...productCounts,
+      formatCents(order.totalAmountCents),
+    ];
+  });
 
-  return { headers, rows, allProducts };
+  return { name: 'Orders', headers, rows };
+}
+
+function prepareReportData(orders: ReportOrder[]) {
+  const sheet = buildOrdersWorkbookSheet(orders);
+  const headerRow: (string | number)[] = sheet.headers.map(sanitizeReportValue);
+  const rows = [headerRow, ...sheet.rows.map((row) => row.map(sanitizeReportValue))];
+  return { rows };
 }
 
 /**
