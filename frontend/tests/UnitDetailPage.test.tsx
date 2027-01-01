@@ -1,13 +1,15 @@
 /**
- * Tests for UnitDetailPage (Show & Sell, slice 2).
+ * Tests for UnitDetailPage (Show & Sell, slice 2; reports reorg Lane R1-A).
  *
  * Covers the GET_UNIT query states (loading / error / not-found), the page
- * header (display name with "Type Number" fallback, back navigation), the four
+ * header (display name with "Type Number" fallback, back navigation), the five
  * tab labels, tab switching, the clean path-segment tab persistence
  * (/units/:unitId/:tab — the initial tab from the path, invalid fallback,
  * legacy ?tab= redirect into the clean path, and tab clicks navigating to the
- * clean replace path with zero query strings),
- * and the shared refresh callback every section receives. The four sections
+ * clean replace path with zero query strings), the Reports tab's campaign-scoped
+ * route (/units/:unitId/reports/:unitCampaignId pre-selects the campaign and
+ * canonicalizes a legacy UC%23 composite segment onto the bare UUID), and the
+ * shared refresh callback every section receives. The five sections
  * are stubbed here; each has its own test file.
  */
 
@@ -118,6 +120,26 @@ vi.mock('../src/components/units/UnitCampaignsSection', () => ({
   ),
 }));
 
+// The Reports section carries the campaign param and the selection callback;
+// the stub echoes the param and exposes a pick that invokes the callback with
+// a composite id, so the page's canonical-bare-UUID navigation is assertable.
+vi.mock('../src/components/units/UnitReportsSection', () => ({
+  UnitReportsSection: ({
+    selectedCampaignParam,
+    onSelectCampaign,
+  }: {
+    selectedCampaignParam?: string;
+    onSelectCampaign?: (unitCampaignId: string) => void;
+  }) => (
+    <div data-testid="reports-section">
+      {`reports-section: ${selectedCampaignParam ?? 'none'}`}
+      <button data-testid="reports-section-pick" onClick={() => onSelectCampaign?.('UC#unit-1#camp-2')}>
+        Pick
+      </button>
+    </div>
+  ),
+}));
+
 /** A full unit-fragment record; overrides replace individual fields. */
 const makeUnit = (overrides: Record<string, unknown> = {}) => ({
   __typename: 'Unit',
@@ -159,12 +181,20 @@ const getUnitErrorMock: MockedResponse = {
 };
 
 function renderPage(mocks: MockedResponse[], unitId = UNIT_ID, tabSegment = '', search = '') {
+  return renderAtPath(mocks, `/units/${unitId}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`);
+}
+
+/** Renders the page at an arbitrary path over the three unit routes the
+ * pathless layout route in AuthedRoutes mounts (the reports route carries the
+ * bare campaign UUID segment). */
+function renderAtPath(mocks: MockedResponse[], entry: string) {
   return render(
     <MockedProvider mocks={mocks}>
-      <MemoryRouter initialEntries={[`/units/${unitId}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`]}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/units/:unitId" element={<UnitDetailPage />} />
           <Route path="/units/:unitId/:tab" element={<UnitDetailPage />} />
+          <Route path="/units/:unitId/reports/:unitCampaignId" element={<UnitDetailPage />} />
         </Routes>
         <LocationProbe />
       </MemoryRouter>
@@ -267,7 +297,7 @@ describe('UnitDetailPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/units');
   });
 
-  test('renders the four section tabs', async () => {
+  test('renders the five section tabs', async () => {
     renderPage([getUnitMock]);
 
     await waitFor(() => {
@@ -277,6 +307,67 @@ describe('UnitDetailPage', () => {
     expect(screen.getByRole('tab', { name: /unit admins & invites/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /payment methods/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /campaigns/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^reports$/i })).toBeInTheDocument();
+  });
+
+  test('switching to the Reports tab navigates to the clean reports path', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('tab', { name: /^reports$/i }));
+
+    // The clean path replaces the current entry — zero query strings.
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/reports`, { replace: true });
+    expect(await screen.findByTestId('reports-section')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^reports$/i })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('the /units/:unitId/reports/:unitCampaignId route opens Reports with the campaign pre-selected', async () => {
+    renderAtPath([getUnitMock], `/units/${UNIT_ID}/reports/camp-2`);
+
+    expect(await screen.findByTestId('reports-section')).toHaveTextContent('reports-section: camp-2');
+    expect(screen.getByRole('tab', { name: /^reports$/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('settings-section')).not.toBeInTheDocument();
+  });
+
+  test('a legacy UC%23 composite campaign segment canonicalizes to the bare UUID', async () => {
+    // The composite segment would otherwise linger in the address bar; the
+    // page replaces the entry with the bare-UUID path (replace, so Back does
+    // not bounce between the two spellings).
+    renderAtPath([getUnitMock], `/units/${UNIT_ID}/reports/UC%23${UNIT_ID}%23camp-2`);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(`/units/${UNIT_ID}/reports/camp-2`);
+    });
+    expect(await screen.findByTestId('reports-section')).toHaveTextContent('reports-section: camp-2');
+  });
+
+  test('a ?tab= query on the reports route never drops the campaign segment (path wins)', async () => {
+    // `/units/:unitId/reports/:unitCampaignId?tab=settings` is already
+    // canonical: the path's campaign param implies the reports tab, so the
+    // legacy ?tab= redirect must NOT fire and drop camp-2 onto settings.
+    renderAtPath([getUnitMock], `/units/${UNIT_ID}/reports/camp-2?tab=settings`);
+
+    expect(await screen.findByTestId('reports-section')).toHaveTextContent('reports-section: camp-2');
+    expect(screen.getByRole('tab', { name: /^reports$/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('settings-section')).not.toBeInTheDocument();
+    // No redirect fired: the location still carries the original path + query.
+    expect(screen.getByTestId('location-path')).toHaveTextContent(`/units/${UNIT_ID}/reports/camp-2?tab=settings`);
+  });
+
+  test('a Reports-section campaign pick navigates to the bare-UUID reports URL', async () => {
+    const user = userEvent.setup();
+    renderAtPath([getUnitMock], `/units/${UNIT_ID}/reports/camp-1`);
+
+    expect(await screen.findByTestId('reports-section')).toBeInTheDocument();
+
+    // The stub picks a composite id; the page strips it to the bare UUID.
+    await user.click(screen.getByTestId('reports-section-pick'));
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/reports/camp-2`, { replace: true });
   });
 
   test('switching tabs renders the matching section', async () => {

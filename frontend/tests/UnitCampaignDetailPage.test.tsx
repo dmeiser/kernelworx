@@ -6,7 +6,7 @@
  * inventory snapshot, and a campaign that is not in the unit's roster), the
  * header (campaign title, unit subtitle with the "Type Number" fallback, the
  * council-need basis chip, the Open Reports button leading to the clean
- * /campaign-reports/unit/:unitId/:unitCampaignId path, and back navigation),
+ * /units/:unitId/reports/:unitCampaignId path, and back navigation),
  * the breadcrumbs, the tabs in workflow-priority order (Stock and Show & Sells
  * lead; Scout Custody is its own tab), tab switching, the clean kebab-case
  * path-segment tab persistence (/units/:unitId/campaigns/:unitCampaignId/:tab
@@ -626,7 +626,7 @@ describe('UnitCampaignDetailPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/units');
   });
 
-  test('the Open Reports button renders and navigates to the clean campaign reports path', async () => {
+  test('the Open Reports button renders and navigates to the clean unit reports path', async () => {
     const user = userEvent.setup();
     renderPage([getUnitMock, getInventoryMock]);
 
@@ -636,8 +636,9 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByTestId('open-unit-campaign-reports-button')).toHaveTextContent('Open Reports');
 
     await user.click(screen.getByTestId('open-unit-campaign-reports-button'));
-    // Zero query params, zero UC# prefix: the bare UUID rides the path.
-    expect(mockNavigate).toHaveBeenCalledWith(`/campaign-reports/unit/${UNIT_ID}/${UNIT_CAMPAIGN_UUID}`);
+    // Zero query params, zero UC# prefix: the bare UUID rides the path under
+    // the unit's own Reports tab.
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/reports/${UNIT_CAMPAIGN_UUID}`);
   });
 
   test('switching tabs renders the matching section', async () => {

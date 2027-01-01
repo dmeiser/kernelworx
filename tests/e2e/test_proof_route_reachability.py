@@ -234,14 +234,6 @@ def test_proof_units_render(owner_page: Page) -> None:
 
 
 @pytest.mark.smoke
-def test_proof_campaign_reports_render(owner_page: Page) -> None:
-    """/campaign-reports renders a headed report surface (any populated or empty state)."""
-    _goto_and_check(owner_page, "/campaign-reports", "campaign reports")
-    expect(owner_page.get_by_role("heading").first).to_be_visible(timeout=15_000)
-    capture_evidence(owner_page, FLOW, "campaign-reports")
-
-
-@pytest.mark.smoke
 def test_proof_create_campaign_render(owner_page: Page) -> None:
     """/create-campaign renders the Create New Campaign form header."""
     _goto_and_check(owner_page, "/create-campaign", "create campaign")

@@ -270,3 +270,27 @@ export const SCOUT_CAMPAIGN_DATASET = gql`
     }
   }
 `;
+
+/** Result shape of {@link SCOUT_CAMPAIGN_CREDIT_SUMMARY} (local interface; no codegen dependency). */
+export interface ScoutCampaignCreditSummaryQuery {
+  scoutCampaignDataset: {
+    isJoinedToUnitCampaign: boolean;
+    approvedCreditTotalCents: number;
+  };
+}
+
+/**
+ * The narrow Show & Sell enrichment for the campaign summary page: ONLY the
+ * joined flag and the campaign-level approved credit total, so the summary
+ * never pulls the heavy full participant-safe dataset. Mirrors
+ * `scoutCampaignDataset`'s single `campaignId` argument — the schema declares
+ * no profile argument on this field, so the query passes campaignId only.
+ */
+export const SCOUT_CAMPAIGN_CREDIT_SUMMARY = gql`
+  query ScoutCampaignCreditSummary($campaignId: ID!) {
+    scoutCampaignDataset(campaignId: $campaignId) {
+      isJoinedToUnitCampaign
+      approvedCreditTotalCents
+    }
+  }
+`;

@@ -1,6 +1,8 @@
-"""Smoke tests for the Slice 6A browser reports surface.
+"""Smoke tests for the browser reports surface (unit reports + scout report).
 
-Story coverage (the ``/campaign-reports`` contract pinned by Slice 6A):
+Story coverage (the reports contract the Units/Scout reports reorg ships —
+the unit reports live under ``/units/:unitId/reports/:unitCampaignId`` and
+the scout report under ``/scouts/:profileId/campaigns/:campaignId/reports``):
 
 * SS-SM-10 — the Inventory & Council Needs tab lists every product position
   with BOTH council-need readings visible; the unit's basis chip names the
@@ -16,8 +18,9 @@ Story coverage (the ``/campaign-reports`` contract pinned by Slice 6A):
   CSV/XLSX exports; the formula-payload seller name comes back from every
   export neutralized (leading apostrophe) and never as a live formula.  The
   Scout Campaign report renders the same $30.00 credit participant-safe
-  (ZERO finalization identifiers anywhere) and its five-sheet workbook
-  carries the same money.
+  (ZERO finalization identifiers anywhere) beside the customer's own order
+  row, and its six-sheet workbook (Orders + the five participant-safe
+  sheets) carries the same money.
 
 Persona mapping
 ---------------
@@ -32,9 +35,9 @@ Interpretation notes
   client); the ledger writes for the ENDED credit event's slot/signups are
   the one direct-DynamoDB exception, copied from the sales suite's
   ``_seed_slots_and_signups``.
-* The report test ids, table aria-labels, and chip labels are the Slice 6A
-  contract pinned by the reports components; the suite asserts the
-  contract's shapes, so a runtime pass needs the reports wiring deployed.
+* The report test ids, table aria-labels, and chip labels are the contract
+  pinned by the reports components; the suite asserts the contract's
+  shapes, so a runtime pass needs the reports wiring deployed.
 * Units, unit campaigns, scout profiles, seller campaigns, and catalogs
   have no delete operation reachable from the browser boundary, so
   everything created here is run-scoped (unique suffixes) and torn down by
@@ -897,7 +900,8 @@ def _open_inventory_tab(reports: BrowserReportsPage, unit_id: str, unit_campaign
         reports: The BrowserReportsPage wrapping the owner's browser page.
         unit_id: The unit's bare identifier (the route's ``unitId`` param).
         unit_campaign_id: The unit campaign's ``UC#``-prefixed id (the
-            route's ``unitCampaignId`` param).
+            route's bare-UUID ``unitCampaignId`` segment; the page object
+            strips the prefix).
     """
     reports.goto(unit_id, unit_campaign_id)
     reports.switch_to_unit_tab(BrowserReportsPage.TAB_INVENTORY)
@@ -1195,13 +1199,16 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
     sale; the confirmed scout's EQUAL-split credit finalizes to $30.00 (the
     return draft pre-fills 0 since the allocation sold clean).
 
-    On the reports page the Seller Report tab reconciles $20.00 + $30.00
-    into the $50.00 grand total across the chips, the summary table, the
-    order-details table, and both CSV/XLSX exports — and the formula name
-    comes back from every export neutralized (a leading apostrophe, never
-    a live formula).  The Scout Campaign report renders the same $30.00
-    credit participant-safe: ZERO finalization identifiers on screen or in
-    the five-sheet workbook, whose summary sheet carries the same money.
+    On the unit's Reports tab the Seller Report tab reconciles $20.00 +
+    $30.00 into the $50.00 grand total across the chips, the summary table,
+    the order-details table, and both CSV/XLSX exports — and the formula
+    name comes back from every export neutralized (a leading apostrophe,
+    never a live formula).  The Scout Campaign report (My Scouts -> [Scout]
+    -> [Campaign] -> Reports) renders the same $30.00 credit
+    participant-safe — beside the customer's own order row in the Customer
+    orders table — with ZERO finalization identifiers on screen or in the
+    six-sheet workbook, whose summary and Orders sheets carry the same
+    money.
     """
     suffix = f"{RUN_ID}-2"
     catalog_name = f"Smoke Reports Seller {suffix}"
@@ -1387,13 +1394,18 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
         workbook_cells = [cell for sheet_rows in sheets.values() for row in sheet_rows for cell in row]
         _assert_no_live_formulas(workbook_cells, "the seller workbook")
 
-        # ---- the Scout Campaign report ----
-        reports.switch_to_scout_mode()
-        reports.select_seller_profile(scout["name"])
-        reports.select_campaign(f"Reports Seller Campaign {suffix}")
+        # ---- the Scout Campaign report (My Scouts -> [Scout] -> [Campaign] -> Reports) ----
+        reports.goto_scout_report(scout["profile_id"], scout["campaign_id"])
         _assert_chip(owner_page, "Individual Sales: $20.00")
         _assert_chip(owner_page, "Approved Show & Sell Credits: $30.00")
         _assert_chip(owner_page, "Combined Total: $50.00")
+
+        # The parent-facing report shows who ordered what: the customer's
+        # own order row in the Customer orders table (name, Butter
+        # quantity, total).
+        order_row = reports.display_row("Customer orders", _FORMULA_PAYLOAD)
+        assert order_row[3] == "1", f"Customer order row must carry the Butter quantity: {order_row!r}"
+        assert order_row[4] == "$20.00", f"Customer order row's total wrong: {order_row!r}"
 
         credit_row = reports.display_row("Approved credits", f"Credit Market {suffix}")
         assert credit_row[2] == "$30.00", f"Credit row must carry the credit amount: {credit_row!r}"
@@ -1401,12 +1413,13 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
 
         # Participant-safe: no finalization identifier anywhere on screen.
         assert "finalization" not in owner_page.locator("body").inner_text().lower(), (
-            "Scout mode leaks a finalization id"
+            "The scout report leaks a finalization id"
         )
 
         scout_xlsx_path = reports.download_scout_xlsx(tmp_path / "scout-report.xlsx")
         scout_sheets = parse_xlsx_sheets(scout_xlsx_path)
         assert set(scout_sheets) == {
+            "Orders",
             "Scout Campaign Summary",
             "Approved Credits",
             "Pending Show & Sell",
@@ -1434,11 +1447,49 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
         )
         assert credit_sheet[1][2] == "$30.00", f"Credit sheet must carry the credit amount: {credit_sheet!r}"
 
+        # The Orders sheet carries the customer's own order: the neutralized
+        # name, the Butter quantity, and the $20.00 total.
+        orders_sheet = scout_sheets["Orders"]
+        assert orders_sheet[0] == ["Name", "Phone", "Address", "Butter", "Total"], (
+            f"Orders sheet headers wrong: {orders_sheet[0]!r}"
+        )
+        orders_by_name = {row[0]: row for row in orders_sheet[1:] if row}
+        orders_row = orders_by_name.get(f"'{_FORMULA_PAYLOAD}")
+        assert orders_row is not None, f"Orders sheet's neutralized customer row missing: {orders_sheet!r}"
+        assert orders_row[3] == "1", f"Orders sheet must carry the Butter quantity: {orders_row!r}"
+        assert orders_row[4] == "$20.00", f"Orders sheet must carry the order total: {orders_row!r}"
+
         # Participant-safe workbook: no cell anywhere carries a finalization
         # identifier, and no cell is a live formula.
         all_cells = [cell for sheet_rows in scout_sheets.values() for row in sheet_rows for cell in row]
         assert not any("finalization" in cell.lower() for cell in all_cells), "Scout workbook leaks a finalization id"
         _assert_no_live_formulas(all_cells, "the scout workbook")
+
+        # ---- the legacy /campaign-reports redirects (FLOW-REPORTS) ----
+        # The four legacy bookmark routes still resolve instead of 404ing, and
+        # each lands on its canonical target with NO surviving query string.
+        # Reuses the seeded unit/campaign ids (zero extra resources): the
+        # unit-reports route carries the campaign's BARE UUID, so the redirected
+        # URL must not carry a UC%23 composite either.
+        enc_unit = urllib.parse.quote(unit_id, safe="")
+        bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
+        enc_bare_campaign = urllib.parse.quote(bare_campaign, safe="")
+        unit_reports_path = f"/units/{enc_unit}/reports/{enc_bare_campaign}"
+        legacy_unit_reports_path = f"/campaign-reports/unit/{enc_unit}/{enc_bare_campaign}"
+        legacy_redirects = [
+            # /campaign-reports/unit/:unitId/:unitCampaignId -> bare-UUID reports path
+            (legacy_unit_reports_path, unit_reports_path),
+            # /campaign-reports/scout -> the scouts list
+            ("/campaign-reports/scout", "/scouts"),
+            # /campaign-reports/:mode + ?mode=scout (the query wins the precedence) -> scouts list
+            ("/campaign-reports/unit?mode=scout", "/scouts"),
+            # bare /campaign-reports -> the units list
+            ("/campaign-reports", "/units"),
+        ]
+        for legacy_path, canonical_path in legacy_redirects:
+            reports.navigate(legacy_path)
+            owner_page.wait_for_url(f"**{canonical_path}", timeout=10_000)
+            assert "?" not in owner_page.url, f"Legacy {legacy_path!r} redirect kept a query string: {owner_page.url!r}"
     finally:
         failures = cleaner.cleanup()
         if failures:

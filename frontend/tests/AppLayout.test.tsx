@@ -89,8 +89,8 @@ describe('AppLayout', () => {
     expect(screen.getByText('Catalogs')).toBeInTheDocument();
     expect(screen.getByText('Payment Methods')).toBeInTheDocument();
     expect(screen.getByText('Units')).toBeInTheDocument();
-    expect(screen.getByText('Campaign Reports')).toBeInTheDocument();
     expect(screen.getByText('Settings')).toBeInTheDocument();
+    expect(screen.queryByText('Campaign Reports')).not.toBeInTheDocument();
   });
 
   it('renders admin navigation item for admin users', async () => {
@@ -282,7 +282,7 @@ describe('AppLayout', () => {
     expect(screen.getByTestId('page-content')).toBeInTheDocument();
   });
 
-  it('renders and navigates other mobile drawer items including reports and admin', async () => {
+  it('renders and navigates other mobile drawer items including admin', async () => {
     isDesktop = false;
     mockUseAuth.mockReturnValue({
       account: {
@@ -308,11 +308,7 @@ describe('AppLayout', () => {
     const openBtn = screen.getByRole('button', { name: /open drawer/i });
 
     await user.click(openBtn);
-    expect(screen.getByText('Campaign Reports')).toBeInTheDocument();
     expect(screen.getByText('Admin Console')).toBeInTheDocument();
-
-    await user.click(screen.getByText('Campaign Reports'));
-    expect(mockNavigate).toHaveBeenCalledWith('/campaign-reports');
 
     await user.click(openBtn);
     await user.click(screen.getByText('Admin Console'));

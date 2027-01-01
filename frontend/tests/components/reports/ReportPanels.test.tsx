@@ -1,9 +1,10 @@
 /**
- * ReportPanels.test.tsx - UnitReportsPanel + ScoutReportPanel (Slice 6A).
+ * ReportPanels.test.tsx - UnitReportsPanel + ScoutUnitBreakdown (Slice 6A).
  *
  * Covers every tab, the empty AND populated state of every table, BOTH
  * council-need bases (SS-SM-10 keeps both need columns visible and annotates
- * the primary one), the joined/unjoined Scout states,
+ * the primary one), the Scout unit breakdown's four tables plus its bold credit
+ * footer and per-commitment .ics / Booth PDF actions,
  * the participant-safe credit table (ZERO finalization IDs), the .ics download
  * arguments, and every CSV/XLSX button click's exact download arguments.
  *
@@ -23,8 +24,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { UnitReportsPanel } from '../../../src/components/reports/UnitReportsPanel';
-import { ScoutReportPanel } from '../../../src/components/reports/ScoutReportPanel';
+import { ScoutUnitBreakdown } from '../../../src/components/reports/ScoutReportPanel';
+import { buildScoutCampaignReport } from '../../../src/lib/reports/buildScoutCampaignReport';
 import type {
   FinalizationInput,
   InventoryPositionInput,
@@ -338,19 +341,6 @@ function scoutDataset(overrides: Partial<ScoutCampaignDatasetInput> = {}): Scout
   };
 }
 
-function unjoinedScoutDataset(overrides: Partial<ScoutCampaignDatasetInput> = {}): ScoutCampaignDatasetInput {
-  return scoutDataset({
-    isJoinedToUnitCampaign: false,
-    sellerName: null,
-    unitId: null,
-    unitDisplayName: null,
-    unitTimezone: null,
-    unitCampaignId: null,
-    unitCampaignName: null,
-    ...overrides,
-  });
-}
-
 function emptyScoutDataset(): ScoutCampaignDatasetInput {
   return scoutDataset({
     sellerName: null,
@@ -485,17 +475,6 @@ const INVENTORY_EXPORT_HEADERS = [
 ];
 
 const INVENTORY_EXPORT_ROWS = [['prod-1', 'Cookies', 10, 10, 3, 7, 0, 3, 13, 2, 12, 12, 2, 5, 1, 2]];
-
-const SCOUT_SUMMARY_EXPORT_HEADERS = ['Metric', 'Value'];
-
-const SCOUT_SUMMARY_EXPORT_ROWS = [
-  ['Seller', 'Alice'],
-  ['Campaign', 'Fall'],
-  ['Individual Orders', 1],
-  ['Individual Sales', '$15.00'],
-  ['Approved Credits', '$12.00'],
-  ['Combined Total', '$27.00'],
-];
 
 /** Renders the unit panel and returns the refresh spy for click assertions. */
 function renderUnitPanel(
@@ -774,33 +753,32 @@ describe('UnitReportsPanel', () => {
   });
 });
 
-describe('ScoutReportPanel', () => {
+describe('ScoutUnitBreakdown', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('renders the header, the participant-safe chips, and all four tables when joined', () => {
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
+  /** Renders ScoutUnitBreakdown inside a router (the Booth PDF link needs one). */
+  function renderBreakdown(
+    dataset: ScoutCampaignDatasetInput,
+    orders: ScoutOrderInput[] = populatedScoutOrders,
+    showBoothSheetLink = true,
+  ) {
+    const report = buildScoutCampaignReport(dataset, orders);
+    return render(
+      <MemoryRouter>
+        <ScoutUnitBreakdown dataset={dataset} report={report} showBoothSheetLink={showBoothSheetLink} />
+      </MemoryRouter>,
     );
+  }
 
-    expect(screen.getByText('Fall 2026')).toBeInTheDocument();
-    expect(screen.getByTestId('scout-report-generated-at')).toHaveTextContent(`Generated at: ${GENERATED_AT}`);
-    expect(screen.queryByText(/not joined to a Unit Campaign/i)).not.toBeInTheDocument();
-
-    expect(screen.getByText('Individual Sales: $15.00')).toBeInTheDocument();
-    expect(screen.getByText('Approved Show & Sell Credits: $12.00')).toBeInTheDocument();
-    expect(screen.getByText('Combined Total: $27.00')).toBeInTheDocument();
+  it('renders all four participant-safe tables when joined', () => {
+    renderBreakdown(scoutDataset());
 
     const credits = screen.getByRole('table', { name: 'Approved credits' });
     expect(within(credits).getByText('Community center')).toBeInTheDocument();
-    expect(within(credits).getByText('$12.00')).toBeInTheDocument();
-    expect(within(credits).getByText('60')).toBeInTheDocument();
+    // The credit amount shows in the row AND again in the bold reconciled footer.
+    expect(within(credits).getAllByText('$12.00')).toHaveLength(2);
 
     const pending = screen.getByRole('table', { name: 'Pending Show & Sell hours' });
     expect(within(pending).getByText('School gym')).toBeInTheDocument();
@@ -817,30 +795,26 @@ describe('ScoutReportPanel', () => {
   });
 
   it('renders a null or blank commitment slot label as the formatted window, never the raw slot id', () => {
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset({
-          commitments: [
-            commitment({
-              slotId: 'slot-null',
-              slotLabel: null,
-              locationName: 'North hall',
-              startAt: '2026-02-01T09:00:00.000Z',
-              endAt: '2026-02-01T17:00:00.000Z',
-            }),
-            commitment({
-              slotId: 'slot-blank',
-              slotLabel: '   ',
-              locationName: 'South hall',
-              startAt: '2026-02-01T09:00:00.000Z',
-              endAt: '2026-02-01T17:00:00.000Z',
-            }),
-          ],
-        })}
-        orders={[]}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
+    renderBreakdown(
+      scoutDataset({
+        commitments: [
+          commitment({
+            slotId: 'slot-null',
+            slotLabel: null,
+            locationName: 'North hall',
+            startAt: '2026-02-01T09:00:00.000Z',
+            endAt: '2026-02-01T17:00:00.000Z',
+          }),
+          commitment({
+            slotId: 'slot-blank',
+            slotLabel: '   ',
+            locationName: 'South hall',
+            startAt: '2026-02-01T09:00:00.000Z',
+            endAt: '2026-02-01T17:00:00.000Z',
+          }),
+        ],
+      }),
+      [],
     );
 
     const commitments = screen.getByRole('table', { name: 'Event commitments' });
@@ -852,14 +826,7 @@ describe('ScoutReportPanel', () => {
   });
 
   it('keeps the credit table strictly participant-safe: Event, Date, Credit, Minutes only', () => {
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
-    );
+    renderBreakdown(scoutDataset());
 
     const credits = screen.getByRole('table', { name: 'Approved credits' });
     const headers = within(credits).getAllByRole('columnheader');
@@ -867,42 +834,20 @@ describe('ScoutReportPanel', () => {
     expect(screen.queryByText(/fin-1/)).not.toBeInTheDocument();
   });
 
-  it('shows a quiet muted note on an unjoined campaign (never an alert) while still showing the summary and exports', async () => {
-    render(
-      <ScoutReportPanel
-        dataset={unjoinedScoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
-    );
+  it('renders the bold Show & Sell Total footer under the approved credits when there are credits', () => {
+    renderBreakdown(scoutDataset());
 
-    // The unjoined notice is quiet body text, not a role="alert" banner.
-    expect(screen.getByText(/This campaign is not joined to a Unit Campaign yet/i)).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByText('Individual Sales: $15.00')).toBeInTheDocument();
-    expect(screen.getByText('Approved Show & Sell Credits: $12.00')).toBeInTheDocument();
+    const credits = screen.getByRole('table', { name: 'Approved credits' });
+    expect(within(credits).getByText('Show & Sell Total')).toBeInTheDocument();
+  });
 
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId('download-scout-csv'));
-    expect(mocks.downloadTableCsv).toHaveBeenCalledWith(
-      SCOUT_SUMMARY_EXPORT_HEADERS,
-      [
-        ['Seller', ''],
-        ['Campaign', 'Fall'],
-        ['Individual Orders', 1],
-        ['Individual Sales', '$15.00'],
-        ['Approved Credits', '$12.00'],
-        ['Combined Total', '$27.00'],
-      ],
-      'Fall-2026-scout-summary.csv',
-    );
+  it('omits the credit footer when there are no approved credits', () => {
+    renderBreakdown(emptyScoutDataset(), []);
+    expect(screen.queryByText('Show & Sell Total')).not.toBeInTheDocument();
   });
 
   it('shows every quiet empty state with its section heading, zero alert banners, and no .ics buttons', () => {
-    render(
-      <ScoutReportPanel dataset={emptyScoutDataset()} orders={[]} generatedAt={GENERATED_AT} onRefresh={vi.fn()} />,
-    );
+    renderBreakdown(emptyScoutDataset(), []);
 
     // Each section keeps its heading above the muted note — no info banners.
     expect(screen.getByText('Approved credits')).toBeInTheDocument();
@@ -913,71 +858,19 @@ describe('ScoutReportPanel', () => {
     expect(screen.getByText('No event commitments yet.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('button', { name: /^Download \.ics/ })).toHaveLength(0);
-    expect(screen.getByText('Individual Sales: $0.00')).toBeInTheDocument();
-    expect(screen.getByText('Approved Show & Sell Credits: $0.00')).toBeInTheDocument();
-    expect(screen.getByText('Combined Total: $0.00')).toBeInTheDocument();
-  });
-
-  it('wires the Refresh button', async () => {
-    const onRefresh = vi.fn();
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={onRefresh}
-      />,
-    );
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(onRefresh).toHaveBeenCalledTimes(1);
-  });
-
-  it('downloads the summary sheet as CSV and every sheet as XLSX', async () => {
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
-    );
-
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId('download-scout-csv'));
-    expect(mocks.downloadTableCsv).toHaveBeenCalledWith(
-      SCOUT_SUMMARY_EXPORT_HEADERS,
-      SCOUT_SUMMARY_EXPORT_ROWS,
-      'Fall-2026-scout-summary.csv',
-    );
-
-    await user.click(screen.getByTestId('download-scout-xlsx'));
-    expect(mocks.downloadWorkbookXlsx).toHaveBeenCalledWith(expect.any(Array), 'Fall-2026-scout-report.xlsx');
-    expect(lastXlsxSheets().map((sheet) => sheet.name)).toEqual([
-      'Scout Campaign Summary',
-      'Approved Credits',
-      'Pending Show & Sell',
-      'Custody Scopes',
-      'Commitments',
-    ]);
   });
 
   it('downloads one .ics calendar file per commitment with the scout-safe payload', async () => {
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
-    );
+    renderBreakdown(scoutDataset());
 
     const user = userEvent.setup();
     expect(screen.getAllByRole('button', { name: /^Download \.ics for / })).toHaveLength(2);
+    // The buttons' slot identity is the table row's OWN slot cell
+    // (commitmentSlotCell): the null-label commitment's aria-label carries the
+    // formatted window, never a bare start timestamp.
     const buttons = [
       screen.getByRole('button', { name: 'Download .ics for Community center (Morning shift)' }),
-      screen.getByRole('button', { name: 'Download .ics for School gym (Feb 1, 2026, 3:00 AM CST)' }),
+      screen.getByRole('button', { name: 'Download .ics for School gym (Feb 1, 2026, 3:00 AM – 11:00 AM)' }),
     ];
 
     await user.click(buttons[0]);
@@ -1013,53 +906,28 @@ describe('ScoutReportPanel', () => {
     });
   });
 
-  it('links every .ics download to the booth sales sheet via boothSheetUrl', async () => {
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
-    );
+  it('groups the .ics and Booth PDF actions per commitment and links the booth sheet via one path source', () => {
+    renderBreakdown(scoutDataset());
 
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: 'Download .ics for Community center (Morning shift)' }));
-    expect(mocks.downloadSignupIcs).toHaveBeenCalledWith(
-      expect.objectContaining({
-        showAndSellId: 'event-1',
-        boothSheetUrl: `${window.location.origin}/show-sells/event-1/booth-sheet`,
-      }),
-    );
+    // Every commitment renders its .ics download AND its Booth PDF link together.
+    expect(screen.getAllByRole('button', { name: /^Download \.ics for / })).toHaveLength(2);
+    expect(screen.getAllByRole('link', { name: /^Booth PDF for / })).toHaveLength(2);
 
-    await user.click(screen.getByRole('button', { name: 'Download .ics for School gym (Feb 1, 2026, 3:00 AM CST)' }));
-    expect(mocks.downloadSignupIcs).toHaveBeenCalledWith(
-      expect.objectContaining({
-        showAndSellId: 'event-2',
-        boothSheetUrl: `${window.location.origin}/show-sells/event-2/booth-sheet`,
-      }),
-    );
-
-    // Both invite URLs resolve to the clean booth-sheet route for their own
-    // event — never a bare origin, query string, or PDF-only path.
-    const inputs = mocks.downloadSignupIcs.mock.calls.map(
-      ([input]) => input as { showAndSellId: string; boothSheetUrl: string },
-    );
-    expect(inputs).toHaveLength(2);
-    expect(inputs.every(({ showAndSellId, boothSheetUrl }) => boothSheetUrl.endsWith(`/show-sells/${showAndSellId}/booth-sheet`))).toBe(
-      true,
-    );
+    // The Booth PDF links are accessible by location + the table row's slot
+    // cell (commitmentSlotCell — label or formatted window, never a bare
+    // timestamp) and point at the buildBoothSheetPath deep-link view — never a
+    // bare origin or PDF-only path.
+    expect(screen.getByRole('link', { name: 'Booth PDF for Community center (Morning shift)' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'Booth PDF for School gym (Feb 1, 2026, 3:00 AM – 11:00 AM)' }),
+    ).toBeInTheDocument();
+    const boothLinks = screen.getAllByRole('link', { name: /^Booth PDF for / });
+    expect(boothLinks[0].getAttribute('href')).toContain('/show-sells/event-1/booth-sheet');
+    expect(boothLinks[1].getAttribute('href')).toContain('/show-sells/event-2/booth-sheet');
   });
 
   it('formats credit, pending, and commitment timestamps in dataset.unitTimezone, falling back to UTC', () => {
-    const { rerender } = render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
-    );
+    const { rerender } = renderBreakdown(scoutDataset());
 
     const credits = screen.getByRole('table', { name: 'Approved credits' });
     const commitments = screen.getByRole('table', { name: 'Event commitments' });
@@ -1069,58 +937,42 @@ describe('ScoutReportPanel', () => {
     expect(screen.queryByText('2026-01-01T09:00:00.000Z')).not.toBeInTheDocument();
 
     rerender(
-      <ScoutReportPanel
-        dataset={scoutDataset({ unitTimezone: null })}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
+      <MemoryRouter>
+        <ScoutUnitBreakdown
+          dataset={scoutDataset({ unitTimezone: null })}
+          report={buildScoutCampaignReport(scoutDataset({ unitTimezone: null }), populatedScoutOrders)}
+          showBoothSheetLink
+        />
+      </MemoryRouter>,
     );
 
     expect(within(screen.getByRole('table', { name: 'Approved credits' })).getByText('Jan 1, 2026, 9:00 AM UTC')).toBeInTheDocument();
     expect(within(screen.getByRole('table', { name: 'Event commitments' })).getByText('Jan 1, 2026, 5:00 PM UTC')).toBeInTheDocument();
   });
 
-  it('catches XLSX export rejections cleanly on Download XLSX', async () => {
-    mocks.downloadWorkbookXlsx.mockRejectedValueOnce(new Error('Scout XLSX failed'));
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset()}
-        orders={populatedScoutOrders}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
-    );
-
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId('download-scout-xlsx'));
-    expect(await screen.findByTestId('scout-xlsx-export-error')).toHaveTextContent('Scout XLSX failed');
-  });
-
   it('gives multiple commitments at the same location unique .ics button aria-labels', () => {
-    render(
-      <ScoutReportPanel
-        dataset={scoutDataset({
-          commitments: [
-            commitment({ slotId: 'slot-a', slotLabel: 'Morning shift', locationName: 'Community center' }),
-            commitment({
-              slotId: 'slot-b',
-              slotLabel: null,
-              locationName: 'Community center',
-              startAt: '2026-01-01T14:00:00.000Z',
-              endAt: '2026-01-01T16:00:00.000Z',
-            }),
-          ],
-        })}
-        orders={[]}
-        generatedAt={GENERATED_AT}
-        onRefresh={vi.fn()}
-      />,
+    renderBreakdown(
+      scoutDataset({
+        commitments: [
+          commitment({ slotId: 'slot-a', slotLabel: 'Morning shift', locationName: 'Community center' }),
+          commitment({
+            slotId: 'slot-b',
+            slotLabel: null,
+            locationName: 'Community center',
+            startAt: '2026-01-01T14:00:00.000Z',
+            endAt: '2026-01-01T16:00:00.000Z',
+          }),
+        ],
+      }),
+      [],
     );
 
     expect(screen.getByRole('button', { name: 'Download .ics for Community center (Morning shift)' })).toBeInTheDocument();
+    // The blank-label commitment's button carries the SAME formatted window
+    // the table row shows (8:00–10:00 AM in the commitment's zone), not a
+    // bare start timestamp.
     expect(
-      screen.getByRole('button', { name: 'Download .ics for Community center (Jan 1, 2026, 8:00 AM CST)' }),
+      screen.getByRole('button', { name: 'Download .ics for Community center (Jan 1, 2026, 8:00 AM – 10:00 AM)' }),
     ).toBeInTheDocument();
   });
 });

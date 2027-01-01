@@ -26,7 +26,15 @@ vi.stubGlobal('document', {
     removeChild: vi.fn(),
   },
 });
-import { downloadAsCSV, downloadAsXLSX, sanitizeReportValue } from '../src/lib/reportExport';
+import {
+  downloadAsCSV,
+  downloadAsXLSX,
+  sanitizeReportValue,
+  buildOrdersWorkbookSheet,
+  buildCsvContent,
+  downloadTableCsv,
+  downloadWorkbookXlsx,
+} from '../src/lib/reportExport';
 
 const mockOrder = {
   orderId: 'order-1',
@@ -350,6 +358,138 @@ describe('reportExport utilities', () => {
       expect(sanitizeReportValue('@SUM(A:A)')).toBe("'@SUM(A:A)");
       expect(sanitizeReportValue('\t= injection')).toBe("'\t= injection");
       expect(sanitizeReportValue('\r= injection')).toBe("'\r= injection");
+    });
+  });
+
+  describe('buildOrdersWorkbookSheet', () => {
+    it('builds the Orders sheet with the Name/Phone/Address/products/Total columns', () => {
+      const sheet = buildOrdersWorkbookSheet([mockOrder, mockOrder2]);
+      expect(sheet.name).toBe('Orders');
+      // Products are sorted alphabetically across every order: Butter Corn before Caramel Corn.
+      expect(sheet.headers).toEqual(['Name', 'Phone', 'Address', 'Butter Corn', 'Caramel Corn', 'Total']);
+    });
+
+    it('handles empty orders (header row only, no data rows)', () => {
+      const sheet = buildOrdersWorkbookSheet([]);
+      expect(sheet.name).toBe('Orders');
+      expect(sheet.headers).toEqual(['Name', 'Phone', 'Address', 'Total']);
+      expect(sheet.rows).toEqual([]);
+    });
+
+    it('formats phone numbers and addresses exactly like the CSV/XLSX exports', () => {
+      const order = { ...mockOrder, customerPhone: '5550100123' };
+      const [row] = buildOrdersWorkbookSheet([order]).rows;
+      expect(row[0]).toBe('John Doe');
+      expect(row[1]).toBe('(555) 010-0123');
+      expect(row[2]).toBe('123 Main St, Springfield IL 62701');
+      // Caramel Corn 5, Butter Corn 3, Total via formatCents.
+      expect(row[3]).toBe(3);
+      expect(row[4]).toBe(5);
+      expect(row[5]).toBe('$48.00');
+    });
+
+    it('leaves empty cells for products an order does not carry', () => {
+      const sheet = buildOrdersWorkbookSheet([mockOrder, mockOrder2]);
+      const janeRow = sheet.rows[1];
+      // Jane only carries Caramel Corn: the Butter Corn column renders as an empty string.
+      expect(janeRow).toEqual(['Jane Smith', '555-0101', '456 Oak Ave, Springfield IL 62702', '', 2, '$12.00']);
+    });
+
+    it('aggregates quantities for products named like Object.prototype members without reading them', () => {
+      // A plain-object accumulator would read Object.prototype.toString /
+      // .constructor for these product names; the Map accumulator cannot.
+      const prototypeNameOrder = {
+        ...mockOrder,
+        lineItems: [
+          { productId: 'p1', productName: 'toString', quantity: 2, pricePerUnitCents: 100, subtotalCents: 200 },
+          { productId: 'p2', productName: 'constructor', quantity: 3, pricePerUnitCents: 100, subtotalCents: 300 },
+          { productId: 'p1', productName: 'toString', quantity: 4, pricePerUnitCents: 100, subtotalCents: 400 },
+        ],
+        totalAmountCents: 900,
+      };
+      const sheet = buildOrdersWorkbookSheet([prototypeNameOrder]);
+      // Sorted alphabetically: constructor before toString.
+      expect(sheet.headers).toEqual(['Name', 'Phone', 'Address', 'constructor', 'toString', 'Total']);
+      const [row] = sheet.rows;
+      // constructor 3; toString 2 + 4 = 6 (never the inherited Object.prototype member).
+      expect(row[3]).toBe(3);
+      expect(row[4]).toBe(6);
+    });
+
+    it('neutralizes formula payloads exactly once through downloadWorkbookXlsx', async () => {
+      const originalAoaToSheet = XLSX.utils.aoa_to_sheet;
+      let capturedRows: (string | number)[][] = [];
+      vi.spyOn(XLSX.utils, 'aoa_to_sheet').mockImplementation((rows) => {
+        capturedRows = rows as (string | number)[][];
+        return originalAoaToSheet(rows);
+      });
+      const formulaOrder = {
+        ...mockOrder,
+        customerName: '=SUM(A1)',
+        customerPhone: '+123',
+        customerAddress: { street: '@SUM(A:A)', city: 'Springfield', state: 'IL', zipCode: '62701' },
+      };
+      await downloadWorkbookXlsx([buildOrdersWorkbookSheet([formulaOrder])], 'formula-test.xlsx');
+      const dataRow = capturedRows[1];
+      // Each trigger cell carries exactly one neutralizing leading apostrophe.
+      expect(dataRow[0]).toBe("'=SUM(A1)");
+      expect(dataRow[1]).toBe("'+123");
+      expect(dataRow[2]).toBe("'@SUM(A:A), Springfield IL 62701");
+      expect(dataRow[0]).not.toMatch(/^''/);
+    });
+
+    it('does not double-escape values that already carry the neutralizing apostrophe', async () => {
+      const originalAoaToSheet = XLSX.utils.aoa_to_sheet;
+      let capturedRows: (string | number)[][] = [];
+      vi.spyOn(XLSX.utils, 'aoa_to_sheet').mockImplementation((rows) => {
+        capturedRows = rows as (string | number)[][];
+        return originalAoaToSheet(rows);
+      });
+      const preEscapedOrder = { ...mockOrder, customerName: "'=SUM(A1)" };
+      await downloadWorkbookXlsx([buildOrdersWorkbookSheet([preEscapedOrder])], 'pre-escaped.xlsx');
+      // sanitizeReportValue never matches a leading apostrophe, so the cell keeps exactly one.
+      expect(capturedRows[1][0]).toBe("'=SUM(A1)");
+    });
+  });
+
+  describe('buildCsvContent', () => {
+    it('sanitizes formula triggers, quotes every cell, and joins rows with newlines', () => {
+      // Every cell is wrapped in double-quotes (escapeCsvCell), formula
+      // triggers carry exactly one neutralizing apostrophe, embedded quotes
+      // are doubled, and the document has no trailing newline.
+      expect(buildCsvContent(['Name', 'Total'], [['=SUM(A1)', 5], ['O"Brien', 10]])).toBe(
+        '"Name","Total"\n"\'=SUM(A1)","5"\n"O""Brien","10"',
+      );
+    });
+
+    it('builds the header row alone for zero data rows', () => {
+      expect(buildCsvContent(['A', 'B'], [])).toBe('"A","B"');
+    });
+  });
+
+  describe('downloadTableCsv', () => {
+    it('downloads the sanitized table through the browser download flow', () => {
+      // triggerBrowserDownload is exercised through the stubbed document/URL
+      // globals; the assertion is that the sanitized pipeline never throws.
+      expect(() => downloadTableCsv(['Name'], [['=1+1']], 'table.csv')).not.toThrow();
+    });
+  });
+
+  describe('downloadWorkbookXlsx sheet naming', () => {
+    it('falls back to Sheet1, deduplicates with numeric suffixes, strips invalid characters, and clamps to 31', async () => {
+      await downloadWorkbookXlsx(
+        [
+          { name: '***', headers: ['a'], rows: [['1']] },
+          { name: '***', headers: ['b'], rows: [['2']] },
+          { name: 'x'.repeat(40), headers: ['c'], rows: [['3']] },
+          { name: 'Cost:Tax/Fee', headers: ['d'], rows: [['4']] },
+        ],
+        'names.xlsx',
+      );
+      const call = vi.mocked(XLSX.writeFile).mock.calls.at(-1);
+      const workbook = call?.[0] as XLSX.WorkBook;
+      expect(workbook.SheetNames).toEqual(['Sheet1', 'Sheet1 (2)', 'x'.repeat(31), 'CostTaxFee']);
+      expect(call?.[1]).toBe('names.xlsx');
     });
   });
 

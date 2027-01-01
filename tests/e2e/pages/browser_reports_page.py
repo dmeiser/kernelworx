@@ -1,22 +1,22 @@
-"""Browser reports page object — the Slice 6A ``/campaign-reports`` surface.
+"""Browser reports page object — the two report surfaces of the reports reorg.
 
-Covers the two report modes the page offers and the exports they pin:
+Covers the two report surfaces and the exports they pin:
 
-* **Unit mode** (``report-mode-tab-unit``) — the unit admin's three report
-  tabs (``UnitReportsPanel.tsx``): Show & Sell, Seller Report, and
-  Inventory & Council Needs, each with its CSV/XLSX download buttons and
-  the council-need basis chip.
-* **Scout mode** (``report-mode-tab-scout``) — the participant-safe Scout
-  Campaign report (``ScoutReportPanel.tsx``): summary chips, the
-  approved-credits table (zero finalization identifiers), and the summary
-  CSV / five-sheet workbook exports.
+* **Unit reports** (``/units/:unitId/reports[/:unitCampaignId]``) — the unit
+  admin's three report tabs (``UnitReportsPanel.tsx`` via
+  ``UnitReportsSection.tsx``): Show & Sell, Seller Report, and Inventory &
+  Council Needs, each with its CSV/XLSX download buttons and the
+  council-need basis chip.  The campaign segment is the unit campaign's
+  bare UUID (the page re-composes the ``UC#`` composite internally), so
+  the URL never carries ``UC%23``.
+* **Scout report** (``/scouts/:profileId/campaigns/:campaignId/reports``) —
+  the participant-safe Scout Campaign report (``ReportsPage.tsx``): the
+  summary KPI cards and chips, the Customer Orders table (who ordered
+  what), the Unit Show & Sell Breakdown tables (zero finalization
+  identifiers), and the summary CSV / six-sheet workbook exports.
 
-The route takes the unit campaign's ids as clean path segments
-(``/campaign-reports/unit/:unitId/:unitCampaignId`` — the bare campaign UUID
-last, zero query strings); :meth:`goto` builds that URL.  Every selector here
-is a ``data-testid`` pinned by the Slice 6A
-contract — the frontend wiring that renders them lands separately, so the
-suite is written against the contract, not the current page.
+Every selector here is a ``data-testid`` or table ``aria-label`` pinned by
+the reports contract — the suite asserts the contract's shapes.
 
 The XLSX parsers are stdlib-only (``zipfile`` + ``xml.etree.ElementTree``):
 the community ``xlsx`` writer emits ``t="str"`` cells (text in ``<v>``),
@@ -38,27 +38,16 @@ from .base_page import BasePage
 
 
 class BrowserReportsPage(BasePage):
-    """Page object for the ``/campaign-reports`` route (Slice 6A).
+    """Page object for the unit-reports and scout-report routes.
 
-    Drives the page-level mode tabs, the three unit report tabs,
-    the council-need basis chip, the generation timestamps, and every pinned
-    export button; :meth:`download` captures one export through
-    ``page.expect_download()`` and saves it under the caller's path.
-
-    Scout-mode caveat: the scout dataset query keys off the seller campaign,
-    and the unit-mode URL pins only the unit/unit-campaign selection
-    (``/campaign-reports/unit/:unitId/:unitCampaignId``) — scout mode
-    therefore picks the seller profile (:meth:`select_seller_profile`; the
-    page auto-selects the first profile otherwise) and then the seller
-    campaign (:meth:`select_campaign`) through the page's two selectors
-    after :meth:`switch_to_scout_mode`.
+    Drives the three unit report tabs, the council-need basis chip, the
+    generation timestamp, and every pinned export button; :meth:`download`
+    captures one export through ``page.expect_download()`` and saves it
+    under the caller's path.  The unit surface is reached through
+    :meth:`goto` (the route pins the unit + campaign selection as clean
+    path segments) and the scout surface through :meth:`goto_scout_report`
+    (the route pins the profile + campaign selection — no in-page pickers).
     """
-
-    PATH: str = "/campaign-reports"
-
-    # Mode tabs (page-level).
-    _MODE_TAB_UNIT: str = "report-mode-tab-unit"
-    _MODE_TAB_SCOUT: str = "report-mode-tab-scout"
 
     # Unit report tabs (UnitReportsPanel); the tab names double as the
     # ``unit-report-tab-<name>`` testid suffixes.
@@ -69,9 +58,8 @@ class BrowserReportsPage(BasePage):
     # Council-need basis chip (Inventory & Council Needs tab).
     _BASIS_CHIP: str = "council-need-basis-chip"
 
-    # Generation timestamps (unit header bar / scout header bar).
+    # Generation timestamp (the unit report header bar).
     _GENERATED_AT: str = "report-generated-at"
-    _SCOUT_GENERATED_AT: str = "scout-report-generated-at"
 
     # Export buttons (pinned test ids).
     _DL_SHOW_SELL_CSV: str = "download-show-sell-csv"
@@ -95,29 +83,47 @@ class BrowserReportsPage(BasePage):
     # Navigation
     # ------------------------------------------------------------------
 
-    def goto(self, unit_id: str = "", unit_campaign_id: str = "") -> None:
-        """Navigate to ``/campaign-reports`` and wait for the page to load.
+    def goto(self, unit_id: str, unit_campaign_id: str = "") -> None:
+        """Navigate to the unit-reports route and wait for the page to load.
 
-        The unit-mode selection rides the clean path
-        (``/campaign-reports/unit/:unitId/:unitCampaignId`` — zero query
-        strings), with the unit campaign's BARE UUID in the last segment (the
-        page re-composes the ``UC#`` composite internally, so the URL never
-        carries ``UC%23``).  Both ids are URL-encoded; when either is absent
-        the bare ``/campaign-reports`` route is used and the page
-        auto-selects.
+        The selection rides clean path segments (zero query strings):
+        ``/units/:unitId/reports/:unitCampaignId`` carries the unit
+        campaign's BARE UUID in the last segment (the page re-composes the
+        ``UC#`` composite internally, so the URL never carries ``UC%23``);
+        with only ``unit_id`` the campaign-less ``/units/:unitId/reports``
+        route is used and the page picks the campaign deterministically.
+        Both ids are URL-encoded.
 
         Args:
-            unit_id: The unit's id (pre-selects the unit-mode dataset).
+            unit_id: The unit's id (the route's ``unitId`` param).
             unit_campaign_id: The unit campaign's id — bare UUID or ``UC#``
-                composite; the bare UUID segment is used (unit-mode selector).
+                composite; the bare UUID segment is used.
         """
-        path = self.PATH
-        if unit_id and unit_campaign_id:
-            enc_unit = urllib.parse.quote(unit_id, safe="")
+        enc_unit = urllib.parse.quote(unit_id, safe="")
+        path = f"/units/{enc_unit}/reports"
+        if unit_campaign_id:
             bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
             enc_campaign = urllib.parse.quote(bare_campaign, safe="")
-            path = f"{self.PATH}/unit/{enc_unit}/{enc_campaign}"
+            path = f"{path}/{enc_campaign}"
         self.navigate(path)
+        self.wait_for_loading()
+
+    def goto_scout_report(self, profile_id: str, campaign_id: str) -> None:
+        """Navigate to the scout campaign report and wait for the page to load.
+
+        ``/scouts/:profileId/campaigns/:campaignId/reports`` — the route
+        pins the seller profile + campaign selection as clean path segments
+        (no in-page pickers).  Both ids may arrive in bare or
+        ``PROFILE#``/``CAMPAIGN#``-prefixed spelling; the bare id is the URL
+        segment.  Both are URL-encoded.
+
+        Args:
+            profile_id: The seller profile's id.
+            campaign_id: The seller campaign's id.
+        """
+        enc_profile = urllib.parse.quote(profile_id.rsplit("#", 1)[-1], safe="")
+        enc_campaign = urllib.parse.quote(campaign_id.rsplit("#", 1)[-1], safe="")
+        self.navigate(f"/scouts/{enc_profile}/campaigns/{enc_campaign}/reports")
         self.wait_for_loading()
 
     def _click_testid(self, test_id: str) -> None:
@@ -130,14 +136,6 @@ class BrowserReportsPage(BasePage):
         expect(locator).to_be_visible(timeout=self._ROW_TIMEOUT_MS)
         locator.click()
         self.wait_for_loading()
-
-    def switch_to_unit_mode(self) -> None:
-        """Click the *unit* report-mode tab."""
-        self._click_testid(self._MODE_TAB_UNIT)
-
-    def switch_to_scout_mode(self) -> None:
-        """Click the *scout* report-mode tab."""
-        self._click_testid(self._MODE_TAB_SCOUT)
 
     def switch_to_unit_tab(self, tab: str) -> None:
         """Click one of the three unit report tabs.
@@ -152,54 +150,6 @@ class BrowserReportsPage(BasePage):
         """Click the header bar's *Refresh* button and wait for the refetch."""
         self.get_by_role_button("Refresh").click()
         self.wait_for_loading()
-
-    def _pick_option(self, combobox_label: str, name: str, timeout: int = 10_000) -> None:
-        """Open the *combobox_label* select and click the option matching *name*.
-
-        The option is matched by visible text rather than value, so *name*
-        must be unique among the options for the match to be deterministic.
-
-        Args:
-            combobox_label: The select's accessible name (its MUI label).
-            name: The option label's substring to select.
-            timeout: Maximum wait in milliseconds for the option to appear.
-        """
-        combobox = self.page.get_by_role("combobox", name=combobox_label)
-        expect(combobox).to_be_visible(timeout=self._ROW_TIMEOUT_MS)
-        combobox.click()
-        listbox = self.page.get_by_role("listbox")
-        expect(listbox).to_be_visible(timeout=5_000)
-        option = listbox.locator('[role="option"]').filter(has_text=name)
-        expect(option.first).to_be_visible(timeout=timeout)
-        option.first.click()
-        expect(listbox).to_be_hidden(timeout=5_000)
-        self.wait_for_loading()
-
-    def select_seller_profile(self, name: str) -> None:
-        """Select the seller profile named *name* (scout mode's first selector).
-
-        Scout mode auto-selects the first profile, which on a shared stack
-        is rarely this story's scout — the profile must be picked explicitly
-        so the campaign selector lists ITS campaigns.
-
-        Args:
-            name: The profile's seller name (the option label is exact).
-        """
-        self._pick_option("Seller Profile", name)
-
-    def select_campaign(self, name: str) -> None:
-        """Select the seller campaign named *name* (scout mode's campaign picker).
-
-        The scout dataset query keys off the seller campaign, and the route
-        URL pins only ``unitId``/``unitCampaignId`` — scout mode therefore
-        picks the campaign through this picker after
-        :meth:`select_seller_profile` (the option label appends the year,
-        matched as a substring).
-
-        Args:
-            name: Campaign name to select; must be unique among the options.
-        """
-        self._pick_option("Campaign", name)
 
     # ------------------------------------------------------------------
     # State queries
@@ -220,14 +170,6 @@ class BrowserReportsPage(BasePage):
             The header's inner text (``Generated at: <timestamp>``).
         """
         return self.page.locator(f'[data-testid="{self._GENERATED_AT}"]').first.inner_text()
-
-    def scout_generated_at_text(self) -> str:
-        """Return the scout report header's *Generated at* line.
-
-        Returns:
-            The header's inner text (``Generated at: <timestamp>``).
-        """
-        return self.page.locator(f'[data-testid="{self._SCOUT_GENERATED_AT}"]').first.inner_text()
 
     def display_table(self, aria_label: str) -> Locator:
         """Return the report table carrying the MUI *aria_label*.

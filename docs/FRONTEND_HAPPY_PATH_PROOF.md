@@ -104,14 +104,14 @@ for cleanup). The CI equivalent runs inside
 | `tests/e2e/utils/proof_evidence.py` | Named per-flow screenshot capture + `evidence.jsonl` manifest (`E2E_PROOF_ARTIFACTS` root). Captures settle first (spinners + MUI dialog opacity + two RAFs, capped), modals capture the viewport, the fixed DevFooter is hidden for full-page shots and restored in a `finally`; manifest URLs are secret-redacted. Capture failures are logged, never raised — evidence must not mask assertions. |
 | `tests/e2e/utils/proof_seed.py` | Deterministic seeding for the proof world (catalog → unit → unit campaign → opening receipt → **ACTIVE** Show & Sell event). The ACTIVE event exploits the product rule that neither client nor server validation requires a future start (`validate_event_window` only requires `start < end`), with the window opening 5 minutes in the past so server clock skew cannot demote it to SCHEDULED. |
 | `tests/e2e/proof_registry.py` | The flow/route inventory (machine-readable twin of this doc). |
-| `tests/e2e/test_proof_route_reachability.py` | 23 tests: every route renders for its auth class — signature element, no ErrorBoundary/RouteErrorBoundary fallback, no silent `/login` bounce, catch-all redirect — each with an always-on evidence screenshot. |
+| `tests/e2e/test_proof_route_reachability.py` | 22 tests: every route renders for its auth class — signature element, no ErrorBoundary/RouteErrorBoundary fallback, no silent `/login` bounce, catch-all redirect — each with an always-on evidence screenshot. |
 | `tests/e2e/test_proof_controls_actionable.py` | 10 tests: actionability proof for the reported control defects (inventory actions, Add Slot on ACTIVE, Accept Invite modes, Write/Generate Invite, unit-join QR, join-without-campaign), desktop + mobile where the defect class demands it. |
 | `tests/e2e/test_proof_layout_no_overlap.py` | 9 tests: bounding-box non-overlap for the reported label/action collisions (inventory row actions, event-card datetime line vs chips/actions, event-header window subtitle vs chip/actions), desktop + mobile, plus long-text stress pairs for the event card and header (94-char location + all-day single-day window). |
 | `tests/unit/test_frontend_proof_registry.py` | Offline drift guards: the registry's route inventory must match the `path="..."` declarations parsed out of `AuthedRoutes.tsx`, `App.tsx`, and `CampaignLayout.tsx` **in both directions**, plus registry-internal consistency (unique ids, valid statuses incl. `optional`, `new` ⇒ `test_proof_*` backing **or the six parent-authorized remediation smoke files — self-validating against staleness**, every flow mapped, every mapped node resolving under **exact matcher semantics** — no prefix absorption, every `Route.covered_by` token a real flow id and agreeing with `Flow.routes` in **both directions**, every real route except the catch-all claimed by a **non-reachability** flow, every mapped test smoke-marked) and **reverse closure: every `@pytest.mark.smoke` e2e test must be claimed by ≥1 flow**, so no smoke test can escape the matrix. Also asserts **Appendix A of this doc matches the registry row-for-row** (generated-appendix drift). |
 | `scripts/run_frontend_proof.sh` + `scripts/emit_frontend_proof_summary.py` | The repeatable evidence command and the JUnit→per-flow summarizer. `--strict` (full runs) exits 2 on any FAIL/NO-RUN flow, any Unmapped testcase, **or any skipped testcase in a `NEVER_SKIP_FLOWS` flow — tally-based, so a partial skip (one pass + one skip, which aggregates PASS) also fails**; `--no-strict` (narrowed runs) skips the gate; a malformed registry mapping exits 1 before any flow is evaluated. |
 | `Makefile` | `test-e2e-proof` target. |
 
-## 3. Route inventory (46 routes)
+## 3. Route inventory (48 routes)
 
 Every route declared by the shipped router. The drift guard (§2.4) fails if a
 route ships without a row here or a row outlives its route.
@@ -135,13 +135,15 @@ route ships without a row here or a row outlives its route.
 | `/account/settings` | cognito | FLOW-USER-SETTINGS, FLOW-AUTH-06 (password change), reachability |
 | `/catalogs` | cognito | FLOW-CATALOGS-01, reachability |
 | `/catalogs/:catalogId/preview` | cognito | FLOW-CATALOGS-09, reachability |
-| `/campaign-reports` | cognito | FLOW-REPORTS (render-level), reachability |
-| `/campaign-reports/:mode` | cognito | FLOW-REPORTS, FLOW-SS-10 |
-| `/campaign-reports/unit/:unitId/:unitCampaignId` | cognito | FLOW-REPORTS, FLOW-SS-10 |
+| `/campaign-reports` | cognito | FLOW-REPORTS (legacy bookmark redirect → `/units/:unitId/reports/:unitCampaignId`, or `/units`/`/scouts` from query-string spellings) |
+| `/campaign-reports/scout` | cognito | FLOW-REPORTS (legacy redirect → `/scouts`) |
+| `/campaign-reports/:mode` | cognito | FLOW-REPORTS (legacy redirect → `/units`) |
+| `/campaign-reports/unit/:unitId/:unitCampaignId` | cognito | FLOW-REPORTS (legacy redirect → `/units/:unitId/reports/:unitCampaignId`) |
 | `/payment-methods` | cognito | FLOW-PAYMENTS, reachability |
 | `/units` | cognito | FLOW-UNITS-01, reachability |
 | `/units/:unitId` | cognito | FLOW-UNITS-02/03/04/08/09/12/15, FLOW-INVENTORY-01, FLOW-PROOF-SEED, FLOW-SS-01, FLOW-UNIT-PAYMENTS (seeded) |
 | `/units/:unitId/:tab` | cognito | FLOW-INVENTORY-01, FLOW-PROOF-SEED, FLOW-SS-01, FLOW-UNIT-PAYMENTS, FLOW-UNITS-03, FLOW-UNITS-04, FLOW-UNITS-09, FLOW-UNITS-12, FLOW-UNITS-15 (the tab-switching unit flows, seeded steps included) |
+| `/units/:unitId/reports/:unitCampaignId` | cognito | FLOW-REPORTS, FLOW-SS-10 (the unit-scoped Reports tab — the retired CampaignReportsPage's unit mode; bare campaign UUID segment) |
 | `/units/:unitId/campaigns/:unitCampaignId` | cognito | FLOW-CONTROLS, FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-INVENTORY-04..12, FLOW-SS-10, FLOW-SS-12, FLOW-SS-14, FLOW-UNIT-STOCK (seeded) |
 | `/units/:unitId/campaigns/:unitCampaignId/:tab` | cognito | FLOW-CONTROLS, FLOW-INVENTORY-04..08, FLOW-INVENTORY-10..12, FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-SS-14, FLOW-UNIT-STOCK (the tab-switching unit-campaign flows, seeded steps included; FLOW-INVENTORY-09 operates on the unit Settings tab only) |
 | `/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId` | cognito | FLOW-SS-03/04/05/06/07/08/09, FLOW-SS-11, FLOW-SS-13, FLOW-SS-14 |
@@ -168,11 +170,13 @@ registry marks them `FLOW-PUBLIC-ORDERS` only.
 
 A `reachability` token in the table above means
 `test_proof_route_reachability.py` visits the route — it visits exactly the
-23 routes `REACHABILITY_PROOF_ROUTES` lists (`tests/e2e/proof_registry.py`),
+22 routes `REACHABILITY_PROOF_ROUTES` lists (`tests/e2e/proof_registry.py`),
 and the registry gives `FLOW-PROOF-ROUTES` no other claim. The manage page,
 the wildcard campaign parent, the seeded unit/unit-campaign surfaces, the
 show-sell detail routes (the event detail view and its booth-sheet deep
-link), and every tab-segment/param variant (the `:tab`,
+link), the legacy `/campaign-reports*` redirect family (they render no page
+of their own — they redirect into `/units` and `/scouts`), and every
+tab-segment/param variant (the `:tab`,
 `:mode`, and `:code` routes — legacy query-string spellings redirect into
 them) therefore carry business-depth claimants only (no `reachability`
 token) — exactly the claimants the registry's `covered_by` data lists for
@@ -250,7 +254,7 @@ business assertions live in sibling flows as noted.
 | `test_smoke_settings.py::test_settings_page_loads` | Renders `/settings` only | Reachability evidence; `/settings` has no write surface beyond FLOW-USER-SETTINGS |
 | `test_smoke_home.py::test_home_page_loads` | Renders `/home` only | Quick-action navigation tests (deep) in same file; reachability |
 | `test_smoke_admin.py::test_admin_page_loads`, `::test_admin_system_info_tab_loads` | Tab renders only | Users-search + managed-catalog CRUD tests (deep) in same file; reachability |
-| `test_smoke_reports.py::test_campaign_reports_tab_loads` | Tab renders only | `/campaign-reports` remains render-level proven; report **content** is proven deep by `test_smoke_browser_reports.py` (CSV/XLSX assertions) |
+| `test_smoke_reports.py::test_campaign_reports_tab_loads` | Tab renders only | The campaign Reports tab (`/scouts/:profileId/campaigns/:campaignId/reports`) remains render-level proven; report **content** is proven deep by `test_smoke_browser_reports.py` (CSV/XLSX assertions) |
 | `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Request-half proof (new) | Code-sent confirmation state asserted in-browser; the placeholder it replaces was skipped render-only (#117). Reset COMPLETION stays blocked (§9-B3 — it needs an inbox the harness cannot read); the FLOW-AUTH-06 password change the old placeholder covered is now browser-proven by `test_smoke_pass_change.py` on a per-run throwaway user (§9-B3) |
 | `test_smoke_catalogs.py::test_catalogs_page_loads`, `::test_managed_catalogs_tab_loads` | Renders only | CRUD/product tests (deep) in same file |
 | `test_smoke_payment_methods.py::test_payment_methods_page_loads` | Renders only | add/delete/rename/QR tests (deep) in same file |
@@ -263,15 +267,15 @@ business assertions live in sibling flows as noted.
 
 | Metric | Count |
 |---|---|
-| Routes inventoried / with a browser proof test | 46 / 46 |
+| Routes inventoried / with a browser proof test | 48 / 48 |
 | Flows in registry | 105 |
 | — proven (existing deep/render browser tests) | 90 |
 | — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05/06 placeholder replacements) | 14 |
 | — optional (native signup, behind `RUN_NATIVE_SIGNUP`; skip recorded, never gated) | 1 |
 | — blocked (reason recorded) | 0 — none at present; the #117 items are now proven (FLOW-AUTH-06) or scoped to the request half (FLOW-AUTH-05, §9-B3) |
 | Flow→test mappings | 147 (unmapped testcases are flagged by the summarizer — and fail `--strict` — never dropped; the offline guard enforces the same rule via reverse closure) |
-| Browser tests collected (`pytest tests/e2e`) | 219 (177 pre-existing/sibling-lane + 42 new) |
-| New proof tests | 23 reachability + 10 controls + 9 overlap |
+| Browser tests collected (`pytest tests/e2e`) | 218 (177 pre-existing/sibling-lane + 41 new) |
+| New proof tests | 22 reachability + 10 controls + 9 overlap |
 | Registry drift-guard assertions (offline) | 128, passing (incl. Appendix A drift + exact-matcher mutation guards) |
 | Root GraphQL operations | 117 (117/117 live-API contract coverage, gate-enforced; 116/117 frontend-referenced) |
 | Overlap/actionability viewports | desktop 1280×720 + phone 390×844 |
@@ -431,12 +435,12 @@ business assertions live in sibling flows as noted.
 | `FLOW-SS-07` | show-sell | Other payments, printable sheets, and cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_and_cash_reconciliation` | Three nameless Walk-up sales recorded through the rebuilt Quick Entry grids — two as real split payments; printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's Download Booth PDF action exports the landscape PDF. |
 | `FLOW-SS-08` | show-sell | Whole-event pool payment snapshot + rounding cent block | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block` |  |
 | `FLOW-SS-09` | show-sell | Reopen suspends credit, preserves stock, refinalizes | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_reopen_suspends_credit_preserves_stock_and_refinalizes` |  |
-| `FLOW-SS-10` | reports | Inventory list, council needs, and exports | **proven** | `test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports` |  |
+| `FLOW-SS-10` | reports | Inventory list, council needs, and exports | **proven** | `test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports` | The inventory report surface lives under the unit's Reports tab (/units/:unitId/reports/:unitCampaignId — bare campaign UUID segment) since the CampaignReportsPage retirement; the unit-campaign rows stay cited as the surfaces the story's seeding drives. |
 | `FLOW-SS-11` | show-sell | Add Slot is actionable on an ACTIVE event | **new** | `test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event`<br>`test_smoke_ui_remediation.py::test_active_event_slot_management`<br>`test_smoke_ui_remediation.py::test_unlabelled_slot_identity_survives_reload`<br>`test_smoke_ui_remediation.py::test_cancelled_event_is_locked`<br>`test_smoke_ui_remediation.py::test_finalized_event_is_locked` | Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix, and an unlabelled-slot identity check that survives a full page reload (the single-day model's time-only slot inputs and window-text identity). |
 | `FLOW-SS-12` | show-sell | Event card datetime label does not overlap status/slot chips or actions | **new** | `test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_desktop`<br>`test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_mobile`<br>`test_proof_layout_no_overlap.py::test_proof_event_card_long_text_never_overlap`<br>`test_smoke_ui_remediation.py::test_create_show_and_sell_date_labels_do_not_intersect`<br>`test_smoke_ui_remediation.py::test_event_card_long_text_never_overlap` | Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. The measured pairs now include the card's location heading and its Edit action, not just the window line and chips, and a long-text stress case (~110-character location, all-day single-day window) covers the surface where the defect class is most likely to reappear. Remediation (80a03669) shrank the create-dialog labels; the remediation module carries the sibling stress test. |
 | `FLOW-SS-13` | show-sell | Event header window does not overlap status chip / Printable Sheets | **new** | `test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap_desktop`<br>`test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap_mobile`<br>`test_proof_layout_no_overlap.py::test_proof_event_header_long_text_never_overlap`<br>`test_smoke_ui_remediation.py::test_event_header_long_text_never_overlap` | Same defect class on the event page header, desktop + mobile. The measured pairs include the header's location title (the PageHeader h1); the header's action slot is the status chip + Printable Sheets only — there is no Edit action on this surface (Edit lives on the event card). A long-text stress case (long location + all-day single-day window) covers the surface where the defect class is most likely to reappear; the remediation module carries the sibling stress test. |
 | `FLOW-SS-14` | show-sell | ACTIVE event cancellation, persistence, and operational lock | **new** | `test_smoke_show_sell_cancellation.py::test_seed_catalog_unit_and_campaign`<br>`test_smoke_show_sell_cancellation.py::test_active_event_cancels_through_the_ui`<br>`test_smoke_show_sell_cancellation.py::test_cancelled_event_persists_and_locks` | Reported defect: "I can't cancel a show and sell" — the ACTIVE card offered no Cancel Event action and the backend refused any post-start cancellation. The remediation widened the contract to every unlocked status (SCHEDULED/ACTIVE/ENDED/REOPENED; FINALIZED reopens first, CANCELLED is terminal) across the domain rules, the cancel handler, the card gate, and the schema description. This module proves the ACTIVE path end to end: cancel through the dialog, the card flips to Cancelled and loses both actions, the reserved allocation releases, a full reload still reads Cancelled, the ledger row says CANCELLED with the recorded reason, and the event page's allocations/slots/sales/finalization surfaces are operationally locked. The pre-start path stays covered by FLOW-SS-05. |
-| `FLOW-REPORTS` | reports | Campaign reports tab + seller/scout browser reports (CSV/XLSX) | **proven** | `test_smoke_reports.py::test_campaign_reports_tab_loads`<br>`test_smoke_browser_reports.py::test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization` | Campaign reports tab is render-level; the browser-report builder test asserts file contents + formula neutralization. |
+| `FLOW-REPORTS` | reports | Campaign reports tab + seller/scout browser reports (CSV/XLSX) | **proven** | `test_smoke_reports.py::test_campaign_reports_tab_loads`<br>`test_smoke_browser_reports.py::test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization` | Campaign reports tab is render-level; the browser-report builder test asserts file contents + formula neutralization. The unit reports surface moved under /units/:unitId/reports/:unitCampaignId (the retired CampaignReportsPage's unit mode); the four /campaign-reports* rows are legacy bookmark redirects into the two canonical routes — claimed here so every shipped redirect keeps a non-reachability claimant. |
 | `FLOW-PUBLIC-01` | public | Landing page renders hero + CTA | **proven** | `test_smoke_public_pages.py::test_landing_page_loads` |  |
 | `FLOW-PUBLIC-02` | public | Privacy policy renders | **proven** | `test_smoke_public_pages.py::test_privacy_policy_page_loads` |  |
 | `FLOW-PUBLIC-03` | public | Story page renders | **proven** | `test_smoke_public_pages.py::test_story_page_loads` |  |
@@ -449,7 +453,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-USER-SETTINGS` | settings | Edit account info | **proven** | `test_smoke_user_settings.py::test_edit_account_info` |  |
 | `FLOW-HOME` | home | Home page: quick actions + navigation | **proven** | `test_smoke_home.py::` | 4 tests; page-load is render-level, quick-action navigation is deep. |
 | `FLOW-MOBILE` | navigation | Mobile viewport rendering + hamburger drawer | **proven** | `test_smoke_mobile.py::` | 7 render-level tests incl. a full mobile order submission; geometry proof added by FLOW-OVERLAP/FLOW-CONTROLS mobile variants. |
-| `FLOW-PROOF-ROUTES` | proof | Every route renders for its auth class (no error boundary, no silent bounce) | **new** | `test_proof_route_reachability.py::` | Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on screenshot. The routes listed are EXACTLY the ones test_proof_route_reachability.py visits (the 23 entries of REACHABILITY_PROOF_ROUTES, catch-all included) — a reachability claim for a route the file never visits would be a false proof, so the public-order /o/ and /r/ pair, the seeded unit-campaign surfaces, and the nested campaign tabs stay covered by their deep flows alone. Depth is reachability; business depth lives in the flow rows above. |
+| `FLOW-PROOF-ROUTES` | proof | Every route renders for its auth class (no error boundary, no silent bounce) | **new** | `test_proof_route_reachability.py::` | Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on screenshot. The routes listed are EXACTLY the ones test_proof_route_reachability.py visits (the 22 entries of REACHABILITY_PROOF_ROUTES, catch-all included) — a reachability claim for a route the file never visits would be a false proof, so the public-order /o/ and /r/ pair, the seeded unit-campaign surfaces, the nested campaign tabs, and the legacy /campaign-reports* redirects stay covered by their deep flows alone. Depth is reachability; business depth lives in the flow rows above. |
 | `FLOW-PROOF-SEED` | proof | Proof-lane world seeding (unit campaign + receipt + ACTIVE event) | **new** | `test_proof_controls_actionable.py::test_proof_seed_unit_campaign_world`<br>`test_proof_layout_no_overlap.py::test_proof_seed_overlap_world` | Infrastructure seeding step for the controls/overlap lanes; its evidence screenshot is the seeded world. Cleaned by the suite-wide TypeScript cleanup. |
 
 ---
@@ -462,7 +466,7 @@ business assertions live in sibling flows as noted.
 | Query | `listMyProfiles` | `lib/myProfiles.ts`, `lib/graphql.ts`, `lib/apollo.ts` +2 more | covered (fidelity gate) |
 | Query | `getCampaignPublicOrderSettings` | `lib/graphql.ts`, `hooks/useCampaignPublicOrderSettings.ts` | covered (fidelity gate) |
 | Query | `getCampaign` | `lib/graphql.ts`, `pages/OrderEditorPage.tsx`, `pages/CampaignSettingsPage.tsx` +6 more | covered (fidelity gate) |
-| Query | `listCampaignsByProfile` | `lib/graphql.ts`, `lib/apollo.ts`, `pages/CampaignReportsPage.tsx`, `pages/ScoutCampaignsPage.tsx` | covered (fidelity gate) |
+| Query | `listCampaignsByProfile` | `lib/graphql.ts`, `lib/apollo.ts`, `pages/ScoutCampaignsPage.tsx` | covered (fidelity gate) |
 | Query | `getCatalog` | `lib/graphql.ts`, `pages/CatalogPreviewPage.tsx` | covered (fidelity gate) |
 | Query | `getOrder` | `lib/graphql.ts`, `lib/orderStatus.ts`, `pages/OrderEditorPage.tsx` +3 more | covered (fidelity gate) |
 | Query | `listOrdersByCampaign` | `lib/graphql.ts`, `lib/reportingGraphql.ts`, `lib/apollo.ts` +5 more | covered (fidelity gate) |
@@ -482,8 +486,8 @@ business assertions live in sibling flows as noted.
 | Query | `scoutCampaignOpportunities` | `lib/showAndSellGraphql.ts`, `pages/ScoutOpportunitiesPage.tsx` | covered (fidelity gate) |
 | Query | `showAndSellDataset` | `lib/showAndSellGraphql.ts`, `pages/ShowAndSellDetailPage.tsx`, `components/showSell/PrintableSheetsDialog.tsx` +2 more | covered (fidelity gate) |
 | Query | `unitCampaignCreditSummaries` | `lib/showAndSellGraphql.ts`, `components/showSell/ScoutCreditsSection.tsx` | covered (fidelity gate) |
-| Query | `unitCampaignDataset` | `lib/reportingGraphql.ts`, `lib/reports/adaptGraphqlDatasets.ts`, `pages/CampaignReportsPage.tsx` | covered (fidelity gate) |
-| Query | `unitCampaignOrderLines` | `lib/reportingGraphql.ts`, `pages/CampaignReportsPage.tsx` | covered (fidelity gate) |
+| Query | `unitCampaignDataset` | `lib/reportingGraphql.ts`, `lib/reports/adaptGraphqlDatasets.ts`, `components/units/UnitReportsSection.tsx` | covered (fidelity gate) |
+| Query | `unitCampaignOrderLines` | `lib/reportingGraphql.ts`, `components/units/UnitReportsSection.tsx` | covered (fidelity gate) |
 | Query | `scoutCampaignDataset` | `lib/reportingGraphql.ts`, `lib/reports/buildScoutCampaignReport.ts`, `lib/reports/adaptGraphqlDatasets.ts` +2 more | covered (fidelity gate) |
 | Query | `adminListUsers` | `lib/graphql.ts` | covered (fidelity gate) |
 | Query | `adminSearchUser` | `lib/graphql.ts`, `pages/UserDataPage.tsx`, `pages/AdminPage.tsx` | covered (fidelity gate) |
@@ -497,7 +501,7 @@ business assertions live in sibling flows as noted.
 | Query | `listMyCatalogs` | `lib/graphql.ts`, `hooks/useCatalogsData.ts`, `pages/CampaignSettingsPage.tsx` +1 more | covered (fidelity gate) |
 | Query | `listMyShares` | `lib/graphql.ts`, `lib/apollo.ts`, `lib/unitCampaignJoin.ts` +3 more | covered (fidelity gate) |
 | Query | `myPaymentMethods` | `lib/graphql.ts`, `hooks/useCampaignPublicOrderSettings.ts`, `pages/PaymentMethodsPage.tsx` | covered (fidelity gate) |
-| Query | `myUnits` | `lib/unitGraphql.ts`, `pages/CampaignReportsPage.tsx`, `pages/UnitsPage.tsx` | covered (fidelity gate) |
+| Query | `myUnits` | `lib/unitGraphql.ts`, `pages/UnitsPage.tsx` | covered (fidelity gate) |
 | Query | `participantPaymentMethodQrDownloadUrl` | `lib/unitGraphql.ts`, `pages/ScoutOpportunitiesPage.tsx` | covered (fidelity gate) |
 | Mutation | `updateMyAccount` | `lib/graphql.ts`, `pages/SignupPage.tsx`, `pages/UserSettingsPage.tsx` | covered (fidelity gate) |
 | Mutation | `updateMyPreferences` | `lib/graphql.ts` | covered (fidelity gate) |

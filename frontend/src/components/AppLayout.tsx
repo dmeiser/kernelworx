@@ -25,7 +25,6 @@ import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import InventoryIcon from '@mui/icons-material/Inventory';
 import LogoutIcon from '@mui/icons-material/Logout';
 import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
-import AssessmentIcon from '@mui/icons-material/Assessment';
 import PaymentIcon from '@mui/icons-material/Payment';
 import GroupsIcon from '@mui/icons-material/Groups';
 import EventIcon from '@mui/icons-material/Event';
@@ -152,16 +151,6 @@ const DrawerContent: React.FC<{
 
       <Divider sx={sectionDividerSx} />
 
-      <ListItemButton
-        onClick={() => onNavigate('/campaign-reports')}
-        selected={isActive('/campaign-reports')}
-        sx={navItemSx}
-      >
-        <ListItemIcon>
-          <AssessmentIcon />
-        </ListItemIcon>
-        <ListItemText primary="Campaign Reports" />
-      </ListItemButton>
       <ListItemButton onClick={() => onNavigate('/accept-invite')} selected={isActive('/accept-invite')} sx={navItemSx}>
         <ListItemIcon>
           <CardGiftcardIcon />

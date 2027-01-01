@@ -1,23 +1,23 @@
 /**
- * ScoutReportPanel - the participant-side Scout Campaign report.
+ * ScoutUnitBreakdown - the participant-safe unit Show & Sell tables of a
+ * Scout Campaign report.
  *
- * Builds `buildScoutCampaignReport` from the scout's OWN dataset and orders
- * and renders strictly participant-safe surfaces (SEC-PARTICIPANT-PROJECTION):
- * the summary chips, the approved-credit table (Event, Date, Credit, Minutes —
- * ZERO finalization IDs), the pending Show & Sell hours, the custody scopes,
- * and the event commitments with a per-commitment "Download .ics" button.
- * A campaign that is not joined to a Unit Campaign shows a quiet muted note
- * while still serving the individual sales summary and both exports.
+ * Renders strictly participant-safe surfaces (SEC-PARTICIPANT-PROJECTION): the
+ * approved-credit table (Event, Date, Credit, Minutes — ZERO finalization IDs,
+ * plus a bold reconciled total footer), the pending Show & Sell hours, the
+ * custody scopes, and the event commitments with a per-commitment "Download
+ * .ics" button and, when opted in, a subtle "Booth PDF" link to the
+ * booth-sheet deep-link view. The caller builds the report from the scout's
+ * own dataset and orders and passes it in.
  *
  * Money is integer cents everywhere; every money cell renders through
  * `formatCents`, so the screen, the CSV, and the XLSX carry identical amounts.
  */
 
-import React, { useState } from 'react';
+import React from 'react';
+import { Link } from 'react-router-dom';
 import {
-  Alert,
   Button,
-  Chip,
   Paper,
   Stack,
   Table,
@@ -29,10 +29,9 @@ import {
   Typography,
 } from '@mui/material';
 import { formatCents } from '../../lib/money';
-import { downloadTableCsv, downloadWorkbookXlsx } from '../../lib/reportExport';
-import { buildBoothSheetUrl, downloadSignupIcs } from '../../lib/buildSignupIcs';
+import { buildBoothSheetPath, buildBoothSheetUrl, downloadSignupIcs } from '../../lib/buildSignupIcs';
 import type { SignupIcsInput } from '../../lib/buildSignupIcs';
-import { buildScoutCampaignReport, commitmentSlotCell } from '../../lib/reports/buildScoutCampaignReport';
+import { commitmentSlotCell } from '../../lib/reports/buildScoutCampaignReport';
 import { formatPrintTimestamp } from '../../lib/printSheets';
 import type {
   ApprovedCredit,
@@ -41,25 +40,15 @@ import type {
   ScoutCampaignDatasetInput,
   ScoutCampaignReport,
   ScoutCommitment,
-  ScoutOrderInput,
 } from '../../lib/reports';
-
-interface ScoutReportPanelProps {
-  dataset: ScoutCampaignDatasetInput;
-  orders: ScoutOrderInput[];
-  generatedAt: string;
-  onRefresh: () => void;
-}
-
-/** Filesystem-safe stem for one campaign's export filenames. */
-const exportFileStem = (campaignName: string, campaignYear: number): string =>
-  `${campaignName}-${campaignYear}`.replace(/\s+/g, '-');
 
 interface DisplayTableProps {
   /** The quiet section heading above the table (and inside its empty note). */
   title: string;
   headers: string[];
   rows: (string | number)[][];
+  /** Optional bold footer row appended to the table body (never to the empty note). */
+  footerRow?: (string | number)[];
   emptyMessage: string;
   ariaLabel: string;
 }
@@ -70,7 +59,7 @@ interface DisplayTableProps {
  * heading and the empty message. Deliberately never an `Alert`: a missing
  * report section is quiet information, not a warning banner.
  */
-const DisplayTable: React.FC<DisplayTableProps> = ({ title, headers, rows, emptyMessage, ariaLabel }) =>
+const DisplayTable: React.FC<DisplayTableProps> = ({ title, headers, rows, footerRow, emptyMessage, ariaLabel }) =>
   rows.length === 0 ? (
     <Paper variant="outlined" sx={{ p: 2 }}>
       <Typography variant="subtitle2">{title}</Typography>
@@ -100,6 +89,13 @@ const DisplayTable: React.FC<DisplayTableProps> = ({ title, headers, rows, empty
                 ))}
               </TableRow>
             ))}
+            {footerRow !== undefined && (
+              <TableRow sx={{ '& .MuiTableCell-root': { fontWeight: 'bold' } }}>
+                {footerRow.map((cell, cellIndex) => (
+                  <TableCell key={cellIndex}>{cell}</TableCell>
+                ))}
+              </TableRow>
+            )}
           </TableBody>
         </Table>
       </TableContainer>
@@ -139,6 +135,12 @@ function custodyScopeRows(scopes: CustodyScope[]): (string | number)[][] {
   return scopes.map((scope) => [scope.productName, scope.withScoutQty]);
 }
 
+/** The bold approved-credits footer row: the campaign-level credit total and the summed confirmed minutes. */
+function creditTotalFooterRow(credits: ApprovedCredit[], totalCents: number): (string | number)[] {
+  const totalMinutes = credits.reduce((sum, credit) => sum + credit.actualMinutes, 0);
+  return ['Show & Sell Total', '—', formatCents(totalCents), totalMinutes];
+}
+
 /** The commitments as display rows: location, slot (label or formatted window, never a raw id), start, end, minutes logged. */
 function commitmentRows(commitments: ScoutCommitment[], timeZone: string): (string | number)[][] {
   return commitments.map((commitment) => [
@@ -149,6 +151,17 @@ function commitmentRows(commitments: ScoutCommitment[], timeZone: string): (stri
     commitment.actualMinutes,
   ]);
 }
+
+/**
+ * The commitment's screen identity for the action buttons' aria-labels:
+ * location plus the SAME slot cell the table row shows (`commitmentSlotCell`
+ * — stored label, else the formatted window, else the slot id). Deriving the
+ * label from the table's own helper keeps the button's accessible name and
+ * the row's slot cell identical for blank-label commitments, instead of a
+ * second (timestamp-only) spelling that could drift from the table.
+ */
+const commitmentLabel = (commitment: ScoutCommitment): string =>
+  `${commitment.locationName} (${commitmentSlotCell(commitment)})`;
 
 /**
  * Assemble the .ics payload for one commitment, from the scout's own dataset.
@@ -173,97 +186,81 @@ function buildCommitmentIcsInput(commitment: ScoutCommitment, dataset: ScoutCamp
   };
 }
 
-interface ScoutHeaderBarProps {
-  title: string;
-  generatedAt: string;
-  onRefresh: () => void;
-  report: ScoutCampaignReport;
-  stem: string;
+interface CommitmentActionsProps {
+  commitments: ScoutCommitment[];
+  dataset: ScoutCampaignDatasetInput;
+  showBoothSheetLink: boolean;
 }
 
-/** The panel header: campaign identity, generation time, Refresh, and the exports. */
-const ScoutHeaderBar: React.FC<ScoutHeaderBarProps> = ({ title, generatedAt, onRefresh, report, stem }) => {
-  const [exportError, setExportError] = useState<string | null>(null);
-
-  const handleDownloadXlsx = () => {
-    setExportError(null);
-    try {
-      void Promise.resolve(downloadWorkbookXlsx(report.sheets, `${stem}-scout-report.xlsx`)).catch((err: unknown) => {
-        setExportError(err instanceof Error ? err.message : String(err));
-      });
-    } catch (err) {
-      setExportError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
+/**
+ * The per-commitment action row: the "Download .ics" calendar download (its
+ * payload carries the booth sales sheet URL) and, when opted in, the subtle
+ * "Booth PDF" link to the in-app booth-sheet deep-link view. Each commitment's
+ * two buttons live in their own row `Stack` so they never separate when the
+ * action row wraps, and a campaign with no commitments renders nothing (no
+ * empty trailing gap). Both buttons' aria-labels carry the commitment's
+ * table-row slot identity (`commitmentLabel`), never a bare timestamp.
+ */
+const CommitmentActions: React.FC<CommitmentActionsProps> = ({ commitments, dataset, showBoothSheetLink }) => {
+  if (commitments.length === 0) {
+    return null;
+  }
   return (
-    <Paper variant="outlined" sx={{ p: 2 }}>
-      <Stack spacing={1}>
-        <Typography variant="h6">{title}</Typography>
-        <Typography variant="body2" color="text.secondary" data-testid="scout-report-generated-at">
-          {`Generated at: ${generatedAt}`}
-        </Typography>
-        <Stack direction="row" spacing={2} flexWrap="wrap">
-          <Button variant="outlined" onClick={onRefresh}>
-            Refresh
-          </Button>
+    <Stack direction="row" spacing={2} flexWrap="wrap">
+      {commitments.map((commitment) => (
+        <Stack direction="row" spacing={1} alignItems="center" key={commitment.slotId}>
           <Button
             variant="outlined"
-            data-testid="download-scout-csv"
-            onClick={() => downloadTableCsv(report.sheets[0].headers, report.sheets[0].rows, `${stem}-scout-summary.csv`)}
+            aria-label={`Download .ics for ${commitmentLabel(commitment)}`}
+            onClick={() => downloadSignupIcs(buildCommitmentIcsInput(commitment, dataset))}
           >
-            Download CSV
+            Download .ics
           </Button>
-          <Button variant="outlined" data-testid="download-scout-xlsx" onClick={handleDownloadXlsx}>
-            Download XLSX
-          </Button>
+          {showBoothSheetLink && (
+            <Button
+              component={Link}
+              to={buildBoothSheetPath(commitment.showAndSellId)}
+              variant="text"
+              size="small"
+              aria-label={`Booth PDF for ${commitmentLabel(commitment)}`}
+            >
+              Booth PDF
+            </Button>
+          )}
         </Stack>
-        {exportError !== null && (
-          <Alert severity="error" onClose={() => setExportError(null)} data-testid="scout-xlsx-export-error">
-            {exportError}
-          </Alert>
-        )}
-      </Stack>
-    </Paper>
+      ))}
+    </Stack>
   );
 };
 
-/** The participant-safe Scout Campaign report: summary chips, four tables, exports. */
-export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, orders, generatedAt, onRefresh }) => {
-  const report = buildScoutCampaignReport(dataset, orders);
+interface ScoutUnitBreakdownProps {
+  dataset: ScoutCampaignDatasetInput;
+  report: ScoutCampaignReport;
+  /** Render the subtle per-commitment "Booth PDF" link to the booth-sheet view. */
+  showBoothSheetLink?: boolean;
+}
+
+/**
+ * The participant-safe unit Show & Sell tables: approved credits (Event,
+ * Date, Credit, Minutes — ZERO finalization IDs, plus a bold reconciled total
+ * footer whenever there are credits), pending Show & Sell hours, custody
+ * scopes, and event commitments with their per-commitment .ics downloads.
+ */
+export const ScoutUnitBreakdown: React.FC<ScoutUnitBreakdownProps> = ({ dataset, report, showBoothSheetLink }) => {
   const summary = report.summary;
-  const stem = exportFileStem(dataset.campaignName, dataset.campaignYear);
   const timeZone = dataset.unitTimezone ?? 'UTC';
+  const creditFooter =
+    summary.approvedCredits.length > 0
+      ? creditTotalFooterRow(summary.approvedCredits, summary.approvedCreditTotalCents)
+      : undefined;
 
   return (
     <Stack spacing={2}>
-      <ScoutHeaderBar
-        title={`${dataset.campaignName} ${dataset.campaignYear}`}
-        generatedAt={generatedAt}
-        onRefresh={onRefresh}
-        report={report}
-        stem={stem}
-      />
-
-      {dataset.isJoinedToUnitCampaign ? null : (
-        <Typography variant="body2" color="text.secondary">
-          This campaign is not joined to a Unit Campaign yet. Your individual sales summary and exports still work.
-        </Typography>
-      )}
-
-      <Stack direction="row" spacing={2} flexWrap="wrap">
-        <Chip label={`Individual Sales: ${formatCents(summary.individualSalesCents)}`} variant="outlined" />
-        <Chip
-          label={`Approved Show & Sell Credits: ${formatCents(summary.approvedCreditTotalCents)}`}
-          variant="outlined"
-        />
-        <Chip label={`Combined Total: ${formatCents(summary.combinedTotalCents)}`} variant="outlined" />
-      </Stack>
-
       <DisplayTable
         title="Approved credits"
         headers={APPROVED_CREDIT_HEADERS}
         rows={approvedCreditRows(summary.approvedCredits, timeZone)}
+        footerRow={creditFooter}
         emptyMessage="No approved credits yet."
         ariaLabel="Approved credits"
       />
@@ -288,19 +285,11 @@ export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, ord
         emptyMessage="No event commitments yet."
         ariaLabel="Event commitments"
       />
-
-      <Stack direction="row" spacing={2} flexWrap="wrap">
-        {summary.commitments.map((commitment) => (
-          <Button
-            key={commitment.slotId}
-            variant="outlined"
-            aria-label={`Download .ics for ${commitment.locationName} (${commitment.slotLabel ?? formatPrintTimestamp(commitment.startAt, timeZone)})`}
-            onClick={() => downloadSignupIcs(buildCommitmentIcsInput(commitment, dataset))}
-          >
-            Download .ics
-          </Button>
-        ))}
-      </Stack>
+      <CommitmentActions
+        commitments={summary.commitments}
+        dataset={dataset}
+        showBoothSheetLink={showBoothSheetLink === true}
+      />
     </Stack>
   );
 };
