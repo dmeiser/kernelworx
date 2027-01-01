@@ -1,30 +1,39 @@
 /**
- * Tests for EventSalesSection (Show & Sell, slice 5).
+ * Tests for EventSalesSection (Show & Sell, slice 5; PR 2 split payments).
  *
  * Covers the sales-desk header (heading, the Printable Sheets button only
- * when the callback is supplied), the SCHEDULED
- * info notice and the FINALIZED/CANCELLED locked warnings with the disabled
- * desk, the sale rows (buyer with the Walk-up fallback, the Rev N chip, the
- * Voided chip, payment/time/total line, product-line labels, and
- * Correct/Void only on ACTIVE sales of an open event), the ENDED
- * and REOPENED open statuses, the record dialog (PAY-05 hint, payment
- * selector with built-ins and active customs only, allocation remaining
- * hint), the validation gates (invalid quantities across
- * every parse branch, the empty batch, blank Other
- * details), the create/correct/void mutation inputs with their versions and
- * the idempotency key, the correction prefill (including a deactivated
- * snapshot method), the blank
- * correction/void reasons, the mutation-error alerts keeping the dialogs
- * open, and Cancel closing without writing.
+ * when the callback is supplied, and the ABSENCE of any Record Sale
+ * button), the SCHEDULED info notice and the FINALIZED/CANCELLED locked
+ * warnings with the disabled desk, the sale rows (buyer with the Walk-up
+ * fallback, the Rev N chip, the Voided chip, the payment summary from the
+ * recorded `payments` legs - single methods render bare, split sales
+ * render `Cash $20.00 + Venmo $25.00` - the Other details line collected
+ * from the OTHER leg, product-line labels, and Correct/Void only on
+ * ACTIVE sales of an open event), the ENDED and REOPENED open statuses,
+ * the correction dialog (payment-leg prefill including a deactivated
+ * snapshot method, the Split action, split-leg editing, the validation
+ * gates - invalid quantities, the empty batch, unbalanced legs, blank
+ * Other details, the blank correction reason - and the correct/void
+ * mutation inputs with their `payments` arrays, versions, and the
+ * idempotency key), the mutation-error alerts keeping the dialogs open,
+ * and Cancel closing without writing.
  *
- * The quick-entry batch contract: per-entry idempotency keyed by the draft
- * groupKey (two identical rows in one batch get distinct keys and both
- * commit; a later identical batch mints fresh; an unchanged failed entry
- * replays its original key AND attempted version when the failure was
- * ambiguous, while a definitive backend rejection drops the attempt slot so
- * the retry mints a fresh key at the refetched version, and the batch
- * cursor never advances backwards after a replay), the no-latch validation
- * alerts, the empty-batch hint lifecycle, the "Could not save" wording,
+ * The quick-entry batch contract: the default Record Individual Sales
+ * ledger (three blank rows, per-row single and split payments, the Split
+ * and + Add Payment actions, the live balance caption, running totals and
+ * method chips) and Record Tallied Totals (Products Sold + Payments
+ * Collected, Fill remaining, the inline Other details, the live balance
+ * bar), both saving first-class `payments` legs through ONE
+ * CREATE_SHOW_AND_SELL_SALE per sale. The two-channel validation alerts
+ * (impossible inputs live; missing-details and balance refusals only
+ * after a Save click, cleared on any edit or mode switch), zero numeric
+ * placeholders, per-entry idempotency keyed by the draft groupKey (two
+ * identical rows in one batch get distinct keys and both commit; a later
+ * identical batch mints fresh; an unchanged failed entry replays its
+ * original key AND attempted version when the failure was ambiguous,
+ * while a definitive backend rejection drops the attempt slot so the
+ * retry mints a fresh key at the refetched version, and the batch cursor
+ * never advances backwards after a replay), the "Could not save" wording,
  * the per-event panel key, and the shared busy state that disables every
  * overlapping write while a batch (or its async refresh) is in flight.
  */
@@ -150,6 +159,16 @@ const makeSaleLine = (overrides: Partial<SaleRow['lineItems'][number]> = {}): Sa
   ...overrides,
 });
 
+/** One recorded sale's payment leg; overrides replace individual fields. */
+const makeSalePayment = (overrides: Partial<SaleRow['payments'][number]> = {}): SaleRow['payments'][number] => ({
+  __typename: 'SalePaymentSnapshot',
+  methodCode: 'CASH',
+  displayName: 'Cash',
+  otherDetails: null,
+  amountCents: 1000,
+  ...overrides,
+});
+
 /** One recorded sale; overrides replace individual fields. */
 const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
   __typename: 'ShowAndSellSale',
@@ -176,6 +195,7 @@ const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
     displayName: 'Cash',
     otherDetails: null,
   },
+  payments: [makeSalePayment()],
   lineItems: [makeSaleLine()],
   priorRevisions: [],
   ...overrides,
@@ -248,7 +268,6 @@ const OPEN_ALLOCATIONS: AllocationRow[] = [
 ];
 
 /** Captured mutation inputs, reset between tests. */
-let capturedCreateInput: Record<string, unknown> | undefined;
 let capturedCorrectInput: Record<string, unknown> | undefined;
 let capturedVoidInput: Record<string, unknown> | undefined;
 /** Every input a quick-entry batch submitted, in order; reset between tests. */
@@ -281,18 +300,6 @@ const failingCapturingCreateSaleMock = (message: string): MockedResponse => ({
     },
   },
   error: new Error(message),
-});
-
-/** A create-sale mock that captures the submitted input. */
-const createSaleMock = (): MockedResponse => ({
-  request: {
-    query: CREATE_SHOW_AND_SELL_SALE,
-    variables: (vars: { input: Record<string, unknown> }) => {
-      capturedCreateInput = vars.input;
-      return true;
-    },
-  },
-  result: { data: { createShowAndSellSale: makeSale() } },
 });
 
 /** A correct-sale mock that captures the submitted input. */
@@ -393,47 +400,50 @@ const sectionElement = (
   </MockedProvider>
 );
 
-/** The Record Sale trigger button, by its accessible name. */
-const recordButton = (): HTMLElement => screen.getByRole('button', { name: /^Record Sale$/ });
+/** The Record Individual Sales ledger table, by its accessible name. */
+const individualTable = (): HTMLElement => screen.getByRole('table', { name: 'Individual sales entry' });
 
-/** Opens the record dialog and returns it. */
-const openRecordDialog = async (user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> => {
-  await user.click(recordButton());
-  return screen.findByRole('dialog');
+/** The Nth ledger row's Split button (1-based), by its accessible name. */
+const splitButtonForRow = (rowNumber: number): HTMLElement =>
+  within(individualTable()).getAllByRole('button', { name: new RegExp(`^Split payment for row ${rowNumber}$`) })[0];
+
+/** Fills a labeled or aria-labeled field inside a container. */
+const fillField = (scope: HTMLElement, label: string, value: string): void => {
+  fireEvent.change(within(scope).getByLabelText(label), { target: { value } });
 };
 
-/** Fills a labeled field inside the dialog. */
-const fillField = (dialog: HTMLElement, label: string, value: string): void => {
-  fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
-};
-
-/** Picks a payment option from the dialog's Payment Method selector. */
-const selectPayment = async (
+/** Picks a payment option from a labeled select by its accessible name. */
+const selectPaymentIn = async (
   user: ReturnType<typeof userEvent.setup>,
-  dialog: HTMLElement,
+  scope: HTMLElement,
+  selectName: RegExp | string,
   optionName: string,
 ): Promise<void> => {
-  await user.click(within(dialog).getByRole('combobox', { name: /^payment method$/i }));
+  await user.click(within(scope).getByRole('combobox', { name: selectName }));
   const option = await screen.findByRole('option', { name: optionName });
   await user.click(option);
 };
 
-/** Dismisses the dialog's error alert. */
+/** Dismisses a dialog's error alert. */
 const dismissDialogAlert = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement): Promise<void> => {
   const alert = within(dialog).getByRole('alert');
   await user.click(within(alert).getByRole('button'));
 };
 
-/** Clicks the dialog's submit button. */
+/** Clicks a dialog's submit button. */
 const submitDialog = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, label: string): Promise<void> => {
   await user.click(within(dialog).getByRole('button', { name: new RegExp(`^${label}$`) }));
+};
+
+/** Asserts the deleted Record Sale trigger is gone from the desk. */
+const expectNoRecordSaleButton = (): void => {
+  expect(screen.queryByRole('button', { name: /record sale/i })).toBeNull();
 };
 
 describe('EventSalesSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     idempotencyKeyState.count = 0;
-    capturedCreateInput = undefined;
     capturedCorrectInput = undefined;
     capturedVoidInput = undefined;
     capturedCreateInputs = [];
@@ -443,7 +453,8 @@ describe('EventSalesSection', () => {
     renderSection({ event: makeEvent({ status: 'SCHEDULED', effectiveStatus: 'SCHEDULED' }) });
 
     expect(await screen.findByText('Sales entry opens once the Show & Sell starts.')).toBeInTheDocument();
-    expect(recordButton()).toBeDisabled();
+    expect(screen.queryByRole('table', { name: 'Individual sales entry' })).not.toBeInTheDocument();
+    expectNoRecordSaleButton();
     expect(screen.getByText('No sales recorded yet.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Sales Desk' })).toBeInTheDocument();
   });
@@ -455,7 +466,8 @@ describe('EventSalesSection', () => {
     });
 
     expect(await screen.findByText('Sales are locked because this Show & Sell is Finalized.')).toBeInTheDocument();
-    expect(recordButton()).toBeDisabled();
+    expect(screen.queryByRole('table', { name: 'Individual sales entry' })).not.toBeInTheDocument();
+    expectNoRecordSaleButton();
     expect(screen.getByText('Ada Buyer')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Correct$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Void$/ })).not.toBeInTheDocument();
@@ -468,18 +480,21 @@ describe('EventSalesSection', () => {
     });
 
     expect(await screen.findByText('Sales are locked because this Show & Sell is Cancelled.')).toBeInTheDocument();
-    expect(recordButton()).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /^Save Individual Sales$/ })).not.toBeInTheDocument();
+    expectNoRecordSaleButton();
   });
 
   test('opens the desk for ended and reopened events', async () => {
     renderSection({ event: makeEvent({ status: 'ENDED', effectiveStatus: 'ENDED' }) });
-    expect(recordButton()).toBeEnabled();
+    expect(screen.getByRole('table', { name: 'Individual sales entry' })).toBeInTheDocument();
     expect(screen.queryByText(/Sales are locked/)).not.toBeInTheDocument();
+    expectNoRecordSaleButton();
     cleanup();
 
     renderSection({ event: makeEvent({ status: 'REOPENED', effectiveStatus: 'REOPENED' }) });
-    expect(recordButton()).toBeEnabled();
+    expect(screen.getByRole('table', { name: 'Individual sales entry' })).toBeInTheDocument();
     expect(screen.queryByText(/Sales are locked/)).not.toBeInTheDocument();
+    expectNoRecordSaleButton();
   });
 
   test('renders sale rows with buyer, revision, void, payment, totals, and lines', async () => {
@@ -497,6 +512,7 @@ describe('EventSalesSection', () => {
             displayName: 'Venmo',
             otherDetails: null,
           },
+          payments: [makeSalePayment({ methodCode: 'pm-venmo', displayName: 'Venmo', amountCents: 900 })],
           lineItems: [
             makeSaleLine({
               lineItemId: 'line-2',
@@ -540,6 +556,23 @@ describe('EventSalesSection', () => {
     expect(screen.getAllByRole('button', { name: /^Void$/ })).toHaveLength(2);
   });
 
+  test('renders a split sale payment summary from its legs', async () => {
+    renderSection({
+      sales: [
+        makeSale({
+          totalCents: 4500,
+          payments: [
+            makeSalePayment({ amountCents: 2000 }),
+            makeSalePayment({ methodCode: 'pm-venmo', displayName: 'Venmo', amountCents: 2500 }),
+          ],
+          lineItems: [makeSaleLine({ immediateQty: 9, subtotalCents: 4500 })],
+        }),
+      ],
+    });
+
+    expect(screen.getByText(/· Cash \$20\.00 \+ Venmo \$25\.00 · \$45\.00/)).toBeInTheDocument();
+  });
+
   test('offers Printable Sheets only when the callback is supplied', async () => {
     renderSection();
     expect(screen.queryByRole('button', { name: /^Printable Sheets$/ })).not.toBeInTheDocument();
@@ -551,167 +584,7 @@ describe('EventSalesSection', () => {
     expect(onOpenPrintableSheets).toHaveBeenCalledTimes(1);
   });
 
-  test('records a sale with the exact create variables', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection({}, [createSaleMock()]);
-
-    const dialog = await openRecordDialog(user);
-
-    // The PAY-05 split-payment hint and the allocation remaining hint are visible.
-    expect(
-      screen.getByText('For split payments, select Other and enter each payment method and amount.'),
-    ).toBeInTheDocument();
-    expect(screen.getByText('10 remaining')).toBeInTheDocument();
-
-    fillField(dialog, 'Buyer Phone (optional)', '555-0100');
-    fillField(dialog, 'Buyer Email (optional)', 'buyer@example.com');
-    fillField(dialog, 'Immediate Qty for Cookie', '2');
-    await submitDialog(user, dialog, 'Save Sale');
-
-    await waitFor(() => {
-      expect(capturedCreateInput).toBeDefined();
-    });
-    expect(capturedCreateInput).toMatchObject({
-      showAndSellId: 'ss-1',
-      paymentMethodCode: 'CASH',
-      otherDetails: null,
-      buyerName: null,
-      buyerPhone: '555-0100',
-      buyerEmail: 'buyer@example.com',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    });
-    expect(onChanged).toHaveBeenCalledTimes(1);
-  });
-
-  test('records an Other payment with details and a buyer name', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection({}, [createSaleMock()]);
-
-    const dialog = await openRecordDialog(user);
-    await selectPayment(user, dialog, 'Other');
-
-    // Selecting Other reveals the Other Payment Details field.
-    expect(within(dialog).getByLabelText('Other Payment Details')).toBeInTheDocument();
-    fillField(dialog, 'Other Payment Details', 'Venmo 10 + cash 5');
-    fillField(dialog, 'Buyer Name', 'Walk-in Dave');
-    fillField(dialog, 'Immediate Qty for Cookie', '1');
-    await submitDialog(user, dialog, 'Save Sale');
-
-    await waitFor(() => {
-      expect(capturedCreateInput).toBeDefined();
-    });
-    expect(capturedCreateInput).toMatchObject({
-      paymentMethodCode: 'OTHER',
-      otherDetails: 'Venmo 10 + cash 5',
-      buyerName: 'Walk-in Dave',
-      buyerPhone: null,
-      buyerEmail: null,
-      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  test('refuses invalid quantities with a dismissible alert', async () => {
-    const user = userEvent.setup();
-    renderSection({}, []);
-
-    const dialog = await openRecordDialog(user);
-    const input = within(dialog).getByLabelText('Immediate Qty for Cookie');
-
-    // A non-numeric draft is refused.
-    fireEvent.change(input, { target: { value: 'abc' } });
-    await submitDialog(user, dialog, 'Save Sale');
-    await waitFor(() => {
-      expect(screen.getByText('Quantities for Cookie must be whole numbers from 0 to 1,000,000.')).toBeInTheDocument();
-    });
-    await dismissDialogAlert(user, dialog);
-
-    // A draft above the quantity cap is refused.
-    fireEvent.change(input, { target: { value: '1000001' } });
-    await submitDialog(user, dialog, 'Save Sale');
-    await waitFor(() => {
-      expect(screen.getByText('Quantities for Cookie must be whole numbers from 0 to 1,000,000.')).toBeInTheDocument();
-    });
-    await dismissDialogAlert(user, dialog);
-
-    // A draft beyond the safe-integer range is refused.
-    fireEvent.change(input, { target: { value: '9007199254740993' } });
-    await submitDialog(user, dialog, 'Save Sale');
-    await waitFor(() => {
-      expect(screen.getByText('Quantities for Cookie must be whole numbers from 0 to 1,000,000.')).toBeInTheDocument();
-    });
-    await dismissDialogAlert(user, dialog);
-    expect(capturedCreateInput).toBeUndefined();
-  });
-
-  test('refuses the empty batch and blank Other details', async () => {
-    const user = userEvent.setup();
-    renderSection({}, []);
-
-    const dialog = await openRecordDialog(user);
-
-    // Every quantity at 0: the batch is empty.
-    await submitDialog(user, dialog, 'Save Sale');
-    await waitFor(() => {
-      expect(screen.getByText('Enter a quantity of at least 1 for at least one product.')).toBeInTheDocument();
-    });
-    await dismissDialogAlert(user, dialog);
-
-    // Other without details is refused (a non-empty batch so the details
-    // gate is the one that fires).
-    fillField(dialog, 'Immediate Qty for Cookie', '1');
-    await selectPayment(user, dialog, 'Other');
-    await submitDialog(user, dialog, 'Save Sale');
-    await waitFor(() => {
-      expect(screen.getByText('Other Payment Details must be non-blank text.')).toBeInTheDocument();
-    });
-    await dismissDialogAlert(user, dialog);
-    expect(capturedCreateInput).toBeUndefined();
-  });
-
-  test('a create mutation error keeps the dialog open and surfaces a dismissible alert', async () => {
-    const user = userEvent.setup();
-    renderSection({}, [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'sale refused')]);
-
-    const dialog = await openRecordDialog(user);
-    fillField(dialog, 'Immediate Qty for Cookie', '2');
-    await submitDialog(user, dialog, 'Save Sale');
-
-    await waitFor(() => {
-      expect(screen.getByText('sale refused')).toBeInTheDocument();
-    });
-    // The dialog stays open after the error.
-    expect(screen.getByRole('heading', { name: 'Record Sale' })).toBeInTheDocument();
-    await dismissDialogAlert(user, dialog);
-    expect(capturedCreateInput).toBeUndefined();
-  });
-
-  test('the payment selector offers the built-ins and active customs only', async () => {
-    const user = userEvent.setup();
-    renderSection({}, []);
-
-    const dialog = await openRecordDialog(user);
-    await user.click(within(dialog).getByRole('combobox', { name: /^payment method$/i }));
-
-    expect(await screen.findByRole('option', { name: 'Cash' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Check' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Other' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Venmo' })).toBeInTheDocument();
-    // The inactive custom method is not selectable.
-    expect(screen.queryByRole('option', { name: 'OldPay' })).not.toBeInTheDocument();
-  });
-
-  test('the correct dialog prefills from the sale and submits the correction variables', async () => {
+  test('the correct dialog prefills from the sale and submits the payments correction variables', async () => {
     const user = userEvent.setup();
     const { onChanged } = renderSection({ sales: [makeSale()] }, [correctSaleMock()]);
 
@@ -719,10 +592,12 @@ describe('EventSalesSection', () => {
     const dialog = await screen.findByRole('dialog');
     expect(screen.getByRole('heading', { name: 'Correct Sale' })).toBeInTheDocument();
 
-    // The buyer fields and the sale's quantities are prefilled.
+    // The buyer fields, the sale's single payment leg, and the quantities are prefilled.
     expect(within(dialog).getByLabelText('Buyer Name')).toHaveValue('Ada Buyer');
     expect(within(dialog).getByLabelText('Buyer Phone (optional)')).toHaveValue('');
     expect(within(dialog).getByLabelText('Immediate Qty for Cookie')).toHaveValue('2');
+    expect(within(dialog).getByRole('combobox', { name: /^payment method$/i })).toHaveTextContent('Cash');
+    expect(within(dialog).getByRole('button', { name: /^Split$/ })).toBeInTheDocument();
     expect(within(dialog).getByLabelText('Correction Reason')).toBeInTheDocument();
 
     fillField(dialog, 'Correction Reason', 'Wrong quantity');
@@ -734,8 +609,7 @@ describe('EventSalesSection', () => {
     expect(capturedCorrectInput).toMatchObject({
       saleId: 'sale-1',
       showAndSellId: 'ss-1',
-      paymentMethodCode: 'CASH',
-      otherDetails: null,
+      payments: [{ paymentMethodCode: 'CASH', amountCents: 1000, otherDetails: null }],
       buyerName: 'Ada Buyer',
       buyerPhone: null,
       buyerEmail: null,
@@ -745,6 +619,9 @@ describe('EventSalesSection', () => {
       expectedSaleVersion: 7,
       idempotencyKey: 'test-idempotency-key-1',
     });
+    // The top-level shorthand is gone: a correction always travels as `payments`.
+    expect((capturedCorrectInput as { paymentMethodCode?: unknown }).paymentMethodCode).toBeUndefined();
+    expect((capturedCorrectInput as { otherDetails?: unknown }).otherDetails).toBeUndefined();
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -752,18 +629,67 @@ describe('EventSalesSection', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  test('the correct dialog refuses a blank reason', async () => {
+  test('the correct dialog splits a sale into balanced payment legs', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ sales: [makeSale()] }, [correctSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Splitting turns the single leg into two; the amounts start blank.
+    await user.click(within(dialog).getByRole('button', { name: /^Split$/ }));
+    expect(within(dialog).getByRole('combobox', { name: 'Payment 1 Method' })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Payment 1 Amount')).toHaveValue('');
+    expect(within(dialog).getByLabelText('Payment 2 Amount')).toHaveValue('');
+
+    fillField(dialog, 'Payment 1 Amount', '6.00');
+    await selectPaymentIn(user, dialog, 'Payment 2 Method', 'Venmo');
+    fillField(dialog, 'Payment 2 Amount', '4.00');
+    fillField(dialog, 'Correction Reason', 'Buyer split the tender');
+    await submitDialog(user, dialog, 'Save Correction');
+
+    await waitFor(() => {
+      expect(capturedCorrectInput).toBeDefined();
+    });
+    expect(capturedCorrectInput).toMatchObject({
+      saleId: 'sale-1',
+      payments: [
+        { paymentMethodCode: 'CASH', amountCents: 600, otherDetails: null },
+        { paymentMethodCode: 'pm-venmo', amountCents: 400, otherDetails: null },
+      ],
+      reason: 'Buyer split the tender',
+      expectedSaleVersion: 7,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('the correct dialog refuses unbalanced legs and a blank reason', async () => {
     const user = userEvent.setup();
     renderSection({ sales: [makeSale()] }, []);
 
     await user.click(screen.getByRole('button', { name: /^Correct$/ }));
     const dialog = await screen.findByRole('dialog');
 
+    // The blank reason is refused first.
     await submitDialog(user, dialog, 'Save Correction');
     await waitFor(() => {
       expect(screen.getByText('Correction Reason must not be blank.')).toBeInTheDocument();
     });
     await dismissDialogAlert(user, dialog);
+
+    // Splitting and entering unbalanced legs is refused on Save.
+    await user.click(within(dialog).getByRole('button', { name: /^Split$/ }));
+    fillField(dialog, 'Payment 1 Amount', '6.00');
+    await selectPaymentIn(user, dialog, 'Payment 2 Method', 'Venmo');
+    fillField(dialog, 'Payment 2 Amount', '3.00');
+    fillField(dialog, 'Correction Reason', 'Wrong quantity');
+    await submitDialog(user, dialog, 'Save Correction');
+    await waitFor(() => {
+      expect(screen.getByText('payments ($9.00) must match the sale total ($10.00).')).toBeInTheDocument();
+    });
     expect(capturedCorrectInput).toBeUndefined();
   });
 
@@ -779,6 +705,7 @@ describe('EventSalesSection', () => {
               displayName: 'OldPay',
               otherDetails: null,
             },
+            payments: [makeSalePayment({ methodCode: 'pm-oldpay', displayName: 'OldPay' })],
           }),
         ],
       },
@@ -790,7 +717,7 @@ describe('EventSalesSection', () => {
 
     // The sale's deactivated method stays in the selector; selecting it
     // proves the correction can keep referencing it (and closes the menu).
-    await selectPayment(user, dialog, 'OldPay');
+    await selectPaymentIn(user, dialog, /^payment method$/i, 'OldPay');
 
     fillField(dialog, 'Correction Reason', 'Method was deactivated');
     await submitDialog(user, dialog, 'Save Correction');
@@ -800,7 +727,7 @@ describe('EventSalesSection', () => {
     });
     expect(capturedCorrectInput).toMatchObject({
       saleId: 'sale-1',
-      paymentMethodCode: 'pm-oldpay',
+      payments: [{ paymentMethodCode: 'pm-oldpay', amountCents: 1000, otherDetails: null }],
       reason: 'Method was deactivated',
       expectedSaleVersion: 7,
     });
@@ -809,9 +736,25 @@ describe('EventSalesSection', () => {
     });
   });
 
-  test('a correct mutation error keeps the dialog open', async () => {
+  test('the correct dialog refuses invalid quantities', async () => {
     const user = userEvent.setup();
-    renderSection(
+    renderSection({ sales: [makeSale()] }, []);
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    fillField(dialog, 'Correction Reason', 'Typo in the qty');
+    fillField(dialog, 'Immediate Qty for Cookie', 'abc');
+    await submitDialog(user, dialog, 'Save Correction');
+    await waitFor(() => {
+      expect(screen.getByText('Quantities for Cookie must be whole numbers from 0 to 1,000,000.')).toBeInTheDocument();
+    });
+    expect(capturedCorrectInput).toBeUndefined();
+  });
+
+  test('a correct mutation error keeps the dialog open and refreshes the dataset', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection(
       { sales: [makeSale()] },
       [saleErrorMock(CORRECT_SHOW_AND_SELL_SALE, 'correction refused')],
     );
@@ -823,6 +766,7 @@ describe('EventSalesSection', () => {
 
     await waitFor(() => {
       expect(screen.getByText('correction refused')).toBeInTheDocument();
+      expect(onChanged).toHaveBeenCalledTimes(1);
     });
     expect(screen.getByRole('heading', { name: 'Correct Sale' })).toBeInTheDocument();
   });
@@ -878,18 +822,19 @@ describe('EventSalesSection', () => {
     expect(screen.getByRole('heading', { name: 'Void Sale' })).toBeInTheDocument();
   });
 
-  test('Cancel closes the record dialog without writing', async () => {
+  test('Cancel closes the correct dialog without writing', async () => {
     const user = userEvent.setup();
-    renderSection({}, [createSaleMock()]);
+    renderSection({ sales: [makeSale()] }, [correctSaleMock()]);
 
-    const dialog = await openRecordDialog(user);
-    fillField(dialog, 'Immediate Qty for Cookie', '2');
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillField(dialog, 'Correction Reason', 'Never saved');
     await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
-    expect(capturedCreateInput).toBeUndefined();
+    expect(capturedCorrectInput).toBeUndefined();
   });
 
   test('blocks correcting a sale with products missing from the catalog, and shows otherDetails', async () => {
@@ -904,6 +849,9 @@ describe('EventSalesSection', () => {
               displayName: 'Other',
               otherDetails: 'Split cash + check',
             },
+            payments: [
+              makeSalePayment({ methodCode: 'OTHER', displayName: 'Other', otherDetails: 'Split cash + check', amountCents: 300 }),
+            ],
             lineItems: [
               makeSaleLine({
                 lineItemId: 'line-missing',
@@ -920,6 +868,7 @@ describe('EventSalesSection', () => {
       [],
     );
 
+    // The Other details line is collected from the OTHER payment leg.
     expect(screen.getByText('Split cash + check')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /^Correct$/ }));
@@ -930,195 +879,1060 @@ describe('EventSalesSection', () => {
     expect(within(dialog).getByRole('button', { name: /^Save Correction$/ })).toBeDisabled();
   });
 
-  test('calls onChanged when a sale mutation fails', async () => {
+  test('the correct dialog refuses a quantity above the backend cap', async () => {
     const user = userEvent.setup();
-    const { onChanged } = renderSection({}, [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'sale refused')]);
+    renderSection({ sales: [makeSale()] }, []);
 
-    const dialog = await openRecordDialog(user);
-    fillField(dialog, 'Immediate Qty for Cookie', '2');
-    await submitDialog(user, dialog, 'Save Sale');
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillField(dialog, 'Immediate Qty for Cookie', '1000001');
+    fillField(dialog, 'Correction Reason', 'Typo in the qty');
+    await submitDialog(user, dialog, 'Save Correction');
+
+    // The digits parse, but 1,000,001 exceeds the backend's MAX_SALE_QTY cap.
+    await waitFor(() => {
+      expect(
+        screen.getByText('Quantities for Cookie must be whole numbers from 0 to 1,000,000.'),
+      ).toBeInTheDocument();
+    });
+    expect(capturedCorrectInput).toBeUndefined();
+  });
+
+  test('the correct dialog refuses a correction with no positive quantity', async () => {
+    const user = userEvent.setup();
+    renderSection({ sales: [makeSale()] }, []);
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    // The Cookie draft was 2; zeroing it empties the batch (the Muffin draft
+    // never had a line, so it already reads 0).
+    fillField(dialog, 'Immediate Qty for Cookie', '0');
+    fillField(dialog, 'Correction Reason', 'Wrong product entirely');
+    await submitDialog(user, dialog, 'Save Correction');
 
     await waitFor(() => {
-      expect(screen.getByText('sale refused')).toBeInTheDocument();
+      expect(
+        screen.getByText('Enter a quantity of at least 1 for at least one product.'),
+      ).toBeInTheDocument();
+    });
+    expect(capturedCorrectInput).toBeUndefined();
+  });
+
+  test('the correct dialog submits the edited buyer fields', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ sales: [makeSale()] }, [correctSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillField(dialog, 'Buyer Name', 'Grace Buyer');
+    fillField(dialog, 'Buyer Phone (optional)', '555-0100');
+    fillField(dialog, 'Buyer Email (optional)', 'grace@example.com');
+    fillField(dialog, 'Correction Reason', 'Wrong buyer recorded');
+    await submitDialog(user, dialog, 'Save Correction');
+
+    await waitFor(() => {
+      expect(capturedCorrectInput).toMatchObject({
+        buyerName: 'Grace Buyer',
+        buyerPhone: '555-0100',
+        buyerEmail: 'grace@example.com',
+      });
+    });
+    await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(1);
     });
+  });
+
+  test('the correct dialog switches the single leg to Other and submits its details', async () => {
+    const user = userEvent.setup();
+    renderSection({ sales: [makeSale()] }, [correctSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    await selectPaymentIn(user, dialog, /^payment method$/i, 'Other');
+    fireEvent.change(within(dialog).getByLabelText('Other Payment Details'), {
+      target: { value: 'gift card' },
+    });
+    fillField(dialog, 'Correction Reason', 'Wrong payment method recorded');
+    await submitDialog(user, dialog, 'Save Correction');
+
+    await waitFor(() => {
+      expect(capturedCorrectInput).toMatchObject({
+        payments: [{ paymentMethodCode: 'OTHER', amountCents: 1000, otherDetails: 'gift card' }],
+      });
+    });
+  });
+
+  test('the correct dialog edits a split leg\u2019s Other details and removes the leg', async () => {
+    const user = userEvent.setup();
+    renderSection({ sales: [makeSale()] }, [correctSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^Split$/ }));
+
+    fillField(dialog, 'Payment 1 Amount', '6.00');
+    await selectPaymentIn(user, dialog, 'Payment 2 Method', 'Other');
+    // The split leg on Other carries its own inline details field.
+    fireEvent.change(within(dialog).getByLabelText('Payment 2 Other Details'), {
+      target: { value: 'split card' },
+    });
+
+    // Removing the second leg collapses the correction back to the
+    // single-leg layout; the surviving leg auto-covers the sale total.
+    await user.click(within(dialog).getByRole('button', { name: 'Remove payment 2' }));
+    expect(within(dialog).getByRole('combobox', { name: /^payment method$/i })).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Payment 2 Amount')).not.toBeInTheDocument();
+
+    fillField(dialog, 'Correction Reason', 'The tender was really one payment');
+    await submitDialog(user, dialog, 'Save Correction');
+    await waitFor(() => {
+      expect(capturedCorrectInput).toMatchObject({
+        payments: [{ paymentMethodCode: 'CASH', amountCents: 1000, otherDetails: null }],
+      });
+    });
+  });
+
+  test('the correct dialog prefills a split sale\u2019s captured leg amounts', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection(
+      {
+        sales: [
+          makeSale({
+            totalCents: 4500,
+            payments: [
+              makeSalePayment({ amountCents: 2000 }),
+              makeSalePayment({ methodCode: 'pm-venmo', displayName: 'Venmo', amountCents: 2500 }),
+            ],
+            lineItems: [makeSaleLine({ immediateQty: 9, subtotalCents: 4500 })],
+          }),
+        ],
+      },
+      [correctSaleMock()],
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    // A split sale's legs are prefilled with their captured amounts (a
+    // single-leg sale's amount stays blank - it is hidden).
+    expect(within(dialog).getByLabelText('Payment 1 Amount')).toHaveValue('20.00');
+    expect(within(dialog).getByLabelText('Payment 2 Amount')).toHaveValue('25.00');
+
+    fillField(dialog, 'Correction Reason', 'Split confirmed against the sheet');
+    await submitDialog(user, dialog, 'Save Correction');
+    await waitFor(() => {
+      expect(capturedCorrectInput).toMatchObject({
+        payments: [
+          { paymentMethodCode: 'CASH', amountCents: 2000, otherDetails: null },
+          { paymentMethodCode: 'pm-venmo', amountCents: 2500, otherDetails: null },
+        ],
+        lineItems: [{ productId: 'prod-1', immediateQty: 9 }],
+      });
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('an unchanged correction submitted twice reuses its idempotency key', async () => {
+    const user = userEvent.setup();
+    renderSection(
+      { sales: [makeSale()] },
+      [saleErrorMock(CORRECT_SHOW_AND_SELL_SALE, 'correction refused'), correctSaleMock()],
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillField(dialog, 'Correction Reason', 'Wrong quantity');
+    await submitDialog(user, dialog, 'Save Correction');
+    await waitFor(() => {
+      expect(screen.getByText('correction refused')).toBeInTheDocument();
+    });
+    expect(idempotencyKeyState.count).toBe(1);
+
+    // The identical second submit replays the SAME key - the dialog's ref
+    // matches the payload fingerprint, so no second key is minted. The dialog
+    // closing proves the second submit ran to completion; onChanged is not a
+    // clean signal here because the failed first submit already fired it once
+    // through the mutation's onError handler.
+    await submitDialog(user, dialog, 'Save Correction');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(idempotencyKeyState.count).toBe(1);
+    expect(capturedCorrectInput).toMatchObject({ idempotencyKey: 'test-idempotency-key-1' });
+  });
+
+  test('Cancel closes the void dialog without writing', async () => {
+    const user = userEvent.setup();
+    renderSection({ sales: [makeSale()] }, [voidSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Void$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillField(dialog, 'Void Reason', 'Never voided after all');
+    await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(capturedVoidInput).toBeUndefined();
+  });
+
+  test('Escape cannot close the void dialog while its write is in flight', async () => {
+    const user = userEvent.setup();
+    renderSection({ sales: [makeSale()] }, [saleErrorMock(VOID_SHOW_AND_SELL_SALE, 'void refused', 600)]);
+
+    await user.click(screen.getByRole('button', { name: /^Void$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillField(dialog, 'Void Reason', 'Wrong tender');
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Void Sale$/ }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: /^Cancel$/ })).toBeDisabled();
+    });
+
+    // The write is still in flight: the dialog's close guard must refuse the
+    // Escape dismissal instead of closing mid-write.
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(within(dialog).getByRole('heading', { name: 'Void Sale' })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText('void refused')).toBeInTheDocument();
+    });
+    expect(within(dialog).getByRole('heading', { name: 'Void Sale' })).toBeInTheDocument();
+  });
+
+  test('Escape cannot close the correct dialog while its write is in flight', async () => {
+    const user = userEvent.setup();
+    renderSection(
+      { sales: [makeSale()] },
+      [saleErrorMock(CORRECT_SHOW_AND_SELL_SALE, 'correction refused', 600)],
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fillField(dialog, 'Correction Reason', 'Wrong quantity');
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Save Correction$/ }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: /^Cancel$/ })).toBeDisabled();
+    });
+
+    // The write is still in flight: the dialog's close guard must refuse the
+    // Escape dismissal instead of closing mid-write.
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(within(dialog).getByRole('heading', { name: 'Correct Sale' })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText('correction refused')).toBeInTheDocument();
+    });
+    expect(within(dialog).getByRole('heading', { name: 'Correct Sale' })).toBeInTheDocument();
   });
 });
 
 /**
  * The Sales Desk quick-entry panel (SalesDeskBatchPanel): the default
- * Tallied Totals grid with live sums and sequential per-column saves, the
- * Spreadsheet Entry mode with running totals and method chips, the
- * mid-batch failure contract (saved entries clear, the rest stay and retry
- * alone; an ambiguous failure replays the failed entry's key and attempted
- * version while a definitive backend rejection drops the attempt slot for a
- * fresh key at the refetched version, and the batch cursor never advances
- * backwards after a replay), the aggregate allocation pre-validation, the
- * per-entry idempotency contract (distinct keys per draft group, fresh keys
- * per later batch), the no-latch validation alerts, the status gates that
- * hide the panel, row removal and per-row Other details, the dismissible
- * batch-error alert, bare non-Error rejection handling, the per-event panel
- * key, the busy-gated Save click and the null mode-toggle click, and the
- * unmount-mid-batch refresh contract.
+ * Record Individual Sales ledger (three blank rows, single-payment rows,
+ * Split into first-class legs, + Add Payment with the remaining-cents
+ * pre-fill, the live balance caption, running totals, and method chips),
+ * Record Tallied Totals (Products Sold + Payments Collected, Fill
+ * remaining, the inline Other details, the live balance bar), the
+ * mid-batch failure contract (saved entries clear, the rest stay and
+ * retry alone; an ambiguous failure replays the failed entry's key and
+ * attempted version while a definitive backend rejection drops the attempt
+ * slot for a fresh key at the refetched version, and the batch cursor never
+ * advances backwards after a replay), the aggregate allocation
+ * pre-validation, the per-entry idempotency contract (distinct keys per
+ * draft group, fresh keys per later batch), the two-channel validation
+ * alerts (impossible inputs live; missing-details and balance refusals
+ * only after a Save click, cleared on any edit or mode switch), zero
+ * numeric placeholders, the status gates that hide the panel, the
+ * dismissible batch-error alert, bare non-Error rejection handling, the
+ * per-event panel key, the busy-gated Save click and the null mode-toggle
+ * click, and the unmount-mid-batch refresh contract.
  */
 describe('EventSalesSection quick entry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     idempotencyKeyState.count = 0;
-    capturedCreateInput = undefined;
     capturedCreateInputs = [];
     deskMutation.active = false;
     deskMutation.run = undefined;
   });
 
-  test('tallied totals shows live sums and saves one sequential sale per payment column', async () => {
+  test('individual mode is the default with three blank rows and no numeric placeholders', async () => {
     const user = userEvent.setup();
-    const { onChanged } = renderSection(
-      { allocations: OPEN_ALLOCATIONS },
-      [capturingCreateSaleMock(), capturingCreateSaleMock()],
-    );
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    // The Tallied Totals grid is the default mode, in booth-sheet column order.
-    const table = screen.getByRole('table', { name: 'Tallied sales entry' });
+    // The Record Individual Sales ledger is the default mode.
+    const table = individualTable();
     expect(
       within(table)
         .getAllByRole('columnheader')
         .map((cell) => cell.textContent),
-    ).toEqual(['Product', 'Price', 'Left', 'Cash', 'Check', 'Venmo', 'Other', 'Row Qty', 'Row Total']);
-    // The Left column shows the open allocation remaining while pre-finalized.
-    expect(within(table).getByText('10')).toBeInTheDocument();
+    ).toEqual(['#', 'Cookie $5.00', 'Muffin $3.00', 'Payment', 'Total', '']);
+    expect(screen.getByRole('button', { name: /^Record Individual Sales$/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /^Record Tallied Totals$/ })).toHaveAttribute('aria-pressed', 'false');
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '2' } });
-    fireEvent.change(screen.getByLabelText('Muffin — Cash'), { target: { value: '1' } });
-    fireEvent.change(screen.getByLabelText('Cookie — Venmo'), { target: { value: '1' } });
-
-    // Live column and row sums while typing: Cash 2x$5 + 1x$3, Cookie row 3x$5.
-    expect(screen.getByText('$13.00')).toBeInTheDocument();
-    expect(screen.getByText('$15.00')).toBeInTheDocument();
-    // The shaded Totals footer carries the per-method sums, units, and grand total.
-    const footer = within(table).getByText('Totals').closest('tr') as HTMLElement;
-    expect(within(footer).getByText('$5.00')).toBeInTheDocument();
-    expect(within(footer).getByText('4')).toBeInTheDocument();
-    expect(within(footer).getByText('$18.00')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-
-    // One CREATE_SHOW_AND_SELL_SALE per payment column, versions v then v+1.
-    await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(2);
-    });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      showAndSellId: 'ss-1',
-      paymentMethodCode: 'CASH',
-      otherDetails: null,
-      lineItems: [
-        { productId: 'prod-1', immediateQty: 2 },
-        { productId: 'prod-2', immediateQty: 1 },
-      ],
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-    expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'pm-venmo',
-      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
-      expectedEventVersion: 4,
-    });
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
-    // The tally draft is reset after the batch.
-    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('');
-  });
-
-  test('tallied totals reveals the Other details field only when the Other column is used', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
-
-    expect(screen.queryByLabelText('Other Payment Details')).not.toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText('Cookie — Other'), { target: { value: '1' } });
-    // The `required` star rides the label text, so match it as a prefix.
-    expect(screen.getByLabelText(/Other Payment Details/)).toBeInTheDocument();
-    // The blank-details refusal shows live, before any mutation goes out.
-    expect(screen.getByText('Other Payment Details must be non-blank text.')).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText(/Other Payment Details/), { target: { value: 'Venmo $5' } });
-    expect(screen.queryByText('Other Payment Details must be non-blank text.')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-    await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(1);
-    });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'OTHER',
-      otherDetails: 'Venmo $5',
-      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
-      expectedEventVersion: 3,
-    });
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  test('spreadsheet entry shows live running totals and method chips, then saves one sale per row', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection(
-      { allocations: OPEN_ALLOCATIONS },
-      [capturingCreateSaleMock(), capturingCreateSaleMock()],
-    );
-
-    await user.click(screen.getByRole('button', { name: /^Spreadsheet Entry$/ }));
-    const table = screen.getByRole('table', { name: 'Spreadsheet sales entry' });
-
-    // Three blank rows to start.
-    expect(screen.getByLabelText('Row 1 Cookie')).toBeInTheDocument();
+    // Three blank rows to start, each with one Split action; nothing is seeded with a zero.
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
     expect(screen.getByLabelText('Row 3 Muffin')).toBeInTheDocument();
     expect(screen.queryByLabelText('Row 4 Cookie')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^Split payment for row/ })).toHaveLength(3);
+    expect(screen.queryAllByPlaceholderText('0')).toHaveLength(0);
 
+    // Switching to the tallied mode keeps the zero-placeholder contract.
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    expect(screen.queryAllByPlaceholderText('0')).toHaveLength(0);
+  });
+
+  test('records single-payment rows with the exact payments variables and live chips', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [
+      capturingCreateSaleMock(),
+      capturingCreateSaleMock(),
+    ]);
+
+    // Row 1 pays $10 Cash for 2 Cookies; row 2 pays $3 Venmo for 1 Muffin.
     fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '2' } });
     fireEvent.change(screen.getByLabelText('Row 2 Muffin'), { target: { value: '1' } });
+    await selectPaymentIn(user, individualTable(), 'Row 2 Payment Method', 'Venmo');
 
-    // Row 2 pays with Venmo.
-    await user.click(screen.getByRole('combobox', { name: 'Row 2 Payment Method' }));
-    await user.click(await screen.findByRole('option', { name: 'Venmo' }));
-
-    // Live row total and the per-method chips remove every ounce of mental math.
-    expect(screen.getByText('$10.00')).toBeInTheDocument();
+    // Live row total, per-method chips, and the Running Totals footer.
     expect(screen.getByText('Cash: $10.00')).toBeInTheDocument();
     expect(screen.getByText('Venmo: $3.00')).toBeInTheDocument();
     expect(screen.getByText('Grand Total: $13.00')).toBeInTheDocument();
-    const footer = within(table).getByText('Running Totals').closest('tr') as HTMLElement;
+    const footer = within(individualTable()).getByText('Running Totals').closest('tr') as HTMLElement;
     expect(within(footer).getByText('2')).toBeInTheDocument();
     expect(within(footer).getByText('1')).toBeInTheDocument();
     expect(within(footer).getByText('$13.00')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^\+ Add Row$/ }));
-    expect(screen.getByLabelText('Row 4 Cookie')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    await user.click(screen.getByRole('button', { name: /^Save Spreadsheet Sales$/ }));
-
-    // One sale per non-empty row (the blank added row is skipped), v then v+1.
+    // One sale per non-empty row, each carrying its `payments` legs, v then v+1.
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(2);
     });
     expect(capturedCreateInputs[0]).toMatchObject({
       showAndSellId: 'ss-1',
-      paymentMethodCode: 'CASH',
+      payments: [{ paymentMethodCode: 'CASH', amountCents: 1000, otherDetails: null }],
       lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
     });
     expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'pm-venmo',
+      payments: [{ paymentMethodCode: 'pm-venmo', amountCents: 300, otherDetails: null }],
       lineItems: [{ productId: 'prod-2', immediateQty: 1 }],
       expectedEventVersion: 4,
+      idempotencyKey: 'test-idempotency-key-2',
     });
+    // The top-level shorthand is never sent.
+    expect((capturedCreateInputs[0] as { paymentMethodCode?: unknown }).paymentMethodCode).toBeUndefined();
+    expect((capturedCreateInputs[0] as { otherDetails?: unknown }).otherDetails).toBeUndefined();
     await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(1);
     });
     // The rows reset to three fresh blanks.
-    expect(screen.queryByLabelText('Row 4 Cookie')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+    expect(screen.queryByLabelText('Row 3 Muffin')).toBeInTheDocument();
+  });
+
+  test('splits a ledger row into balanced payment legs and saves both', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    // 9 Cookies at $5.00 = $45.00: the row total cell and the Running
+    // Totals footer both read $45.00 while this is the only populated row.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '9' } });
+    expect(screen.getAllByText('$45.00')).toHaveLength(2);
+
+    // Split appends a second leg on the next unused option (Check) with blank amounts.
+    await user.click(splitButtonForRow(1));
+    expect(screen.getByLabelText('Row 1 Payment 1 Amount')).toHaveValue('');
+    expect(screen.getByLabelText('Row 1 Payment 2 Amount')).toHaveValue('');
+    expect(screen.getByRole('combobox', { name: 'Row 1 Payment 2 Method' })).toBeInTheDocument();
+
+    // $20 Cash + $25 Venmo balances the row; the caption tracks the balance live.
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 1 Amount'), { target: { value: '20.00' } });
+    expect(screen.getByText('$25.00 left')).toBeInTheDocument();
+    await selectPaymentIn(user, individualTable(), 'Row 1 Payment 2 Method', 'Venmo');
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 2 Amount'), { target: { value: '25' } });
+    expect(screen.getByText('Balanced')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      showAndSellId: 'ss-1',
+      payments: [
+        { paymentMethodCode: 'CASH', amountCents: 2000, otherDetails: null },
+        { paymentMethodCode: 'pm-venmo', amountCents: 2500, otherDetails: null },
+      ],
+      lineItems: [{ productId: 'prod-1', immediateQty: 9 }],
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('refuses an unbalanced split row only after Save, and clears on edit', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '9' } });
+    await user.click(splitButtonForRow(1));
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 1 Amount'), { target: { value: '20.00' } });
+
+    // The balance refusal is a submit-time refusal: nothing renders before Save.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByText('Row 1: payments ($20.00) must match the row total ($45.00).'),
+      ).toBeInTheDocument();
+    });
+    expect(capturedCreateInputs).toHaveLength(0);
+
+    // Fixing the second leg clears the refusal immediately - no latched alert.
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 2 Amount'), { target: { value: '25.00' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      payments: [
+        { paymentMethodCode: 'CASH', amountCents: 2000, otherDetails: null },
+        { paymentMethodCode: 'CHECK', amountCents: 2500, otherDetails: null },
+      ],
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('an Other row demands its details only after Save, then submits them', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    // Row 1 pays with Other: its own details field appears under the selector.
+    await selectPaymentIn(user, individualTable(), 'Row 1 Payment Method', 'Other');
+    expect(screen.getByLabelText('Row 1 Other Details')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+
+    // The blank-details refusal is a submit-time refusal: nothing renders before Save.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Row 1: Other Payment Details must be non-blank text.')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('Row 1 Other Details'), { target: { value: 'split tender' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      payments: [{ paymentMethodCode: 'OTHER', amountCents: 500, otherDetails: 'split tender' }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
+      expectedEventVersion: 3,
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('+ Add Payment appends the next unused method pre-filled with the remaining cents', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    // 9 Cookies = $45.00; split into CASH + CHECK, then pay $20 with the first leg.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '9' } });
+    await user.click(splitButtonForRow(1));
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 1 Amount'), { target: { value: '20.00' } });
+    expect(screen.getByText('$25.00 left')).toBeInTheDocument();
+
+    // + Add Payment appends the next unused option (Venmo) pre-filled with $25.00.
+    await user.click(within(individualTable()).getByRole('button', { name: /^Add payment for row 1$/ }));
+    expect(screen.getByLabelText('Row 1 Payment 3 Amount')).toHaveValue('25.00');
+    expect(screen.getByRole('combobox', { name: 'Row 1 Payment 3 Method' })).toHaveTextContent('Venmo');
+    expect(screen.getByText('Balanced')).toBeInTheDocument();
+  });
+
+  test('removing a split leg collapses the row back to single-leg mode', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(splitButtonForRow(1));
+    expect(screen.getByRole('button', { name: 'Remove payment 2 for row 1' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove payment 2 for row 1' }));
+    expect(screen.queryByRole('combobox', { name: 'Row 1 Payment 1 Method' })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Row 1 Payment Method' })).toBeInTheDocument();
+    expect(splitButtonForRow(1)).toBeEnabled();
+  });
+
+  test('flags a duplicate payment method on one row immediately', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '9' } });
+    await user.click(splitButtonForRow(1));
+    // The second leg defaults to Check; switching it back to Cash sets up the
+    // duplicate. Both legs must carry amounts: a blank sibling leg is inert
+    // and never flagged (the checked-legs filter drops legs with no money).
+    await selectPaymentIn(user, individualTable(), 'Row 1 Payment 2 Method', 'Cash');
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 1 Amount'), { target: { value: '20.00' } });
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 2 Amount'), { target: { value: '25.00' } });
+
+    expect(screen.getByText('Row 1: choose each payment method at most once.')).toBeInTheDocument();
+  });
+
+  test('flags invalid split dollar text immediately with the row number', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(splitButtonForRow(1));
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 2 Amount'), { target: { value: '-5' } });
+
+    // With 2+ legs the dollar text is parsed live; junk is refused immediately.
+    expect(screen.getByText('Row 1: enter a valid dollar amount.')).toBeInTheDocument();
+  });
+
+  test('the row payment selector offers the built-ins and active customs only', async () => {
+    const user = userEvent.setup();
+    renderSection({}, []);
+
+    await user.click(screen.getByRole('combobox', { name: 'Row 1 Payment Method' }));
+
+    expect(await screen.findByRole('option', { name: 'Cash' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Check' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Other' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Venmo' })).toBeInTheDocument();
+    // The inactive custom method is not selectable.
+    expect(screen.queryByRole('option', { name: 'OldPay' })).not.toBeInTheDocument();
+  });
+
+  test('adding and removing ledger rows renumbers the ledger and emptying it refuses the empty batch', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    expect(screen.getByRole('button', { name: 'Remove row 3' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^\+ Add Row$/ }));
+    expect(screen.getByLabelText('Row 4 Cookie')).toBeInTheDocument();
+
+    // Removing the first row shifts every later row up one index.
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    expect(screen.queryByRole('button', { name: 'Remove row 4' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove row 3' })).toBeInTheDocument();
+
+    // Removing the rest empties the ledger; Save then shows the empty-batch hint.
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
+    expect(screen.queryByLabelText('Row 1 Cookie')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    expect(
+      await screen.findByText('Enter a quantity of at least 1 for at least one product.'),
+    ).toBeInTheDocument();
+
+    // Adding a row back is an edit: the hint clears with it.
+    await user.click(screen.getByRole('button', { name: /^\+ Add Row$/ }));
+    expect(screen.getByLabelText('Row 1 Cookie')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Enter a quantity of at least 1 for at least one product.'),
+    ).not.toBeInTheDocument();
+  });
+
+  test('a split row with an invalid leg amount never shows the Balanced caption', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    // 9 Cookies = $45.00: Leg 1 covers it, but Leg 2 holds junk text.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '9' } });
+    await user.click(splitButtonForRow(1));
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 1 Amount'), { target: { value: '45.00' } });
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 2 Amount'), { target: { value: 'abc' } });
+
+    // The live invalid-dollar refusal renders, and the balance caption stays
+    // suppressed - "Balanced" beside the warning would contradict it (the
+    // refused leg contributes nothing to the leg sum, so the balance is
+    // meaningless while any leg's text is invalid).
+    expect(screen.getByText('Row 1: enter a valid dollar amount.')).toBeInTheDocument();
+    expect(screen.queryByText('Balanced')).not.toBeInTheDocument();
+    expect(within(individualTable()).queryByText(/\$45\.00 left|Balanced/)).not.toBeInTheDocument();
+  });
+
+  test('a split leg on Other carries its own details field in the ledger row', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(splitButtonForRow(1));
+    await selectPaymentIn(user, individualTable(), 'Row 1 Payment 2 Method', 'Other');
+
+    const details = screen.getByLabelText('Row 1 Payment 2 Other Details');
+    fireEvent.change(details, { target: { value: 'split tender' } });
+    expect(details).toHaveValue('split tender');
+  });
+
+  test('an over-paid split row shows the over caption', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    // $45.00 of Cookies, but Leg 1 alone enters $50.00.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '9' } });
+    await user.click(splitButtonForRow(1));
+    fireEvent.change(screen.getByLabelText('Row 1 Payment 1 Amount'), { target: { value: '50.00' } });
+
+    expect(screen.getByText('$5.00 over')).toBeInTheDocument();
+  });
+
+  test('a split row without any quantity shows no balance caption', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    // Splitting an empty row leaves both legs blank: the balance is neither
+    // positive nor negative, and there is no row total to balance against,
+    // so no caption renders at all.
+    await user.click(splitButtonForRow(1));
+    expect(within(individualTable()).queryByText(/Balanced|left|over/)).not.toBeInTheDocument();
+  });
+});
+
+/** The quick-entry panel's Record Tallied Totals mode: the Products Sold grid,
+ * the Payments Collected grid with Fill remaining and the inline Other
+ * details, the live balance bar, the live and submit-time refusals, the
+ * em-dash Left column on finalized-event reopens, and the ONE atomic
+ * CreateShowAndSellSale carrying both `lineItems` and `payments`. */
+describe('EventSalesSection quick entry — tallied totals', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    idempotencyKeyState.count = 0;
+    capturedCreateInputs = [];
+    deskMutation.active = false;
+    deskMutation.run = undefined;
+  });
+
+  test('collects products and payments, balances, and saves ONE atomic sale', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+
+    // The Products Sold grid: every product, its price, the open left, the qty cell.
+    const products = screen.getByRole('table', { name: 'Tallied products sold' });
+    expect(
+      within(products)
+        .getAllByRole('columnheader')
+        .map((cell) => cell.textContent),
+    ).toEqual(['Product', 'Price', 'Left', 'Qty Sold', 'Line Total']);
+    expect(screen.getByLabelText('Qty sold for Cookie')).toHaveValue('');
+    expect(screen.getByLabelText('Qty sold for Muffin')).toBeInTheDocument();
+    expect(within(products).getByText('10')).toBeInTheDocument();
+
+    // The Payments Collected grid: one row per payment option, Other last.
+    const payments = screen.getByRole('table', { name: 'Tallied payments collected' });
+    expect(
+      within(payments)
+        .getAllByRole('columnheader')
+        .map((cell) => cell.textContent),
+    ).toEqual(['Payment Method', 'Amount ($)', '']);
+    expect(screen.getByLabelText('Amount for Cash')).toHaveValue('');
+    expect(screen.getByLabelText('Amount for Venmo')).toHaveValue('');
+    expect(screen.getByLabelText('Amount for Other')).toHaveValue('');
+
+    // The balance bar tracks sales vs payments live.
+    expect(screen.getByText('Sales Total: $0.00')).toBeInTheDocument();
+    expect(screen.getByText('Payments Total: $0.00')).toBeInTheDocument();
+
+    // 5 Cookies = $25.00; the chip tracks the shortfall, then balances.
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '5' } });
+    expect(screen.getByText('Sales Total: $25.00')).toBeInTheDocument();
+    expect(screen.getByText('Remaining: $25.00')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '10' } });
+    expect(screen.getByText('Payments Total: $10.00')).toBeInTheDocument();
+    expect(screen.getByText('Remaining: $15.00')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Amount for Venmo'), { target: { value: '15' } });
+    expect(screen.getByText('Payments Total: $25.00')).toBeInTheDocument();
+    expect(screen.getByText('Balanced')).toBeInTheDocument();
+
+    // ONE atomic sale: both grids submit together through one mutation.
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      showAndSellId: 'ss-1',
+      payments: [
+        { paymentMethodCode: 'CASH', amountCents: 1000, otherDetails: null },
+        { paymentMethodCode: 'pm-venmo', amountCents: 1500, otherDetails: null },
+      ],
+      lineItems: [{ productId: 'prod-1', immediateQty: 5 }],
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    // The draft resets after the save.
+    expect(screen.getByLabelText('Qty sold for Cookie')).toHaveValue('');
+    expect(screen.getByLabelText('Amount for Cash')).toHaveValue('');
+  });
+
+  test('Fill remaining jumps the payments to the balance', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '9' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '10' } });
+    expect(screen.getByText('Remaining: $35.00')).toBeInTheDocument();
+
+    // Fill remaining pre-fills the option's cell with what the tally still owes.
+    await user.click(screen.getByRole('button', { name: 'Fill remaining for Venmo' }));
+    expect(screen.getByLabelText('Amount for Venmo')).toHaveValue('35.00');
+    expect(screen.getByText('Balanced')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      payments: [
+        { paymentMethodCode: 'CASH', amountCents: 1000, otherDetails: null },
+        { paymentMethodCode: 'pm-venmo', amountCents: 3500, otherDetails: null },
+      ],
+      lineItems: [{ productId: 'prod-1', immediateQty: 9 }],
+      expectedEventVersion: 3,
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('the Other payment row carries its own details field once Other has money', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '1' } });
+
+    // No details field until the Other row actually carries money. The
+    // MUI `required` asterisk renders INSIDE the label ("Other Payment
+    // Details *"), so the queries match the label's prefix, not its
+    // exact text.
+    expect(screen.queryByLabelText(/^Other Payment Details/)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Amount for Other'), { target: { value: '5' } });
+    expect(screen.getByLabelText(/^Other Payment Details/)).toBeInTheDocument();
+
+    // The blank-details refusal is a submit-time refusal: nothing renders before Save.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Other Payment Details must be non-blank text.')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/^Other Payment Details/), { target: { value: 'gift card' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      payments: [{ paymentMethodCode: 'OTHER', amountCents: 500, otherDetails: 'gift card' }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
+      expectedEventVersion: 3,
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('an unbalanced tallied batch refuses only after Save, and over-paying flips the chip', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '9' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '20' } });
+
+    // The chip and bar track the shortfall live; no alert before Save.
+    expect(screen.getByText('Remaining: $25.00')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Payments ($20.00) must equal Sales Total ($45.00).')).toBeInTheDocument();
+    });
+    expect(capturedCreateInputs).toHaveLength(0);
+
+    // Over-paying flips the chip live and still refuses on Save.
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '50' } });
+    expect(screen.getByText('Over by: $5.00')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Payments ($50.00) must equal Sales Total ($45.00).')).toBeInTheDocument();
+    });
+
+    // Balancing clears everything and the single save lands.
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '45' } });
+    expect(screen.getByText('Balanced')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      payments: [{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 9 }],
+      expectedEventVersion: 3,
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('invalid tallied inputs refuse immediately, naming the product or method', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: 'abc' } });
+    });
+    expect(
+      screen.getByText('Quantity for Cookie must be a whole number from 0 to 1,000,000.'),
+    ).toBeInTheDocument();
+
+    // One alert renders at a time and the quantity refusal comes first, so
+    // the product cell must be valid before the dollar refusal can surface;
+    // the invalid dollar text then names the method (the exact wording
+    // `salesDeskMath.ts` generates).
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '12.345' } });
+    expect(screen.getByText('Enter a valid dollar amount for Cash.')).toBeInTheDocument();
+  });
+
+  test('over-allocation refuses live and blocks Save', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: [makeAllocation({ allocatedQty: 3, remainingQty: 3 })] }, []);
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '4' } });
+
+    expect(
+      screen.getByText('Cookie: entered 4 units but only 3 remain in the open allocation.'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    expect(capturedCreateInputs).toHaveLength(0);
+  });
+
+  test('a finalized-event reopen shows the em-dash Left column and skips the allocation gate', async () => {
+    const user = userEvent.setup();
+    renderSection(
+      {
+        event: makeEvent({ status: 'REOPENED', effectiveStatus: 'REOPENED', latestFinalizationId: 'fin-1' }),
+        allocations: [makeAllocation({ status: 'OPEN', remainingQty: 0 })],
+      },
+      [],
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+
+    // Post-finalization, the Left column reads '—' for every product.
+    expect(screen.getAllByText('—')).toHaveLength(2);
+
+    // And a quantity beyond the stale allocation still plans cleanly (no refusal).
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '9' } });
+    expect(screen.queryByText(/remain in the open allocation/)).not.toBeInTheDocument();
+  });
+
+  test('the quick-entry panel hides for scheduled, finalized, and cancelled events', () => {
+    renderSection({ event: makeEvent({ status: 'SCHEDULED', effectiveStatus: 'SCHEDULED' }) });
+    expect(screen.queryByRole('table', { name: 'Individual sales entry' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save Tallied Totals$/ })).not.toBeInTheDocument();
+    cleanup();
+
+    renderSection({
+      event: makeEvent({ status: 'FINALIZED', effectiveStatus: 'FINALIZED' }),
+      sales: [makeSale()],
+    });
+    expect(screen.queryByRole('table', { name: 'Individual sales entry' })).not.toBeInTheDocument();
+    cleanup();
+
+    renderSection({ event: makeEvent({ status: 'CANCELLED', effectiveStatus: 'CANCELLED' }) });
+    expect(screen.queryByRole('table', { name: 'Individual sales entry' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save Individual Sales$/ })).not.toBeInTheDocument();
+    cleanup();
+
+    // An open (ENDED) event shows the panel; an empty catalog hides it too.
+    renderSection({ event: makeEvent({ status: 'ENDED', effectiveStatus: 'ENDED' }) });
+    expect(screen.getByRole('table', { name: 'Individual sales entry' })).toBeInTheDocument();
+    cleanup();
+
+    renderSection({ catalogProducts: [] });
+    expect(screen.queryByRole('table', { name: 'Individual sales entry' })).not.toBeInTheDocument();
+  });
+
+  test('a clean batch resets only the submitted mode draft, and the other mode draft survives the commit', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [
+      capturingCreateSaleMock(),
+      capturingCreateSaleMock(),
+    ]);
+
+    // A half-entered ledger row and a half-entered tallied draft.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '2' } });
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '5' } });
+
+    // Committing Tallied Totals resets ONLY the tallied draft...
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByLabelText('Qty sold for Cookie')).toHaveValue('');
+    expect(screen.getByLabelText('Amount for Cash')).toHaveValue('');
+
+    // ...and the in-progress Individual row survives the tallied commit.
+    await user.click(screen.getByRole('button', { name: /^Record Individual Sales$/ }));
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('2');
+
+    // Half-enter the tallied draft again, then commit the individual batch.
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '5' } });
+    await user.click(screen.getByRole('button', { name: /^Record Individual Sales$/ }));
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(2);
+    });
+
+    // The ledger reset; the tallied draft survived the individual commit.
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    expect(screen.getByLabelText('Qty sold for Cookie')).toHaveValue('1');
+    expect(screen.getByLabelText('Amount for Cash')).toHaveValue('5');
+  });
+
+  test('the balance bar withholds the green Balanced chip while a live refusal is showing', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    // $45 of Cookies balanced by $45 Cash - but the Venmo cell holds junk
+    // text, so the batch carries a live refusal the green chip must not contradict.
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '9' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '45' } });
+    fireEvent.change(screen.getByLabelText('Amount for Venmo'), { target: { value: 'abc' } });
+
+    expect(screen.getByText('Enter a valid dollar amount for Venmo.')).toBeInTheDocument();
+    expect(screen.queryByText('Balanced')).not.toBeInTheDocument();
+  });
+});
+
+/** The structured GraphQL-error result the controlled mutation seam hands
+ * back: `errorPolicy: 'all'`-shaped, so the panel's commit path sees
+ * `result.error` and classifies it through `isDefinitivePreCommitRejection`. */
+const structuredRejection = (errorCode: string, message: string): { data?: undefined; error: { message: string; errors: { message: string; extensions: { errorCode: string } }[] } } => ({
+  data: undefined,
+  error: { message, errors: [{ message, extensions: { errorCode } }] },
+});
+
+/** The per-entry idempotency, retry, failure-wording, busy-gate, panel-key,
+ * and unmount contracts of the quick-entry panel: distinct keys per draft
+ * group in one batch, fresh keys per later batch, an unchanged failed entry
+ * replaying its frozen (key, attempted version) while a definitive backend
+ * rejection drops the attempt slot for a fresh key at the refetched version,
+ * the batch cursor never advancing backwards after an ambiguous replay, the
+ * partial-failure wording that never claims nothing saved, the two
+ * validation channels with no latched alert, the busy gate across the panel
+ * and the section's write buttons, the per-event panel key, and the
+ * unmount-mid-batch refresh contract. */
+describe('EventSalesSection quick entry — idempotency, retry, and lifecycle', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    idempotencyKeyState.count = 0;
+    capturedCreateInputs = [];
+    deskMutation.active = false;
+    deskMutation.run = undefined;
+  });
+
+  test('two identical ledger rows get distinct idempotency keys and both commit', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [
+      capturingCreateSaleMock(),
+      capturingCreateSaleMock(),
+    ]);
+
+    // Two rows, same product, same quantity, same method: two logical writes.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Row 2 Cookie'), { target: { value: '2' } });
+
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(2);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+      payments: [{ paymentMethodCode: 'CASH', amountCents: 1000, otherDetails: null }],
+    });
+    expect(capturedCreateInputs[1]).toMatchObject({
+      expectedEventVersion: 4,
+      idempotencyKey: 'test-idempotency-key-2',
+    });
+    expect(capturedCreateInputs[0].idempotencyKey).not.toBe(capturedCreateInputs[1].idempotencyKey);
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    // Both rows cleared: the ledger is three fresh blanks again.
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+    expect(screen.getByLabelText('Row 3 Cookie')).toBeInTheDocument();
+  });
+
+  test('a second identical batch on the same mounted page mints a fresh idempotency key', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, [
+      capturingCreateSaleMock(),
+      capturingCreateSaleMock(),
+    ]);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    // The successful batch resets the draft; the next identical entry is a
+    // new logical write and must not replay the first batch's key. The reset
+    // settles after the request was captured, so wait for the cleared row.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+    });
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(2);
+    });
+    expect(capturedCreateInputs[1].idempotencyKey).toBe('test-idempotency-key-2');
+    expect(capturedCreateInputs[0].idempotencyKey).toBe('test-idempotency-key-1');
   });
 
   test('a mid-batch failure clears the saved sale, keeps the rest, and retries only the remainder', async () => {
@@ -1132,174 +1946,48 @@ describe('EventSalesSection quick entry', () => {
       ],
     );
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    fireEvent.change(screen.getByLabelText('Cookie — Venmo'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Row 2 Cookie'), { target: { value: '2' } });
+    await selectPaymentIn(user, individualTable(), 'Row 2 Payment Method', 'Venmo');
 
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    // Sale 1 (Cash) saved and cleared from the draft; sale 2 (Venmo) failed and stayed.
+    // The first sale saved; the second failed. The wording names both facts.
+    expect(
+      await screen.findByText(
+        'Saved 1 of 2 sales. The remaining 1 stay in the form — fix or save again to retry: version conflict',
+      ),
+    ).toBeInTheDocument();
+    expect(capturedCreateInputs).toHaveLength(1);
+
+    // The saved row cleared; the failed row stayed (and renumbered to Row 1).
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('2');
+    expect(screen.getByRole('combobox', { name: 'Row 1 Payment Method' })).toHaveTextContent('Venmo');
+    expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
     await waitFor(() => {
-      expect(screen.getByText(/Saved 1 of 2 sales/)).toBeInTheDocument();
-    });
-    expect(screen.getByText(/version conflict/)).toBeInTheDocument();
-    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('');
-    expect(screen.getByLabelText('Cookie — Venmo')).toHaveValue('2');
-    expect(onChanged).toHaveBeenCalledTimes(1);
-
-    // The panel is idle again once the post-failure refresh settles.
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+      expect(onChanged).toHaveBeenCalledTimes(1);
     });
 
-    // The retry submits only the remaining Venmo sale (the failed attempt
-    // never reached a capturing mock, so this is the second capture).
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    // Saving again retries ONLY the remainder; the saved sale is not repeated.
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(2);
     });
     expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'pm-venmo',
+      payments: [{ paymentMethodCode: 'pm-venmo', amountCents: 1000, otherDetails: null }],
       lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
+      expectedEventVersion: 4,
+      idempotencyKey: 'test-idempotency-key-2',
     });
     await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(2);
     });
-    expect(screen.getByLabelText('Cookie — Venmo')).toHaveValue('');
-  });
-
-  test('an aggregate over-allocation refuses before any mutation', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection({ allocations: [makeAllocation({ remainingQty: 3 })] }, []);
-
-    // Cash 2 + Venmo 2 = 4 units against an open allocation of 3.
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '2' } });
-    fireEvent.change(screen.getByLabelText('Cookie — Venmo'), { target: { value: '2' } });
-
-    // The refusal shows live, naming the product and the remaining allocation.
-    expect(
-      screen.getByText('Cookie: entered 4 units but only 3 remain in the open allocation.'),
-    ).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-    expect(capturedCreateInputs).toHaveLength(0);
-    expect(onChanged).not.toHaveBeenCalled();
-  });
-
-  test('the quick-entry panel hides for scheduled, finalized, and cancelled events', () => {
-    renderSection({ event: makeEvent({ status: 'SCHEDULED', effectiveStatus: 'SCHEDULED' }) });
-    expect(screen.queryByRole('table', { name: 'Tallied sales entry' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Save Tallied Sales$/ })).not.toBeInTheDocument();
-    cleanup();
-
-    renderSection({
-      event: makeEvent({ status: 'FINALIZED', effectiveStatus: 'FINALIZED' }),
-      sales: [makeSale()],
-    });
-    expect(screen.queryByRole('table', { name: 'Tallied sales entry' })).not.toBeInTheDocument();
-    cleanup();
-
-    renderSection({ event: makeEvent({ status: 'CANCELLED', effectiveStatus: 'CANCELLED' }) });
-    expect(screen.queryByRole('table', { name: 'Spreadsheet sales entry' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Save Spreadsheet Sales$/ })).not.toBeInTheDocument();
-    cleanup();
-
-    // An open (ENDED) event shows the panel; an empty catalog hides it too.
-    renderSection({ event: makeEvent({ status: 'ENDED', effectiveStatus: 'ENDED' }) });
-    expect(screen.getByRole('table', { name: 'Tallied sales entry' })).toBeInTheDocument();
-    cleanup();
-
-    renderSection({ catalogProducts: [] });
-    expect(screen.queryByRole('table', { name: 'Tallied sales entry' })).not.toBeInTheDocument();
-  });
-
-  test('a finalized-event reopen shows the em-dash Left column and skips the allocation gate', () => {
-    renderSection({
-      event: makeEvent({ status: 'REOPENED', effectiveStatus: 'REOPENED', latestFinalizationId: 'fin-1' }),
-      allocations: [makeAllocation({ status: 'OPEN', remainingQty: 0 })],
-    });
-
-    // Post-finalization, the Left column reads '—' for every product.
-    expect(screen.getAllByText('—')).toHaveLength(2);
-
-    // And a quantity beyond the stale allocation still plans cleanly (no refusal).
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '9' } });
-    expect(screen.queryByText(/remain in the open allocation/)).not.toBeInTheDocument();
-  });
-
-  test('two identical spreadsheet rows get distinct idempotency keys and both commit', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection(
-      { allocations: OPEN_ALLOCATIONS },
-      [capturingCreateSaleMock(), capturingCreateSaleMock()],
-    );
-
-    await user.click(screen.getByRole('button', { name: /^Spreadsheet Entry$/ }));
-
-    // Two rows, same payment, same product, same quantity: two logical writes.
-    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '2' } });
-    fireEvent.change(screen.getByLabelText('Row 2 Cookie'), { target: { value: '2' } });
-
-    await user.click(screen.getByRole('button', { name: /^Save Spreadsheet Sales$/ }));
-
-    await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(2);
-    });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'CASH',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
-      expectedEventVersion: 3,
-    });
-    expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'CASH',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
-      expectedEventVersion: 4,
-    });
-    // Identical payloads in distinct draft groups (row ids) get distinct keys.
-    expect(capturedCreateInputs[0].idempotencyKey).toBe('test-idempotency-key-1');
-    expect(capturedCreateInputs[1].idempotencyKey).toBe('test-idempotency-key-2');
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
-    // Both rows cleared from the draft after the batch.
     expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
-    expect(screen.getByLabelText('Row 2 Cookie')).toHaveValue('');
-  });
-
-  test('a second identical batch on the same mounted page mints a fresh idempotency key', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection(
-      { allocations: OPEN_ALLOCATIONS },
-      [capturingCreateSaleMock(), capturingCreateSaleMock()],
-    );
-
-    // Batch 1: one Cash sale.
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-    await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(1);
-    });
-    expect(capturedCreateInputs[0].idempotencyKey).toBe('test-idempotency-key-1');
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
-
-    // The panel is idle again and the draft reset; the same cell filled the
-    // same way is a brand-new logical write and must mint a fresh key.
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
-    });
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-    await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(2);
-    });
-    expect(capturedCreateInputs[1].idempotencyKey).toBe('test-idempotency-key-2');
-    expect(capturedCreateInputs[1].idempotencyKey).not.toBe(capturedCreateInputs[0].idempotencyKey);
   });
 
   test('an unchanged failed entry retries with its original key and attempted version', async () => {
     const user = userEvent.setup();
-    const { onChanged } = renderSection(
+    renderSection(
       { allocations: OPEN_ALLOCATIONS },
       [
         capturingCreateSaleMock(),
@@ -1308,357 +1996,313 @@ describe('EventSalesSection quick entry', () => {
       ],
     );
 
-    // Cash commits at v3; the Venmo attempt at v4 fails ambiguously (the
-    // write may have committed server-side while the response was dropped).
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    fireEvent.change(screen.getByLabelText('Cookie — Venmo'), { target: { value: '2' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Row 2 Cookie'), { target: { value: '2' } });
+    await selectPaymentIn(user, individualTable(), 'Row 2 Payment Method', 'Venmo');
 
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(2);
+      expect(
+        screen.getByText(
+          'Saved 1 of 2 sales. The remaining 1 stay in the form — fix or save again to retry: ambiguous timeout',
+        ),
+      ).toBeInTheDocument();
     });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'CASH',
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-    expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'pm-venmo',
-      expectedEventVersion: 4,
-      idempotencyKey: 'test-idempotency-key-2',
-    });
-    await waitFor(() => {
-      expect(screen.getByText(/Saved 1 of 2 sales/)).toBeInTheDocument();
-    });
+    expect(capturedCreateInputs).toHaveLength(2);
 
-    // The panel is idle again once the post-failure refresh settles.
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
-    });
-
-    // Retry with the draft unchanged: the Venmo entry replays its ORIGINAL
-    // key and its ORIGINAL attempted version (4) - not the freshly-read
-    // event.version (3) - so the backend's replay cache answers the retry
-    // cleanly instead of refusing a key reuse or double-selling.
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    // The unchanged retry replays the failed entry's exact (key, version).
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(3);
     });
     expect(capturedCreateInputs[2]).toMatchObject({
-      paymentMethodCode: 'pm-venmo',
-      lineItems: [{ productId: 'prod-1', immediateQty: 2 }],
-      expectedEventVersion: 4,
-      idempotencyKey: 'test-idempotency-key-2',
+      expectedEventVersion: capturedCreateInputs[1].expectedEventVersion,
+      idempotencyKey: capturedCreateInputs[1].idempotencyKey,
     });
-    expect(capturedCreateInputs[2].idempotencyKey).toBe(capturedCreateInputs[1].idempotencyKey);
+    expect(capturedCreateInputs[2].idempotencyKey).toBe('test-idempotency-key-2');
+    // The replayed entry's commit resolves after the request was captured
+    // (the capture pushes synchronously in the click handler; the mock's
+    // result settles later), so the cleared form must be waited for.
     await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(2);
+      expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
     });
-    expect(screen.getByLabelText('Cookie — Venmo')).toHaveValue('');
   });
 
-  test('a definitive backend CONFLICT clears the attempt slot: the unchanged retry mints a fresh key at the refreshed version', async () => {
+  test('a definitive backend CONFLICT clears the attempt slot so the retry mints a fresh key at the refetched version', async () => {
     const user = userEvent.setup();
-    // Attempt 1 resolves with the structured GraphQL error the backend emits
-    // for the OCC version guard: a definitive rejection (no IDEM# marker was
-    // stored), so the frozen (key, version) pair must NOT be replayed.
-    let attempt = 0;
     deskMutation.active = true;
+    let calls = 0;
     deskMutation.run = async (input: Record<string, unknown>) => {
       capturedCreateInputs.push(input);
-      attempt += 1;
-      if (attempt === 1) {
-        return {
-          data: undefined,
-          error: {
-            message: 'Show & Sell event version changed; re-read and retry',
-            errors: [
-              { message: 'Show & Sell event version changed; re-read and retry', extensions: { errorCode: 'CONFLICT' } },
-            ],
-          },
-        };
+      calls += 1;
+      if (calls === 1) {
+        return structuredRejection('CONFLICT', 'Show & Sell event version changed; re-read and retry');
       }
       return { data: { createShowAndSellSale: makeSale() } };
     };
-    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    const base = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    // Attempt 1 fails at event.version 3 with the definitive CONFLICT.
     await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(1);
+      expect(
+        screen.getByText('Could not save: Show & Sell event version changed; re-read and retry'),
+      ).toBeInTheDocument();
     });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'CASH',
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-    expect(await screen.findByText(/Could not save: Show & Sell event version changed/)).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
-    });
+    // The panel is idle again and the draft survives.
+    expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('1');
 
-    // onChanged()'s refresh landed: the event moved from v3 to v5.
-    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
+    // The event version lands from the parent's refresh; the retry must mint
+    // a fresh key and target the refetched version.
+    base.rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, base.onChanged));
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    // Saving again WITHOUT editing any cell: the dropped attempt record
-    // mints a FRESH key at the refreshed version 5 - replaying the frozen
-    // (key-1, version 3) pair could only fail the same OCC check forever.
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    // The CONFLICT attempt is already in the capture list (the controlled
+    // seam pushes every call), so the retry's fresh-key input is the SECOND
+    // captured one.
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(2);
     });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
     expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'CASH',
       expectedEventVersion: 5,
-    });
-    expect(capturedCreateInputs[1].idempotencyKey).toBe('test-idempotency-key-2');
-
-    // The retry commits: the batch error clears and the draft resets.
-    await waitFor(() => {
-      expect(screen.queryByText(/Could not save/)).not.toBeInTheDocument();
-      expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('');
+      idempotencyKey: 'test-idempotency-key-2',
     });
     await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(2);
+      expect(base.onChanged).toHaveBeenCalledTimes(2);
     });
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
   });
 
   test('an ambiguous INTERNAL_ERROR preserves the frozen (key, version) for an exact replay', async () => {
     const user = userEvent.setup();
-    // A 5xx-shaped rejection is ambiguous: the commit outcome is unknown, so
-    // the attempt record survives and the unchanged retry replays exactly.
-    let attempt = 0;
     deskMutation.active = true;
+    let calls = 0;
     deskMutation.run = async (input: Record<string, unknown>) => {
       capturedCreateInputs.push(input);
-      attempt += 1;
-      if (attempt === 1) {
-        return {
-          data: undefined,
-          error: {
-            message: 'The service is temporarily unavailable',
-            errors: [{ message: 'The service is temporarily unavailable', extensions: { errorCode: 'INTERNAL_ERROR' } }],
-          },
-        };
+      calls += 1;
+      if (calls === 1) {
+        return { data: undefined, error: new Error('internal failure') };
       }
       return { data: { createShowAndSellSale: makeSale() } };
     };
-    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    const base = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
     await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(1);
+      expect(screen.getByText('Could not save: internal failure')).toBeInTheDocument();
     });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'CASH',
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
-    });
+    expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
 
-    // The refresh moved the event to v5, but the ambiguous 5xx keeps the
-    // frozen pair: the unchanged retry replays (key-1, version 3) exactly,
-    // which the backend's replay cache answers cleanly if the write
-    // committed, or the OCC check passes against an untouched v3 if not.
-    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
-
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    // The unchanged retry replays the exact frozen pair - no new key, and the
+    // attempted version (not the refetched one) because the event never moved.
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(2);
     });
-    expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'CASH',
+    expect(capturedCreateInputs[0]).toMatchObject({
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
     });
-    expect(capturedCreateInputs[1].idempotencyKey).toBe(capturedCreateInputs[0].idempotencyKey);
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(capturedCreateInputs[1]).toMatchObject({
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
     });
+    await waitFor(() => {
+      expect(base.onChanged).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
   });
 
   test('a DATABASE_ERROR (DynamoDB HTTP 500) is ambiguous: the unchanged retry replays the frozen pair', async () => {
     const user = userEvent.setup();
-    // `classify_dynamodb_error` maps DynamoDB HTTP 500 to DATABASE_ERROR; the
-    // commit outcome is unknown, so the old non-5xx denylist failed open on
-    // it. The fail-safe pre-commit allowlist must keep the attempt record and
-    // replay the frozen (key, version) instead of minting a fresh key.
-    let attempt = 0;
     deskMutation.active = true;
+    let calls = 0;
     deskMutation.run = async (input: Record<string, unknown>) => {
       capturedCreateInputs.push(input);
-      attempt += 1;
-      if (attempt === 1) {
-        return {
-          data: undefined,
-          error: {
-            message: 'A DynamoDB error occurred',
-            errors: [{ message: 'A DynamoDB error occurred', extensions: { errorCode: 'DATABASE_ERROR' } }],
-          },
-        };
+      calls += 1;
+      if (calls === 1) {
+        return structuredRejection('DATABASE_ERROR', 'DynamoDB internal error');
       }
       return { data: { createShowAndSellSale: makeSale() } };
     };
-    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
     await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(1);
-    });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'CASH',
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+      expect(screen.getByText('Could not save: DynamoDB internal error')).toBeInTheDocument();
     });
 
-    // The refresh moved the event to v5, but DATABASE_ERROR is not on the
-    // pre-commit allowlist: the unchanged retry replays (key-1, version 3)
-    // exactly instead of minting a fresh key at the refetched version.
-    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
-
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(2);
     });
     expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'CASH',
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
-    });
-    expect(capturedCreateInputs[1].idempotencyKey).toBe(capturedCreateInputs[0].idempotencyKey);
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(2);
     });
   });
 
   test('after an ambiguous replay, the next batch entry advances from the refreshed version, not the replayed one', async () => {
     const user = userEvent.setup();
-    let call = 0;
     deskMutation.active = true;
+    let calls = 0;
     deskMutation.run = async (input: Record<string, unknown>) => {
       capturedCreateInputs.push(input);
-      call += 1;
-      if (call === 1) {
-        // The ambiguous transport timeout: no structured code, the commit
-        // outcome is unknown, and the (key, version) pair stays frozen.
+      calls += 1;
+      if (calls === 1) {
         throw new Error('network timeout');
       }
       return { data: { createShowAndSellSale: makeSale() } };
     };
-    const { rerender, onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    // Two entries - Cash and Check - both against the OPEN allocations.
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    fireEvent.change(screen.getByLabelText('Cookie — Check'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    const base = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Row 2 Cookie'), { target: { value: '1' } });
+    await selectPaymentIn(user, individualTable(), 'Row 2 Payment Method', 'Check');
 
-    // Entry 1 (Cash) fails ambiguously at v3; the batch stops, nothing saved.
+    // The first entry's mutation fails ambiguously; the batch stops there.
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
-      expect(capturedCreateInputs).toHaveLength(1);
+      expect(screen.getByText('Could not save: network timeout')).toBeInTheDocument();
     });
-    expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'CASH',
-      expectedEventVersion: 3,
-      idempotencyKey: 'test-idempotency-key-1',
-    });
-    expect(await screen.findByText(/Could not save: network timeout/)).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
-    });
+    expect(capturedCreateInputs).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
 
-    // The refresh moved the event to v5 (the timed-out write committed and
-    // another writer landed on top of it).
-    rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }, onChanged));
+    // The parent's refresh lands the bumped version. The unchanged failed
+    // entry replays its frozen (key-1, v3); the NEXT entry must advance from
+    // the refreshed version (v5), never from the replayed one (v3 + 1 = v4).
+    base.rerender(sectionElement(makeEvent({ version: 5 }), { allocations: OPEN_ALLOCATIONS }));
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    // The unchanged retry replays Cash with (key-1, version 3) - clean
-    // against the committed write - and Check must then advance from the
-    // REFRESHED v5, not v3+1=4, or its OCC check would fail.
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(3);
     });
     expect(capturedCreateInputs[1]).toMatchObject({
-      paymentMethodCode: 'CASH',
       expectedEventVersion: 3,
       idempotencyKey: 'test-idempotency-key-1',
+      payments: [{ paymentMethodCode: 'CASH', amountCents: 500, otherDetails: null }],
     });
     expect(capturedCreateInputs[2]).toMatchObject({
-      paymentMethodCode: 'CHECK',
       expectedEventVersion: 5,
       idempotencyKey: 'test-idempotency-key-2',
-    });
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(2);
+      payments: [{ paymentMethodCode: 'CHECK', amountCents: 500, otherDetails: null }],
     });
   });
 
-  test('switching the event under a mounted section remounts the panel and resets the draft', async () => {
-    const { rerender } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+  test('a mutation result carrying a GraphQL error fails the batch and keeps the draft', async () => {
+    const user = userEvent.setup();
+    deskMutation.active = true;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      return { data: undefined, error: new Error('version conflict') };
+    };
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '2' } });
-    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('2');
+    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    // ShowAndSellDetailPage's pathless layout can swap :showAndSellId under
-    // a mounted EventSalesSection; the panel's key={event.showAndSellId}
-    // forces a clean remount, so the old event's draft (and its attempt
-    // records) can never leak into the new event's desk.
-    rerender(sectionElement(makeEvent({ showAndSellId: 'ss-2' }), { allocations: OPEN_ALLOCATIONS }));
+    expect(await screen.findByText('Could not save: version conflict')).toBeInTheDocument();
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('1');
+    expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
 
-    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('');
-    expect(screen.getByRole('table', { name: 'Tallied sales entry' })).toBeInTheDocument();
+  test('a bare non-Error rejection still reports the plain failure message', async () => {
+    const user = userEvent.setup();
+    // A transport can reject with a bare value; the batch message must not
+    // depend on the rejection being an Error instance. getErrorMessage
+    // surfaces a bare string verbatim.
+    deskMutation.active = true;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      throw 'the transport exploded';
+    };
+
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+
+    expect(await screen.findByText('Could not save: the transport exploded')).toBeInTheDocument();
   });
 
   test('a batch that saves nothing says "Could not save", never "No sales were saved"', async () => {
     const user = userEvent.setup();
     const { onChanged } = renderSection(
       { allocations: OPEN_ALLOCATIONS },
-      [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'the booth sheet went offline')],
+      [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'offline')],
     );
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    await waitFor(() => {
-      expect(screen.getByText('Could not save: the booth sheet went offline')).toBeInTheDocument();
-    });
-    // Never claim nothing saved in a way a retry would contradict - and the
-    // entry stays in the draft for the retry.
+    expect(await screen.findByText('Could not save: offline')).toBeInTheDocument();
     expect(screen.queryByText(/No sales were saved/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('1');
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    // The entry stays in the draft for a retry.
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('1');
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('dismissing the batch error alert clears it and keeps the draft for a retry', async () => {
+    const user = userEvent.setup();
+    renderSection(
+      { allocations: OPEN_ALLOCATIONS },
+      [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'offline'), capturingCreateSaleMock()],
+    );
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    expect(await screen.findByText('Could not save: offline')).toBeInTheDocument();
+
+    // The dismissible error channel closes on its own button...
+    const alert = screen.getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    // ...and the draft survives for the retry, which lands.
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('1');
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    // The success that clears the row settles after the request was captured,
+    // so the cleared draft must be waited for rather than read synchronously.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+    });
   });
 
   test('fixing an invalid cell clears the validation alert with no latched batch error', async () => {
     const user = userEvent.setup();
     renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: 'abc' } });
-    await waitFor(() => {
-      expect(
-        screen.getByText('Quantity for Cookie must be a whole number from 0 to 1,000,000.'),
-      ).toBeInTheDocument();
-    });
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: 'abc' } });
+    expect(
+      screen.getByText('Row 1: Quantity for Cookie must be a whole number from 0 to 1,000,000.'),
+    ).toBeInTheDocument();
 
-    // Clicking Save must NOT latch the refusal into a dismissible batch
-    // error; the live validation alert is the only alert.
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Quantity for Cookie must be a whole number from 0 to 1,000,000.',
-    );
+    // Save with the invalid cell: the live refusal re-renders, never latches
+    // into the dismissible batch-error channel.
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    expect(
+      screen.getByText('Row 1: Quantity for Cookie must be a whole number from 0 to 1,000,000.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Could not save/)).not.toBeInTheDocument();
 
-    // Fixing the cell clears the refusal immediately - no stale latched alert.
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    // Fixing the cell clears the alert with no further Save click.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -1666,31 +2310,25 @@ describe('EventSalesSection quick entry', () => {
     const user = userEvent.setup();
     renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    // A fresh empty form shows no alert.
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    // Nothing entered: Save refuses the empty batch with the hint.
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    expect(
+      await screen.findByText('Enter a quantity of at least 1 for at least one product.'),
+    ).toBeInTheDocument();
 
-    // Clicking Save on the empty form shows the empty-batch hint.
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-    await waitFor(() => {
-      expect(
-        screen.getByText('Enter a quantity of at least 1 for at least one product.'),
-      ).toBeInTheDocument();
-    });
-
-    // A mode switch clears the hint.
-    await user.click(screen.getByRole('button', { name: /^Spreadsheet Entry$/ }));
+    // Any edit clears it...
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
     expect(
       screen.queryByText('Enter a quantity of at least 1 for at least one product.'),
     ).not.toBeInTheDocument();
 
-    // Saving the empty spreadsheet form shows it again; editing a cell clears it.
-    await user.click(screen.getByRole('button', { name: /^Save Spreadsheet Sales$/ }));
-    await waitFor(() => {
-      expect(
-        screen.getByText('Enter a quantity of at least 1 for at least one product.'),
-      ).toBeInTheDocument();
-    });
-    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    // ...and so does a mode switch: the empty tallied draft refuses again.
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    expect(
+      await screen.findByText('Enter a quantity of at least 1 for at least one product.'),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '1' } });
     expect(
       screen.queryByText('Enter a quantity of at least 1 for at least one product.'),
     ).not.toBeInTheDocument();
@@ -1709,22 +2347,21 @@ describe('EventSalesSection quick entry', () => {
       onChanged,
     );
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
 
     // Clicking Save latches the busy gate synchronously, before the first
     // mutation resolves: the panel's own Save and mode toggle are shut.
-    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-    expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^Tallied Totals$/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Record Tallied Totals$/ })).toBeDisabled();
 
     // The batch's mutation lands and the panel holds the gate through its
     // pending async refresh; the section's writes are gated by the panel's
     // busy flag (batchBusy via onBusyChange).
     await waitFor(() => {
       expect(onChanged).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeDisabled();
-      expect(screen.getByRole('button', { name: /^Spreadsheet Entry$/ })).toBeDisabled();
-      expect(recordButton()).toBeDisabled();
+      expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /^Record Individual Sales$/ })).toBeDisabled();
       expect(screen.getByRole('button', { name: /^Correct$/ })).toBeDisabled();
       expect(screen.getByRole('button', { name: /^Void$/ })).toBeDisabled();
     });
@@ -1734,134 +2371,82 @@ describe('EventSalesSection quick entry', () => {
       releaseRefresh?.();
     });
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
-      expect(screen.getByRole('button', { name: /^Spreadsheet Entry$/ })).toBeEnabled();
-      expect(recordButton()).toBeEnabled();
+      expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /^Record Tallied Totals$/ })).toBeEnabled();
       expect(screen.getByRole('button', { name: /^Correct$/ })).toBeEnabled();
       expect(screen.getByRole('button', { name: /^Void$/ })).toBeEnabled();
     });
   });
 
-  test('a spreadsheet row paid Other reveals its own details field and submits them', async () => {
+  test('a Save click while the panel is busy is swallowed without a second batch', async () => {
     const user = userEvent.setup();
-    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
-
-    await user.click(screen.getByRole('button', { name: /^Spreadsheet Entry$/ }));
-
-    // Row 1 pays with Other: its own details field appears under the selector.
-    await user.click(screen.getByRole('combobox', { name: 'Row 1 Payment Method' }));
-    await user.click(await screen.findByRole('option', { name: 'Other' }));
-    expect(screen.getByLabelText('Row 1 Other Details')).toBeInTheDocument();
+    let releaseRefresh: (() => void) | undefined;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const onChanged = vi.fn(() => refreshGate);
+    renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()], undefined, onChanged);
 
     fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    // The blank-details refusal shows live for the row, before any mutation.
-    expect(screen.getByText('Other Payment Details must be non-blank text.')).toBeInTheDocument();
+    // The batch is busy through its pending refresh; the Save button is shut.
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeDisabled();
+    });
 
-    fireEvent.change(screen.getByLabelText('Row 1 Other Details'), { target: { value: 'split tender' } });
-    expect(screen.queryByText('Other Payment Details must be non-blank text.')).not.toBeInTheDocument();
+    // A click attempted while busy must not start a second batch. (The
+    // disabled attribute already blocks delivery - React never routes
+    // synthetic clicks to a disabled button - so handleSubmit's busy gate is
+    // defense-in-depth for states the DOM cannot express.)
+    fireEvent.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
-    await user.click(screen.getByRole('button', { name: /^Save Spreadsheet Sales$/ }));
+    await act(async () => {
+      releaseRefresh?.();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
+    });
+    expect(capturedCreateInputs).toHaveLength(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('clicking the already-active mode toggle keeps the mode and the draft', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '2' } });
+
+    // An exclusive toggle group reports a click on its selected button as a
+    // null change; the panel must ignore it (no mode switch, no draft loss).
+    await user.click(screen.getByRole('button', { name: /^Record Individual Sales$/ }));
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('2');
+    expect(screen.getByRole('button', { name: /^Record Individual Sales$/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('switching the event under a mounted section remounts the panel and resets the draft', async () => {
+    const user = userEvent.setup();
+    const base = renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()]);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '2' } });
+
+    // The pathless layout route swaps :showAndSellId under the mounted
+    // section; the per-event panel key forces a clean remount.
+    base.rerender(sectionElement(makeEvent({ showAndSellId: 'ss-2', version: 9 }), { allocations: OPEN_ALLOCATIONS }));
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+
+    // The fresh panel targets the new event at its own version.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
       expect(capturedCreateInputs).toHaveLength(1);
     });
     expect(capturedCreateInputs[0]).toMatchObject({
-      paymentMethodCode: 'OTHER',
-      otherDetails: 'split tender',
-      lineItems: [{ productId: 'prod-1', immediateQty: 1 }],
-      expectedEventVersion: 3,
+      showAndSellId: 'ss-2',
+      expectedEventVersion: 9,
+      idempotencyKey: 'test-idempotency-key-1',
     });
-    await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  test('removing spreadsheet rows renumbers the ledger and emptying it refuses the empty batch', async () => {
-    const user = userEvent.setup();
-    renderSection({ allocations: OPEN_ALLOCATIONS }, []);
-
-    await user.click(screen.getByRole('button', { name: /^Spreadsheet Entry$/ }));
-    expect(screen.getByRole('button', { name: 'Remove row 3' })).toBeInTheDocument();
-
-    // Removing the first row shifts every later row up one index.
-    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
-    expect(screen.queryByRole('button', { name: 'Remove row 3' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Remove row 2' })).toBeInTheDocument();
-
-    // Removing the rest empties the ledger; Save then shows the empty-batch hint.
-    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
-    await user.click(screen.getByRole('button', { name: 'Remove row 1' }));
-    expect(screen.queryByLabelText('Row 1 Cookie')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /^Save Spreadsheet Sales$/ }));
-    expect(
-      await screen.findByText('Enter a quantity of at least 1 for at least one product.'),
-    ).toBeInTheDocument();
-  });
-
-  test('dismissing the batch error alert clears it and keeps the draft for a retry', async () => {
-    const user = userEvent.setup();
-    const { onChanged } = renderSection(
-      { allocations: OPEN_ALLOCATIONS },
-      [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'the booth sheet went offline')],
-    );
-
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Could not save: the booth sheet went offline');
-
-    // Dismiss closes the alert; the unsaved entry stays in the draft.
-    await user.click(within(alert).getByRole('button'));
-    await waitFor(() => {
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    });
-    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('1');
-    expect(onChanged).toHaveBeenCalledTimes(1);
-  });
-
-  test('a mutation result carrying a GraphQL error fails the batch', async () => {
-    const user = userEvent.setup();
-    // The resolved-with-error shape `errorPolicy: 'all'` produces: the panel
-    // must treat it as a failure instead of reading missing `data`. The seam
-    // must be active before the first render so every render takes the same
-    // hook path.
-    deskMutation.active = true;
-    deskMutation.run = async () => ({
-      data: undefined,
-      // Apollo v4's resolved-with-error shape: the error carries the GraphQL
-      // error list (CombinedGraphQLErrors has `message` plus `errors`), which
-      // is what the panel now throws through for getErrorMessage/getErrorCode.
-      error: { message: 'the allocation moved', errors: [{ message: 'the allocation moved' }] },
-    });
-    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
-
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-
-    expect(await screen.findByText('Could not save: the allocation moved')).toBeInTheDocument();
-    expect(onChanged).toHaveBeenCalledTimes(1);
-  });
-
-  test('a bare non-Error rejection still reports the plain failure message', async () => {
-    const user = userEvent.setup();
-    // A transport can reject with a bare value; the batch message must not
-    // depend on the rejection being an Error instance. getErrorMessage
-    // surfaces a bare string verbatim (every other non-Apollo shape falls
-    // back to the plain failure message). Active before render, like the
-    // resolved-error test above.
-    deskMutation.active = true;
-    deskMutation.run = async () => {
-      throw 'the transport exploded';
-    };
-    const { onChanged } = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
-
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-
-    expect(await screen.findByText('Could not save: the transport exploded')).toBeInTheDocument();
-    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
   test('unmounting mid-batch still refreshes the parent once the committed sale lands', async () => {
@@ -1870,9 +2455,10 @@ describe('EventSalesSection quick entry', () => {
       [capturingCreateSaleMock(75), capturingCreateSaleMock()],
     );
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    fireEvent.change(screen.getByLabelText('Cookie — Venmo'), { target: { value: '2' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Row 2 Cookie'), { target: { value: '2' } });
+    await selectPaymentIn(userEvent.setup(), individualTable(), 'Row 2 Payment Method', 'Venmo');
+    fireEvent.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
     // The first mutation is in flight when the panel unmounts.
     unmount();
@@ -1890,8 +2476,8 @@ describe('EventSalesSection quick entry', () => {
       [capturingCreateSaleMock(75)],
     );
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     unmount();
     await new Promise((resolve) => setTimeout(resolve, 250));
 
@@ -1904,8 +2490,8 @@ describe('EventSalesSection quick entry', () => {
       [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'offline', 75)],
     );
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     unmount();
     await new Promise((resolve) => setTimeout(resolve, 250));
 
@@ -1926,8 +2512,8 @@ describe('EventSalesSection quick entry', () => {
       onChanged,
     );
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
 
     // The batch committed and the refresh is in flight; unmount before it settles.
     await waitFor(() => {
@@ -1940,50 +2526,221 @@ describe('EventSalesSection quick entry', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  test('a Save click while the panel is busy is swallowed without a second batch', async () => {
+  test('an individual record survives a clean tallied commit and replays its frozen pair after a version bump', async () => {
     const user = userEvent.setup();
-    let releaseRefresh: (() => void) | undefined;
-    const refreshGate = new Promise<void>((resolve) => {
-      releaseRefresh = resolve;
-    });
-    const onChanged = vi.fn(() => refreshGate);
-    renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()], undefined, onChanged);
+    deskMutation.active = true;
+    let calls = 0;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      calls += 1;
+      if (calls === 1) {
+        return structuredRejection('DATABASE_ERROR', 'ambiguous timeout');
+      }
+      return { data: { createShowAndSellSale: makeSale() } };
+    };
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '1' } });
-    await user.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
+    const base = renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    // The batch is busy through its pending refresh; the Save button is shut.
+    // The individual row fails ambiguously: its (key-1, v3) record is
+    // preserved for an exact replay.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
     await waitFor(() => {
-      expect(onChanged).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeDisabled();
+      expect(screen.getByText('Could not save: ambiguous timeout')).toBeInTheDocument();
     });
 
-    // A click attempted while busy must not start a second batch. (The
-    // disabled attribute already blocks delivery - React never routes
-    // synthetic clicks to a disabled button - so handleSubmit's busy gate is
-    // defense-in-depth for states the DOM cannot express.)
-    fireEvent.click(screen.getByRole('button', { name: /^Save Tallied Sales$/ }));
-
-    await act(async () => {
-      releaseRefresh?.();
-    });
+    // A clean tallied commit resets ONLY the tallied draft and the 'tallied'
+    // attempt record - the individual record must survive.
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '5' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Save Tallied Sales$/ })).toBeEnabled();
+      expect(capturedCreateInputs).toHaveLength(2);
     });
-    expect(capturedCreateInputs).toHaveLength(1);
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(capturedCreateInputs[1]).toMatchObject({
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-2',
+    });
+
+    // Back in Individual mode the failed row survived; the event version has
+    // moved on, but the unchanged retry still replays the frozen (key-1, v3)
+    // pair - never the refetched version.
+    await user.click(screen.getByRole('button', { name: /^Record Individual Sales$/ }));
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('1');
+    base.rerender(sectionElement(makeEvent({ version: 9 }), { allocations: OPEN_ALLOCATIONS }, base.onChanged));
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(3);
+    });
+    expect(capturedCreateInputs[2]).toMatchObject({
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+    // The replayed commit resolves after the request was captured, so the
+    // cleared row must be waited for.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+    });
   });
 
-  test('clicking the already-active mode toggle keeps the mode and the draft', async () => {
+  test('a clean individual commit prunes stale row records but keeps the tallied record', async () => {
     const user = userEvent.setup();
+    deskMutation.active = true;
+    let calls = 0;
+    deskMutation.run = async (input: Record<string, unknown>) => {
+      capturedCreateInputs.push(input);
+      calls += 1;
+      if (calls <= 2) {
+        return structuredRejection('DATABASE_ERROR', 'ambiguous timeout');
+      }
+      return { data: { createShowAndSellSale: makeSale() } };
+    };
+
     renderSection({ allocations: OPEN_ALLOCATIONS }, []);
 
-    fireEvent.change(screen.getByLabelText('Cookie — Cash'), { target: { value: '2' } });
+    // A tallied batch fails ambiguously first: its 'tallied' record is
+    // preserved.
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    fireEvent.change(screen.getByLabelText('Qty sold for Cookie'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Amount for Cash'), { target: { value: '5' } });
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Could not save: ambiguous timeout')).toBeInTheDocument();
+    });
 
-    // An exclusive toggle group reports a click on its selected button as a
-    // null change; the panel must ignore it (no mode switch, no draft loss).
-    await user.click(screen.getByRole('button', { name: /^Tallied Totals$/ }));
-    expect(screen.getByLabelText('Cookie — Cash')).toHaveValue('2');
-    expect(screen.getByRole('button', { name: /^Tallied Totals$/ })).toHaveAttribute('aria-pressed', 'true');
+    // An individual row then fails ambiguously too: its record is preserved.
+    await user.click(screen.getByRole('button', { name: /^Record Individual Sales$/ }));
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '2' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Could not save: ambiguous timeout')).toBeInTheDocument();
+    });
+
+    // Emptying row 1 takes it out of the plan but NOT out of the attempt map.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '' } });
+
+    // A clean commit of row 2 must prune row 1's stale record while the
+    // tallied record survives for its own retry.
+    fireEvent.change(screen.getByLabelText('Row 2 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(3);
+    });
+    expect(capturedCreateInputs[2]).toMatchObject({
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-3',
+    });
+
+    // The tallied record survived the individual cleanup: switching back and
+    // saving replays its frozen (key-1, v3).
+    await user.click(screen.getByRole('button', { name: /^Record Tallied Totals$/ }));
+    expect(screen.getByLabelText('Qty sold for Cookie')).toHaveValue('1');
+    await user.click(screen.getByRole('button', { name: /^Save Tallied Totals$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(4);
+    });
+    expect(capturedCreateInputs[3]).toMatchObject({
+      expectedEventVersion: 3,
+      idempotencyKey: 'test-idempotency-key-1',
+    });
+  });
+
+  test('a rejecting onChanged surfaces a user-facing error instead of an unhandled rejection', async () => {
+    const user = userEvent.setup();
+    const onChanged = vi.fn(() => Promise.reject(new Error('refresh exploded')));
+    renderSection({ allocations: OPEN_ALLOCATIONS }, [capturingCreateSaleMock()], undefined, onChanged);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+
+    // The sale committed; the refresh rejected. The panel turns the rejection
+    // into the dismissible batch error instead of letting it escape as an
+    // unhandled promise rejection.
+    expect(
+      await screen.findByText(
+        'Saved, but refreshing the event failed. Refresh before retrying: refresh exploded',
+      ),
+    ).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /^Save Individual Sales$/ })).toBeEnabled();
+    // The clean batch still reset the draft.
+    expect(screen.getByLabelText('Row 1 Cookie')).toHaveValue('');
+  });
+
+  test('an unmounted panel swallows a rejecting refresh without an unhandled rejection', async () => {
+    const { unmount, onChanged } = renderSection(
+      { allocations: OPEN_ALLOCATIONS },
+      [capturingCreateSaleMock(75)],
+      undefined,
+      vi.fn(() => Promise.reject(new Error('refresh exploded'))),
+    );
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    // The committed sale still notified the parent exactly once; the
+    // rejection was swallowed by the unmounted branch's catch.
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(capturedCreateInputs).toHaveLength(1);
+  });
+});
+
+/** The Record Individual Sales mode's aggregate allocation gate: the batch
+ * refuses live when a product's total entered units exceed its OPEN
+ * allocation, blocks Save, and skips the gate entirely on finalized-event
+ * reopens (where the Left column's premise no longer holds). */
+describe('EventSalesSection quick entry — individual allocation gate', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    idempotencyKeyState.count = 0;
+    capturedCreateInputs = [];
+    deskMutation.active = false;
+    deskMutation.run = undefined;
+  });
+
+  test('individual mode refuses over-allocation live and blocks Save', async () => {
+    const user = userEvent.setup();
+    renderSection({ allocations: [makeAllocation({ allocatedQty: 3, remainingQty: 3 })] }, []);
+
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '4' } });
+
+    expect(
+      screen.getByText('Cookie: entered 4 units but only 3 remain in the open allocation.'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    expect(capturedCreateInputs).toHaveLength(0);
+  });
+
+  test('a finalized-event reopen skips the individual mode allocation gate', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection(
+      {
+        event: makeEvent({ status: 'REOPENED', effectiveStatus: 'REOPENED', latestFinalizationId: 'fin-1' }),
+        allocations: [makeAllocation({ status: 'OPEN', remainingQty: 0 })],
+      },
+      [capturingCreateSaleMock()],
+    );
+
+    // The stale allocation no longer gates entry post-finalization.
+    fireEvent.change(screen.getByLabelText('Row 1 Cookie'), { target: { value: '9' } });
+    expect(screen.queryByText(/remain in the open allocation/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Save Individual Sales$/ }));
+    await waitFor(() => {
+      expect(capturedCreateInputs).toHaveLength(1);
+    });
+    expect(capturedCreateInputs[0]).toMatchObject({
+      payments: [{ paymentMethodCode: 'CASH', amountCents: 4500, otherDetails: null }],
+      lineItems: [{ productId: 'prod-1', immediateQty: 9 }],
+      expectedEventVersion: 3,
+    });
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
   });
 });

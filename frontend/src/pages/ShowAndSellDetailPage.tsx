@@ -319,7 +319,7 @@ const renderSalesSection = ({
     unitPaymentMethods={unitPaymentMethods}
     allocations={allocations}
     sales={sales}
-    onChanged={() => { void refetchAll(); }}
+    onChanged={refetchAll}
     onOpenPrintableSheets={onOpenPrintableSheets}
   />
 );

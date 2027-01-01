@@ -3,10 +3,12 @@
  *
  * Pure function over the unit campaign's event dataset: one summary row per
  * event (sale count, the approved finalization's pool/cash/minutes, and the
- * payment-method breakdown built from each sale's FROZEN
- * `paymentMethodSnapshot.displayName`), cross-event totals, and the CSV/XLSX
- * tables. VOIDED sales are excluded from the pool, the sale counts, and the
- * breakdown — a voided sale no longer counts toward the event's totals.
+ * payment-method breakdown built from each counted sale's FROZEN payment
+ * legs — every leg's `displayName`/`amountCents`, so a split sale
+ * attributes each tender to its own method), cross-event totals, and the
+ * CSV/XLSX tables. VOIDED sales are excluded from the pool, the sale
+ * counts, and the breakdown — a voided sale no longer counts toward the
+ * event's totals.
  *
  * All money is integer cents; display cells render through `formatCents`, so
  * the screen data, the CSV, and the XLSX carry identical amounts. No float
@@ -69,15 +71,20 @@ function isCountedSale(sale: SaleInput): boolean {
 }
 
 /**
- * Sums each counted sale's total under its payment method's display name —
- * the name frozen at sale time, so later edits to the method cannot rewrite
- * history. Keys keep first-seen order; the table cell sorts them.
+ * Sums every counted sale's payment legs under each leg's FROZEN display
+ * name — frozen at sale time, so later edits to the method cannot rewrite
+ * history. A single-method sale contributes its whole total under its one
+ * method; a split sale contributes each leg's own `amountCents` under its
+ * own `displayName` (a $45 sale tendered $20 Cash + $25 Credit Card adds
+ * $20.00 to Cash and $25.00 to Credit Card, never $45.00 to one method).
+ * Keys keep first-seen order; the table cell sorts them.
  */
 function paymentMethodBreakdown(countedSales: SaleInput[]): Record<string, number> {
   const totals = new Map<string, number>();
   for (const sale of countedSales) {
-    const name = sale.paymentMethodSnapshot.displayName;
-    totals.set(name, (totals.get(name) ?? 0) + sale.totalCents);
+    for (const leg of sale.payments) {
+      totals.set(leg.displayName, (totals.get(leg.displayName) ?? 0) + leg.amountCents);
+    }
   }
   // Object.fromEntries defines own data properties (even for "__proto__"),
   // never invoking Object.prototype setters.

@@ -1047,15 +1047,11 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         sched.set_target_quantity("Caramel", 2)
         sched.save_allocations()
         sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-        sales.record_sale(
-            {"Caramel": 2},
-            buyer_name="Council Buyer",
-            payment_label="Other",
-            other_details="Check expected next week",
-        )
-        row = sales.sale_row_text("Council Buyer")
-        assert "· Other · $60.00" in row, f"Sale row must carry the Other snapshot and total: {row!r}"
-        assert "Caramel × 2" in row, f"Sale row must carry the product line: {row!r}"
+        sales.save_individual_sale({"Caramel": 2}, "Other", other_details="Check expected next week")
+        row = sales.sale_card_with_payment("Other · $60.00").inner_text()
+        assert "Walk-up" in row, f"Sale card must carry the Walk-up buyer: {row!r}"
+        assert "· Other · $60.00" in row, f"Sale card must carry the Other snapshot and total: {row!r}"
+        assert "Caramel × 2" in row, f"Sale card must carry the product line: {row!r}"
 
         # ---- the reports surface ----
         reports = BrowserReportsPage(owner_page)
@@ -1307,12 +1303,14 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
         sched.switch_to_tab(ShowAndSellPage.TAB_WORK)
         sched.confirm_work(scout["name"], "Credit Shift", 30)
 
-        # The sale: 1 immediate Caramel cash sale ($30.00) fills the pool.
+        # The sale: 1 immediate Caramel cash sale ($30.00) — a nameless
+        # Walk-up sale through the individual grid — fills the pool.
         sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-        sales.record_sale({"Caramel": 1}, buyer_name="Credit Buyer", payment_label="Cash")
-        row = sales.sale_row_text("Credit Buyer")
-        assert "· Cash · $30.00" in row, f"Sale row must carry the cash snapshot and total: {row!r}"
-        assert "Caramel × 1" in row, f"Sale row must carry the product line: {row!r}"
+        sales.save_individual_sale({"Caramel": 1}, "Cash")
+        row = sales.sale_card_with_payment("Cash · $30.00").inner_text()
+        assert "Walk-up" in row, f"Sale card must carry the Walk-up buyer: {row!r}"
+        assert "· Cash · $30.00" in row, f"Sale card must carry the cash snapshot and total: {row!r}"
+        assert "Caramel × 1" in row, f"Sale card must carry the product line: {row!r}"
 
         # Finalization: the return draft pre-fills the expected 0 (the
         # allocation sold clean) and the cash form pre-fills the $30.00, so

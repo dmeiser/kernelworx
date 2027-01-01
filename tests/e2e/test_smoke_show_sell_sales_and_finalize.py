@@ -11,11 +11,11 @@ SS-SM-08, SS-SM-09 pinned by the live sales suite):
   (AUTOMATIC_ALLOCATION_REDUCTION, 3 -> 2).  The stock outcome mirrors the
   live morning oracle exactly: receipt 4, allocation 3, a two-box immediate
   cash sale, and a +1 expected return settle to physical 2 / sellable 2.
-* SS-SM-07 — Other-payment sales (a deferred payment and a split cash+Venmo
-  payment); the Printable Sheets dialog (Sales Sheet totals plus the
-  Payment Help Sheet's data-URL QR image, and the Download Booth PDF export
-  beside Print Sheet); and the cash reconciliation's manual adjustment and
-  discrepancy pair.
+* SS-SM-07 — Walk-up sales recorded with real split payments (a Cash+Check
+  split, a Cash+Other split, and a deferred Other payment); the Printable
+  Sheets dialog (Sales Sheet totals plus the Payment Help Sheet's data-URL
+  QR image, and the Download Booth PDF export beside Print Sheet); and the
+  cash reconciliation's manual adjustment and discrepancy pair.
 * SS-SM-08 — the whole-event pool rides a custom payment method's sale
   ($100 over three scouts -> 3333/3333/3333 with one unassigned cent that
   blocks finalization until the rounding draft assigns it), and the sale's
@@ -34,9 +34,9 @@ own account, the same pattern as the scheduling suite).
 Interpretation notes
 --------------------
 * The whole-event pool sums every active sale's full totalCents — the
-  dataset's ``_pool_cents`` rule.  Story 2's three sales (Nora Cash's
-  $25, Quinn Deferred's $75 Other sale, Sam Split's $20) therefore total
-  the $120.00 pool its two confirmed scouts split into $60.00 credit
+  dataset's ``_pool_cents`` rule.  Story 2's three Walk-up sales (the $25
+  Cash+Check split, the $20 Cash+Other split, the $75 Other sale) therefore
+  total the $120.00 pool its two confirmed scouts split into $60.00 credit
   entries; Scout 1's card accumulates the story 1 entry ($30.00) alongside
   it.
 * A suspended finalization's scouts vanish from the approved-credit summaries
@@ -848,9 +848,10 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     overage 2``.  Four scouts confirm 180/60/60/60 minutes; the morning sale
     is a two-box immediate CASH sale — a nameless *Walk-up* buyer, 2 Caramel,
     $60, mirroring the live morning oracle's stock shape — recorded through
-    the Sales Desk's *Tallied Totals* batch panel (``save_tallied_sales``);
-    ``record_sale`` stays exercised by the subsequent named-buyer /
-    Other-payment tests.  Finalization settles the stock to physical 2 /
+    the Sales Desk Quick Entry panel's *Record Tallied Totals* grid
+    (``save_tallied_totals``); the *Record Individual Sales* grid stays
+    exercised by the subsequent split-payment / Other-payment tests.
+    Finalization settles the stock to physical 2 /
     sellable 2, splits the $60 pool by confirmed minutes into
     $30/$10/$10/$10 credits, and automatically reduces the afternoon's
     allocation from 3 to 2 with the AUTOMATIC_ALLOCATION_REDUCTION warning.
@@ -997,29 +998,29 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     # The morning sale: a two-box immediate CASH Walk-up sale (2 Caramel,
     # $60) — the live morning oracle's stock shape: physical drops 4 -> 2 at
     # the sale itself and the morning allocation's sold quantity rises to 2.
-    # The batch panel records it as the nameless Walk-up buyer; the Record
-    # Sale dialog stays covered by the later named-buyer / Other-payment
-    # tests.
+    # The Quick Entry panel records it as the nameless Walk-up buyer through
+    # *Record Tallied Totals*; the retired Record Sale button must not render
+    # anywhere on the desk.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    # The rebuilt Sales Desk batch panel: the mode toggle and the tallied grid
-    # render on every event open for sales — this ENDED morning event included
-    # (ACTIVE / ENDED / REOPENED all show the panel).  Switching modes is a
-    # pure client-side toggle, so it must not move a single number before the
-    # sale below; the sale itself rides the Tallied Totals batch panel
-    # (save_tallied_sales), whose "Caramel — Cash" grid cell carries the
-    # quantity and whose single Save submits the Walk-up sale.
+    assert sales.page.get_by_role("button", name="Record Sale").count() == 0, (
+        "The retired Record Sale button must not render anywhere on the Sales Desk"
+    )
+    # The rebuilt Quick Entry panel (mode toggle + the active grid) renders on
+    # every event open for sales — this ENDED morning event included (ACTIVE /
+    # ENDED / REOPENED all show the panel).  Switching modes is a pure
+    # client-side toggle, so it must not move a single number before the sale
+    # below; the sale itself rides the *Record Tallied Totals* grids
+    # (save_tallied_totals), whose "Qty sold for Caramel" cell carries the
+    # quantity and whose single Save submits ONE atomic Walk-up sale.
+    expect(sales.get_by_role_button(sales._INDIVIDUAL_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
     expect(sales.get_by_role_button(sales._TALLIED_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-    expect(sales.get_by_role_button(sales._SPREADSHEET_MODE_BTN).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-    assert sales.has_tallied_sales_table(), "The Tallied Totals grid must render on the Sales Desk"
-    sales.switch_sales_entry_mode(sales._SPREADSHEET_MODE_BTN)
-    expect(sales.page.locator(f'table[aria-label="{ShowAndSellSalesPage._SPREADSHEET_TABLE_LABEL}"]')).to_be_visible(
-        timeout=_ROW_TIMEOUT_MS
-    )
+    assert sales.has_individual_sales_table(), "Record Individual Sales is the panel's default mode"
     sales.switch_sales_entry_mode(sales._TALLIED_MODE_BTN)
-    expect(sales.page.locator(f'table[aria-label="{ShowAndSellSalesPage._TALLIED_TABLE_LABEL}"]')).to_be_visible(
-        timeout=_ROW_TIMEOUT_MS
-    )
-    sales.save_tallied_sales([("Caramel", "Cash", 2)])
+    assert sales.has_tallied_sales_tables(), "Both tallied grids must render in Record Tallied Totals mode"
+    sales.switch_sales_entry_mode(sales._INDIVIDUAL_MODE_BTN)
+    assert sales.has_individual_sales_table(), "Switching back must restore the individual grid"
+    sales.switch_sales_entry_mode(sales._TALLIED_MODE_BTN)
+    sales.save_tallied_totals({"Caramel": 2}, {"Cash": "60.00"})
     row = sales.sale_row_text("Walk-up")
     assert "· Cash · $60.00" in row, f"Sale row must carry the cash snapshot and total: {row!r}"
     assert "Caramel × 2" in row, f"Sale row must carry the product line: {row!r}"
@@ -1082,11 +1083,12 @@ def test_sales_other_payments_printable_sheets_and_cash_reconciliation(
     """SS-SM-07: Other-payment sales, the printable sheets, and the cash pair.
 
     Continues story 1's stack.  The story's market event records the three
-    sales: Nora Cash's $25 Cash immediate Chocolate, Quinn Deferred's $75
-    Other sale (3 immediate Chocolate), and Sam Split's $20 Other immediate
-    Butter (the split cash+Venmo payment).  The Printable Sheets dialog
-    shows the Sales Sheet (per-sale buyer/payment/total rows, ``Total:
-    $120.00``) and the Payment Help Sheet, whose built-in methods render as
+    nameless Walk-up sales through the *Record Individual Sales* grid: a $25
+    immediate Chocolate split Cash $15 + Check $10, a $20 immediate Butter
+    split Cash $10 + Other $10 (details "Check #42"), and a $75 immediate
+    Other Chocolate (3 boxes).  The Printable Sheets dialog shows the Sales
+    Sheet (per-sale payment-summary/total rows, ``Total: $120.00``) and the
+    Payment Help Sheet, whose built-in methods render as
     blank text-only rows while Venmo's QR embeds as a ``data:image`` URL;
     its *Download Booth PDF* action (beside *Print Sheet*) exports the
     landscape booth PDF as a real file.  The finalization reconciles the
@@ -1147,30 +1149,32 @@ def test_sales_other_payments_printable_sheets_and_cash_reconciliation(
     for scout in scouts[:2]:
         sched.confirm_work(scout["name"], "Sales Shift", 30)
 
-    # The three sales: Cash, Other (deferred), and Other (split cash+Venmo).
+    # The three Walk-up sales, all recorded through the *Record Individual
+    # Sales* grid (the panel's default mode, three blank rows): the $25
+    # Chocolate and $20 Butter rows are real split payments whose legs must
+    # balance to the row total, and the $75 Other Chocolate row is a single
+    # Other payment.  The Cash legs ($15 + $10) keep the finalization's $25
+    # calculated expected cash intact.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    sales.record_sale({"Chocolate": 1}, buyer_name="Nora Cash", payment_label="Cash")
-    sales.record_sale(
-        {"Chocolate": 3},
-        buyer_name="Quinn Deferred",
-        payment_label="Other",
-        other_details="Apple Pay; Kernel reimbursed unit by Venmo",
+    sales.save_individual_sale(
+        {"Chocolate": 1},
+        split_payments=(("Cash", "15.00", ""), ("Check", "10.00", "")),
     )
-    sales.record_sale(
+    sales.save_individual_sale(
         {"Butter": 1},
-        buyer_name="Sam Split",
-        payment_label="Other",
-        other_details="$10 cash + $10 Venmo",
+        split_payments=(("Cash", "10.00", ""), ("Other", "10.00", "Check #42")),
     )
-    nora = sales.sale_row_text("Nora Cash")
-    assert "· Cash · $25.00" in nora, f"Nora's row must carry the cash snapshot and total: {nora!r}"
-    assert "Chocolate × 1" in nora, f"Nora's row must carry the product line: {nora!r}"
-    quinn = sales.sale_row_text("Quinn Deferred")
-    assert "· Other · $75.00" in quinn, f"Quinn's row must carry the Other snapshot and total: {quinn!r}"
-    assert "Chocolate × 3" in quinn, f"Quinn's row must carry the product line: {quinn!r}"
-    sam = sales.sale_row_text("Sam Split")
-    assert "· Other · $20.00" in sam, f"Sam's row must carry the Other snapshot and total: {sam!r}"
-    assert "Butter × 1" in sam, f"Sam's row must carry the product line: {sam!r}"
+    sales.save_individual_sale({"Chocolate": 3}, "Other", other_details="Apple Pay; Kernel reimbursed unit by Venmo")
+    # Every card is a nameless Walk-up card, so each pins by its unique
+    # payment-summary line: the two split rows by their leg summaries, the
+    # single-Other row by its method and total.
+    split_one = sales.sale_card_with_payment("Cash $15.00 + Check $10.00 · $25.00").inner_text()
+    assert "Walk-up" in split_one and "Chocolate × 1" in split_one, f"Cash+Check card wrong: {split_one!r}"
+    split_two = sales.sale_card_with_payment("Cash $10.00 + Other $10.00 · $20.00").inner_text()
+    assert "Walk-up" in split_two and "Butter × 1" in split_two, f"Cash+Other card wrong: {split_two!r}"
+    assert "Check #42" in split_two, f"The Other leg's details must render on its card: {split_two!r}"
+    other_one = sales.sale_card_with_payment("Other · $75.00").inner_text()
+    assert "Walk-up" in other_one and "Chocolate × 3" in other_one, f"Other $75 card wrong: {other_one!r}"
 
     # The Printable Sheets dialog: the Sales Sheet prints every sale's buyer,
     # payment snapshot, and total plus the $120 running total; the Payment
@@ -1179,10 +1183,10 @@ def test_sales_other_payments_printable_sheets_and_cash_reconciliation(
     sheets = sales.open_printable_sheets()
     sales.switch_sheet_tab(ShowAndSellSalesPage._SALES_SHEET_TAB_ID)
     sheet = sales.sales_sheet_text()
-    assert "Nora Cash · Cash · $25.00" in sheet, f"Sales Sheet must print Nora's row: {sheet!r}"
-    assert "Quinn Deferred · Other · $75.00" in sheet, f"Sales Sheet must print Quinn's row: {sheet!r}"
-    assert "Sam Split · Other · $20.00" in sheet, f"Sales Sheet must print Sam's row: {sheet!r}"
-    assert "Chocolate × 3 · $75.00" in sheet, f"Sales Sheet must print Quinn's product line: {sheet!r}"
+    assert "Walk-up · Cash $15.00 + Check $10.00 · $25.00" in sheet, f"Sheet missing the Cash+Check row: {sheet!r}"
+    assert "Walk-up · Cash $10.00 + Other $10.00 · $20.00" in sheet, f"Sheet missing the Cash+Other row: {sheet!r}"
+    assert "Walk-up · Other · $75.00" in sheet, f"Sheet missing the Other $75 row: {sheet!r}"
+    assert "Chocolate × 3 · $75.00" in sheet, f"Sales Sheet must print the $75 sale's product line: {sheet!r}"
     assert "Total: $120.00" in sheet, f"Sales Sheet total must sum the three sales: {sheet!r}"
     sales.switch_sheet_tab(ShowAndSellSalesPage._PAYMENT_HELP_TAB_ID)
     help_text = sheets.inner_text()
@@ -1310,12 +1314,14 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
     for scout in pool_scouts:
         sched.confirm_work(scout["name"], "Council Shift", 30)
 
-    # The sale: 4 immediate Chocolate under the unit's Venmo method.
+    # The sale: 4 immediate Chocolate under the unit's Venmo method, recorded
+    # as a nameless Walk-up sale through the individual grid.
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    sales.record_sale({"Chocolate": 4}, buyer_name="Pool Shopper", payment_label="Venmo")
-    row = sales.sale_row_text("Pool Shopper")
-    assert "· Venmo · $100.00" in row, f"Sale row must carry the Venmo snapshot and total: {row!r}"
-    assert "Chocolate × 4" in row, f"Sale row must carry the product line: {row!r}"
+    sales.save_individual_sale({"Chocolate": 4}, "Venmo")
+    row = sales.sale_card_with_payment("Venmo · $100.00").inner_text()
+    assert "Walk-up" in row, f"Sale card must carry the Walk-up buyer: {row!r}"
+    assert "· Venmo · $100.00" in row, f"Sale card must carry the Venmo snapshot and total: {row!r}"
+    assert "Chocolate × 4" in row, f"Sale card must carry the product line: {row!r}"
 
     # The snapshot is immutable: renaming the unit's method must not rewrite
     # the sale's history — the row keeps reading *Venmo*.
@@ -1324,7 +1330,7 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
     _rename_unit_payment_method(units, owner_page, "Venmo", "Venmo Renamed")
     sales.goto_event(unit_id, unit_campaign_id, pool_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    renamed = sales.sale_row_text("Pool Shopper")
+    renamed = sales.sale_card_with_payment("Venmo · $100.00").inner_text()
     assert "· Venmo · $100.00" in renamed, f"Renaming must not rewrite the payment snapshot: {renamed!r}"
 
     # The odd cent blocks the finalization until a rounding draft assigns

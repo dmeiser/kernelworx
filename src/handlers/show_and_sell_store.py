@@ -384,12 +384,34 @@ def _line_view(line: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
+def _payment_view(leg: Dict[str, Any]) -> Dict[str, Any]:
+    """The SalePaymentSnapshot projection of one stored payment leg."""
+    view: Dict[str, Any] = {**leg}
+    view["amountCents"] = _int_of(leg.get("amountCents"))
+    return view
+
+
+def _payments_view(row: Dict[str, Any], total_cents: int) -> List[Dict[str, Any]]:
+    """The sale's payment legs: the stored split, or one synthesized leg for a legacy row.
+
+    A legacy row written before split payments carries only its
+    ``paymentMethodSnapshot``; its single leg tendered the whole total. Every
+    projected sale therefore carries a valid, non-null ``payments`` list.
+    """
+    payments = row.get("payments")
+    if payments:
+        return [_payment_view(leg) for leg in payments]
+    snapshot = row.get("paymentMethodSnapshot") or {}
+    return [{**snapshot, "amountCents": total_cents}]
+
+
 def _revision_view(rev: Dict[str, Any]) -> Dict[str, Any]:
     """The ShowAndSellSaleRevision projection of one stored correction."""
     view: Dict[str, Any] = {**rev}
     view["revision"] = _int_of(rev.get("revision"))
     view["totalCents"] = _int_of(rev.get("totalCents"))
     view["lineItems"] = [_line_view(line) for line in rev.get("lineItems") or []]
+    view["payments"] = _payments_view(rev, view["totalCents"])
     return view
 
 
@@ -403,6 +425,7 @@ def _sale_view(row: Dict[str, Any]) -> Dict[str, Any]:
     view["version"] = _int_of(row.get("version"))
     view["lineItems"] = [_line_view(line) for line in row.get("lineItems") or []]
     view["priorRevisions"] = [_revision_view(rev) for rev in row.get("priorRevisions") or []]
+    view["payments"] = _payments_view(row, view["totalCents"])
     return view
 
 

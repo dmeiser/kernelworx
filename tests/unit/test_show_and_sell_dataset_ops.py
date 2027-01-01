@@ -252,6 +252,7 @@ def _seed_sale(
     sale_at: str = SALE_TS,
     total_cents: int = 1000,
     method_code: str = "CASH",
+    payments: Optional[List[Dict[str, Any]]] = None,
     qty: int = 1,
     product_id: str = PRODUCT,
 ) -> None:
@@ -279,6 +280,8 @@ def _seed_sale(
         ],
         "lines": [{"productId": product_id, "immediateQty": qty}],
     }
+    if payments is not None:
+        item["payments"] = payments
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
@@ -607,6 +610,8 @@ class TestPriorForPreview:
         assert isinstance(view["sales"][0]["totalCents"], int)
         assert "pk" not in view["sales"][0]
         assert view["sales"][0]["lineItems"][0]["subtotalCents"] == PRICE_CENTS
+        # The bare snapshot projects one synthesized leg tendering the coerced total.
+        assert view["sales"][0]["payments"] == [{"methodCode": "CASH", "amountCents": PRICE_CENTS}]
         assert view["returnLines"] == []  # the bare row's coerced empty lists
 
     def test_row_without_snapshot_has_no_sales(self) -> None:
@@ -836,6 +841,10 @@ class TestShowAndSellDataset:
         assert all("pk" not in sale and "sk" not in sale for sale in result["sales"])
         assert result["sales"][0]["lineItems"][0]["subtotalCents"] == 1000
         assert isinstance(result["sales"][0]["lineItems"][0]["subtotalCents"], int)
+        # Legacy rows (no payments) project one synthesized leg tendering the whole total.
+        assert result["sales"][0]["payments"] == [
+            {"methodCode": "CASH", "displayName": None, "otherDetails": None, "amountCents": 1000}
+        ]
         # The preview: pool 1000 (the VOIDED sale excluded), three scouts, one leftover cent.
         preview = result["finalizationPreview"]
         assert preview["wholePoolCents"] == 1000
@@ -944,6 +953,33 @@ class TestShowAndSellDataset:
         _seed_catalog(products=_default_catalog_products())
         error = _expect_app_error(ErrorCode.NOT_FOUND, lambda: ops.show_and_sell_dataset(_dataset_args(), ADMIN_SUB))
         assert error.message == "Show & Sell event not found"  # the locating pointer is gone
+
+    def test_split_sale_projects_coerced_legs_and_counts_only_its_cash_leg(self, dynamodb_table: Any) -> None:
+        """A split sale's legs project with coerced amounts; the preview counts only the CASH leg."""
+        _seed_dataset_stack()
+        _seed_sale(
+            "sale-a",
+            sale_at=SALE_TS,
+            total_cents=4500,
+            method_code="SPLIT",
+            payments=[
+                {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": Decimal("2000")},
+                {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": Decimal("2500")},
+            ],
+        )
+        result = ops.show_and_sell_dataset(_dataset_args(), ADMIN_SUB)
+        sale_a = result["sales"][0]
+        assert sale_a["saleId"] == "sale-a"
+        assert sale_a["paymentMethodSnapshot"]["methodCode"] == "SPLIT"
+        assert sale_a["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 2000},
+            {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None, "amountCents": 2500},
+        ]
+        assert all(isinstance(leg["amountCents"], int) for leg in sale_a["payments"])  # Decimal coerced
+        preview = result["finalizationPreview"]
+        assert preview["wholePoolCents"] == 4500
+        assert preview["calculatedExpectedCashCents"] == 2000  # the CASH leg, not the $45 total
+        assert preview["unassignedCents"] == 0  # 4500 splits evenly over the three scouts
 
 
 class TestUnitCampaignCreditSummaries:

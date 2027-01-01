@@ -9,15 +9,14 @@ SS-SM-07, SS-SM-08, SS-SM-09):
 * event creation and editing through the Create/Edit Show & Sell dialogs —
   the *Split Method* select the sales stories need beyond
   :mod:`tests.e2e.pages.show_and_sell_page`'s window inputs;
-* the Sales Desk's *Record Sale* dialog (payment-method selector carrying
-  the built-ins Cash/Check/Other plus the unit's custom methods, *Other
-  Payment Details*, buyer fields, per-product immediate quantities)
-  and the recorded-sales list (immutable payment-snapshot name, *Rev N* /
-  *Voided* chips, totals);
-* the Sales Desk's batch entry panel (the *Tallied Totals* / *Spreadsheet
-  Entry* mode toggle and the tallied grid's per-product-per-method quantity
-  cells with *Save Tallied Sales*) — a pure client-side surface that never
-  touches the *Record Sale* dialog;
+* the Sales Desk's Quick Entry panel — the dual-mode sales surface whose
+  *Record Sale* dialog is retired: *Record Individual Sales* (one nameless
+  Walk-up ledger row per product-quantity spec, paid by a single method or
+  by real split legs with per-leg dollar amounts) and *Record Tallied
+  Totals* (Products Sold quantities plus Payments Collected dollar amounts
+  saved as ONE atomic sale);
+* the recorded-sales list (immutable payment-snapshot name and split-leg
+  summaries, *Rev N* / *Voided* chips, totals);
 * the *Printable Sheets* dialog (Sales Sheet / Payment Help Sheet tabs,
   the ``data:image`` QR image the Payment Help Sheet embeds, and the
   *Download Booth PDF* action beside *Print Sheet* that exports the
@@ -34,8 +33,9 @@ through :meth:`~tests.e2e.pages.base_page.BasePage.wait_for_dialog`.
 
 import re
 import urllib.parse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import TypedDict
 
 from playwright.sync_api import Locator, Page, Response, expect
 
@@ -68,6 +68,22 @@ def _graphql_response_for(operation: str) -> Callable:
         return operation in body
 
     return matches
+
+
+class _IndividualSaleRow(TypedDict):
+    """One *Record Individual Sales* ledger row's fill spec.
+
+    ``lines`` maps each product on the row to its immediate quantity
+    (products absent from the mapping stay blank); ``payments`` carries one
+    entry per payment leg — ``(method label, dollar amount text, Other
+    details)``.  A single-payment row carries ONE entry with an EMPTY amount
+    text (the single-mode selector covers 100% of the row total and takes no
+    amount); a split row carries two or more entries, each with a dollar
+    amount such as ``"15.00"`` and details only on ``Other`` legs.
+    """
+
+    lines: Mapping[str, int]
+    payments: Sequence[tuple[str, str, str]]
 
 
 class ShowAndSellSalesPage(BasePage):
@@ -107,15 +123,42 @@ class ShowAndSellSalesPage(BasePage):
         "TIME_WORKED": "Split by Actual Time Worked",
     }
 
-    # Sales desk (EventSalesSection.tsx).
-    _RECORD_SALE_BTN: str = "Record Sale"
-    _RECORD_DIALOG_TITLE: str = "Record Sale"
-    _SAVE_SALE_BTN: str = "Save Sale"
-    _CANCEL_DIALOG_BTN: str = "Cancel"
-    _PAYMENT_LABEL: str = "Payment Method"
+    # Sales desk (EventSalesSection.tsx + SalesDeskBatchPanel.tsx): the
+    # dual-mode Quick Entry panel.  The Record Sale dialog is retired — every
+    # desk sale is a nameless Walk-up sale recorded through one of the two
+    # modes, and buyer fields live on the Correct dialog alone.
+    _INDIVIDUAL_MODE_BTN: str = "Record Individual Sales"
+    _TALLIED_MODE_BTN: str = "Record Tallied Totals"
+    _INDIVIDUAL_TABLE_LABEL: str = "Individual sales entry"
+    _TALLIED_PRODUCTS_TABLE_LABEL: str = "Tallied products sold"
+    _TALLIED_PAYMENTS_TABLE_LABEL: str = "Tallied payments collected"
+    _INDIVIDUAL_SUBMIT_BTN: str = "Save Individual Sales"
+    _TALLIED_SUBMIT_BTN: str = "Save Tallied Totals"
+    _ADD_ROW_BTN: str = "+ Add Row"
+    # The individual grid's per-row Split / + Add Payment buttons carry
+    # generic visible texts ("Split" / "+ Add Payment") but unique per-row
+    # aria-labels; the templates pin the exact accessible names so a locator
+    # never needs to scope to its ledger row's <tr>.
+    _SPLIT_BTN_TEMPLATE: str = "Split payment for row {row}"
+    _ADD_PAYMENT_BTN_TEMPLATE: str = "Add payment for row {row}"
+    # The same grid's removal actions: each split leg's remove button (its
+    # aria-label pins the 1-indexed leg number, which shifts down after every
+    # removal) and the ledger row's remove icon (the label is the row's
+    # 1-indexed position).
+    _REMOVE_PAYMENT_BTN_TEMPLATE: str = "Remove payment {leg} for row {row}"
+    _REMOVE_ROW_BTN_TEMPLATE: str = "Remove row {row}"
     _OTHER_DETAILS_LABEL: str = "Other Payment Details"
-    _BUYER_NAME_LABEL: str = "Buyer Name"
-    _IMMEDIATE_QTY_TEMPLATE: str = "Immediate Qty for {product}"
+    # Label templates for the individual grid's per-row fields (row and leg
+    # are 1-indexed) and the tallied grids' cells — the exact aria-labels
+    # the panel pins on its inputs.
+    _ROW_QTY_TEMPLATE: str = "Row {row} {product}"
+    _ROW_PAYMENT_TEMPLATE: str = "Row {row} Payment Method"
+    _ROW_OTHER_TEMPLATE: str = "Row {row} Other Details"
+    _ROW_LEG_METHOD_TEMPLATE: str = "Row {row} Payment {leg} Method"
+    _ROW_LEG_AMOUNT_TEMPLATE: str = "Row {row} Payment {leg} Amount"
+    _ROW_LEG_OTHER_TEMPLATE: str = "Row {row} Payment {leg} Other Details"
+    _TALLIED_QTY_TEMPLATE: str = "Qty sold for {product}"
+    _TALLIED_AMOUNT_TEMPLATE: str = "Amount for {method}"
     _PRINTABLE_SHEETS_BTN: str = "Printable Sheets"
     _PRINTABLE_DIALOG_TITLE: str = "Printable Sheets"
     _SALES_SHEET_TAB_ID: str = "printable-sales-sheet"
@@ -126,17 +169,6 @@ class ShowAndSellSalesPage(BasePage):
     _SHEET_TOTAL_PREFIX: str = "Total:"
     _QR_ALT_TEMPLATE: str = "{name} QR code"
     _REVISION_CHIP_TEMPLATE: str = "Rev {revision}"
-    # Sales desk batch panel (SalesDeskBatchPanel.tsx): the mode toggle and
-    # the two inline grids; the tallied grid's cells are labelled
-    # "{product} — {method}" and one save submits one CreateShowAndSellSale
-    # per payment column carrying units (the *Record Sale* dialog stays the
-    # per-sale buyer/payment surface).
-    _TALLIED_MODE_BTN: str = "Tallied Totals"
-    _SPREADSHEET_MODE_BTN: str = "Spreadsheet Entry"
-    _TALLIED_TABLE_LABEL: str = "Tallied sales entry"
-    _SPREADSHEET_TABLE_LABEL: str = "Spreadsheet sales entry"
-    _TALLIED_CELL_TEMPLATE: str = "{product} — {method}"
-    _TALLIED_SUBMIT_BTN: str = "Save Tallied Sales"
 
     # Finalization & Reopen (EventFinalizationSection.tsx).
     _SAVE_ROUNDING_DRAFT_BTN: str = "Save Rounding Draft"
@@ -309,11 +341,12 @@ class ShowAndSellSalesPage(BasePage):
         """Wait two animation frames so React commits refetched state."""
         self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
-    def _select_option(self, container: Locator, combobox_name: str, option_text: str) -> None:
+    def _select_option(self, container: Locator | Page, combobox_name: str, option_text: str) -> None:
         """Open the *combobox_name* select and click the option matching *option_text*.
 
         Args:
-            container: Locator scope holding the combobox (usually a dialog).
+            container: Locator scope holding the combobox (a dialog, the
+                page itself, or any locator that contains it).
             combobox_name: Accessible name of the MUI Select combobox.
             option_text: Exact option label to click.
         """
@@ -345,190 +378,76 @@ class ShowAndSellSalesPage(BasePage):
         return urllib.parse.unquote(segment)
 
     # ------------------------------------------------------------------
-    # Sales desk: Record Sale dialog and recorded-sales list
+    # Sales desk: Quick Entry panel (Record Individual Sales / Record
+    # Tallied Totals) and recorded-sales list
     # ------------------------------------------------------------------
 
-    def open_record_sale(self) -> Locator:
-        """Open the Sales Desk's *Record Sale* dialog and return it.
+    def has_individual_sales_table(self) -> bool:
+        """Return whether the *Record Individual Sales* grid is currently rendered.
+
+        The Quick Entry panel (mode toggle + the active grid) renders on the
+        event's *Sales Desk* tab while the event is open for sales (ACTIVE /
+        ENDED / REOPENED); the caller pins :attr:`TAB_SALES_DESK` first.
+        *Record Individual Sales* is the panel's default mode, so this is
+        ``True`` right after the tab loads.  The read never triggers a write.
 
         Returns:
-            Locator for the visible *Record Sale* dialog.
-        """
-        self.get_by_role_button(self._RECORD_SALE_BTN).click()
-        return self.wait_for_dialog(self._RECORD_DIALOG_TITLE)
-
-    def select_payment_method(self, dialog: Locator, option_label: str) -> None:
-        """Choose the sale's payment method in the dialog's selector.
-
-        The selector offers the built-ins (``Cash`` / ``Check`` / ``Other``)
-        plus the unit's active custom methods by display name.
-
-        Args:
-            dialog: The open *Record Sale* dialog.
-            option_label: The option's label (e.g. ``"Cash"`` or ``"Venmo"``).
-        """
-        self._select_option(dialog, self._PAYMENT_LABEL, option_label)
-
-    def set_line_quantities(self, dialog: Locator, product: str, immediate: int) -> None:
-        """Fill one product line's immediate quantity input.
-
-        Args:
-            dialog: The open sale dialog.
-            product: Exact product name (case-sensitive).
-            immediate: Immediate quantity for the line.
-        """
-        field = dialog.get_by_label(self._IMMEDIATE_QTY_TEMPLATE.format(product=product))
-        expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-        field.fill(str(immediate))
-
-    def submit_sale(self, dialog: Locator, expect_error: str | None = None) -> None:
-        """Submit the sale dialog and settle on its outcome.
-
-        A successful write closes the dialog; a validation or mutation error
-        keeps it open with a dismissible error alert.
-
-        Args:
-            dialog: The open sale dialog.
-            expect_error: Substring the dialog's error alert must carry
-                when the write is expected to fail.
-        """
-        submit = dialog.get_by_role("button", name=self._SAVE_SALE_BTN, exact=True)
-        if expect_error is not None:
-            submit.click()
-            alert = dialog.get_by_role("alert").first
-            expect(alert).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
-            expect(alert).to_contain_text(expect_error, timeout=_SETTLE_TIMEOUT_MS)
-            expect(dialog).to_be_visible()
-        else:
-            with self.page.expect_response(
-                _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
-            ) as dataset_info:
-                with self.page.expect_response(
-                    _graphql_response_for("mutation CreateShowAndSellSale"), timeout=_SETTLE_TIMEOUT_MS
-                ) as mutation_info:
-                    submit.click()
-                payload = mutation_info.value.json()
-                errors = payload.get("errors") or []
-                assert not errors, f"CreateShowAndSellSale failed: {errors}"
-            payload = dataset_info.value.json()
-            errors = payload.get("errors") or []
-            assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
-            expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-            self._flush_render()
-
-    def record_sale(
-        self,
-        lines: Mapping[str, int],
-        buyer_name: str = "",
-        payment_label: str = "Cash",
-        other_details: str | None = None,
-        expect_error: str | None = None,
-    ) -> None:
-        """Record one sale through the *Record Sale* dialog.
-
-        Opens the dialog, chooses the payment method (filling *Other Payment
-        Details* when the method is ``Other``), fills the buyer name and the
-        per-product line quantities, and submits.
-
-        Args:
-            lines: Mapping of product name to its immediate quantity.
-            buyer_name: The buyer's name; blank renders the row as *Walk-up*.
-            payment_label: Payment option label (``"Cash"``, ``"Check"``,
-                ``"Other"``, or a custom method's display name).
-            other_details: *Other Payment Details* text (required for
-                ``Other`` submissions).
-            expect_error: Substring the dialog's error alert must carry
-                when the write is expected to fail.
-        """
-        dialog = self.open_record_sale()
-        self.select_payment_method(dialog, payment_label)
-        if payment_label == "Other" and other_details is not None:
-            dialog.get_by_label(self._OTHER_DETAILS_LABEL).fill(other_details)
-        if buyer_name:
-            dialog.get_by_label(self._BUYER_NAME_LABEL).fill(buyer_name)
-        for product, immediate in lines.items():
-            self.set_line_quantities(dialog, product, immediate)
-        self.submit_sale(dialog, expect_error=expect_error)
-        if expect_error is None and buyer_name:
-            expect(self.sale_row(buyer_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
-
-    # ------------------------------------------------------------------
-    # Sales desk batch panel: Tallied Totals / Spreadsheet Entry
-    # ------------------------------------------------------------------
-
-    def has_tallied_sales_table(self) -> bool:
-        """Return whether the *Tallied Totals* grid is currently rendered.
-
-        The batch panel (mode toggle + the active grid) renders on the event's
-        *Sales Desk* tab while the event is open for sales (ACTIVE / ENDED /
-        REOPENED); the caller pins :attr:`TAB_SALES_DESK` first.  The panel is
-        a pure client-side surface, so this read never triggers a write.
-
-        Returns:
-            ``True`` when ``table[aria-label="Tallied sales entry"]`` is
+            ``True`` when ``table[aria-label="Individual sales entry"]`` is
             visible.
         """
-        table = self.page.locator(f'table[aria-label="{self._TALLIED_TABLE_LABEL}"]')
+        table = self.page.locator(f'table[aria-label="{self._INDIVIDUAL_TABLE_LABEL}"]')
         return table.first.is_visible()
 
+    def has_tallied_sales_tables(self) -> bool:
+        """Return whether BOTH *Record Tallied Totals* grids are rendered.
+
+        The read never triggers a write; see :meth:`has_individual_sales_table`
+        for when the panel renders.
+
+        Returns:
+            ``True`` when ``table[aria-label="Tallied products sold"]`` AND
+            ``table[aria-label="Tallied payments collected"]`` are visible.
+        """
+        products = self.page.locator(f'table[aria-label="{self._TALLIED_PRODUCTS_TABLE_LABEL}"]')
+        payments = self.page.locator(f'table[aria-label="{self._TALLIED_PAYMENTS_TABLE_LABEL}"]')
+        return products.first.is_visible() and payments.first.is_visible()
+
     def switch_sales_entry_mode(self, mode_label: str) -> None:
-        """Switch the batch panel between its two entry modes.
+        """Switch the Quick Entry panel between its two entry modes.
 
         The toggle buttons carry their mode names exactly; the switch is a
         pure client-side re-render (no GraphQL write), so it never moves a
         number.
 
         Args:
-            mode_label: ``"Tallied Totals"`` or ``"Spreadsheet Entry"``.
+            mode_label: ``"Record Individual Sales"`` or
+                ``"Record Tallied Totals"``.
         """
         button = self.page.get_by_role("button", name=mode_label, exact=True).first
         expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         button.click()
         self._flush_render()
 
-    def save_tallied_sales(self, entries: list[tuple[str, str, int]], other_details: str = "") -> None:
-        """Record a batch sale through the *Tallied Totals* grid.
+    def _capture_sale_writes(self, submit: Locator, expected_sale_count: int) -> None:
+        """Click *submit* and verify the panel's GraphQL writes landed cleanly.
 
-        Fills one ``"{product} — {method}"`` cell per entry and clicks *Save
-        Tallied Sales* ONCE.  The panel submits one ``CreateShowAndSellSale``
-        mutation per payment column carrying a positive quantity, then a
-        single ``ShowAndSellDataset`` refetch; this helper captures every
-        sale mutation's response while awaiting the refetch and asserts the
-        captured count matches the positive-quantity columns and that no
-        captured payload — sale mutation or refetch — carries GraphQL
-        errors.  The *Record Sale* dialog and its per-sale buyer fields are
-        untouched: the batch panel always records the *Walk-up* buyer.
+        A save fires *expected_sale_count* ``CreateShowAndSellSale`` mutations
+        — one per non-empty ledger row for the individual grid, the single
+        atomic mutation for a tallied save — then one ``ShowAndSellDataset``
+        refetch.  This helper listens for the sale mutations, clicks *submit*
+        inside the refetch wait, then asserts the captured sale count and
+        that no captured payload — mutation or refetch — carries GraphQL
+        errors.
 
         Args:
-            entries: ``(product_name, method_label, quantity)`` tuples, one
-                per filled grid cell; at least one entry must carry a
-                positive quantity.
-            other_details: *Other Payment Details* text for built-in
-                ``Other`` entries — the grid renders that required field
-                only while a planned sale carries the ``Other`` method; a
-                blank value skips the fill.
+            submit: The panel's save button.
+            expected_sale_count: The ``CreateShowAndSellSale`` responses the
+                save must produce.
 
         Raises:
-            ValueError: When no entry carries a positive quantity (an empty
-                batch would otherwise stall on the submit timeout).
-            AssertionError: When a captured ``CreateShowAndSellSale``
-                response or the ``ShowAndSellDataset`` refetch carries
-                GraphQL errors, or the captured sale-response count
-                disagrees with the positive-quantity columns.
+            AssertionError: When the captured sale count disagrees, or any
+                captured payload carries GraphQL errors.
         """
-        expected_methods = {method_label for _product, method_label, quantity in entries if quantity > 0}
-        if not expected_methods:
-            raise ValueError("save_tallied_sales needs at least one entry with a positive quantity")
-        table = self.page.locator(f'table[aria-label="{self._TALLIED_TABLE_LABEL}"]')
-        expect(table).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-        for product, method_label, quantity in entries:
-            field = self.page.get_by_label(
-                self._TALLIED_CELL_TEMPLATE.format(product=product, method=method_label), exact=True
-            )
-            expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-            field.fill(str(quantity))
-        if other_details:
-            self.page.get_by_label(self._OTHER_DETAILS_LABEL, exact=True).fill(other_details)
         sale_responses: list[Response] = []
         is_sale_mutation = _graphql_response_for("mutation CreateShowAndSellSale")
 
@@ -541,13 +460,12 @@ class ShowAndSellSalesPage(BasePage):
             with self.page.expect_response(
                 _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
             ) as dataset_info:
-                self.page.get_by_role("button", name=self._TALLIED_SUBMIT_BTN, exact=True).click()
+                submit.click()
             dataset_payload = dataset_info.value.json()
             errors = dataset_payload.get("errors") or []
             assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
-            assert len(sale_responses) == len(expected_methods), (
-                f"expected {len(expected_methods)} CreateShowAndSellSale response(s) — one per positive-quantity "
-                f"payment column — captured {len(sale_responses)}"
+            assert len(sale_responses) == expected_sale_count, (
+                f"expected {expected_sale_count} CreateShowAndSellSale response(s) — captured {len(sale_responses)}"
             )
             for sale_response in sale_responses:
                 payload = sale_response.json()
@@ -556,6 +474,331 @@ class ShowAndSellSalesPage(BasePage):
         finally:
             self.page.remove_listener("response", on_sale_response)
         self._flush_render()
+
+    def _assert_rejection_alert(self, message: str) -> None:
+        """Assert the panel's refusal alert carrying *message* is visible.
+
+        A refused save never fires a dataset refetch, so the caller must NOT
+        await one on this path — the alert (the panel's error or its live
+        validation warning) is the whole outcome.
+
+        Args:
+            message: Substring the alert must carry.
+        """
+        alert = self.page.get_by_role("alert").filter(has_text=message).first
+        expect(alert).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+
+    def _fill_labeled(self, label: str, value: str) -> None:
+        """Fill the exact-labelled input *label* with *value* after waiting for it.
+
+        Args:
+            label: The input's exact accessible name (its pinned aria-label).
+            value: The text to fill.
+        """
+        field = self.page.get_by_label(label, exact=True)
+        expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        field.fill(value)
+
+    def _collapse_row_split(self, row_num: int) -> None:
+        """Return ledger row *row_num* to single-leg payment mode.
+
+        A refused save leaves the grid's draft behind, so a row a prior call
+        split into 2+ legs can still be in split mode when a later call
+        refills it — and both fills (the single-payment method select and the
+        Split click that grows a fresh second leg) assume the single-leg
+        layout.  The row's ``Remove payment {leg} for row {row}`` buttons
+        render only in split mode, so clicking them until none remain
+        collapses the row back to its default single leg; every removal
+        shifts the remaining legs down, so the loop always clicks the first
+        button and waits for the count to drop by one.
+        """
+        # The aria-label's leg number shifts after every removal, so match
+        # any leg of this row with an anchored regex instead of one label.
+        leg_pattern = self._REMOVE_PAYMENT_BTN_TEMPLATE.format(row=row_num, leg=r"\d+")
+        removes = self.page.get_by_role("button", name=re.compile(f"^{leg_pattern}$"))
+        while removes.count() > 0:
+            remaining = removes.count()
+            removes.first.click()
+            # Dropping from 2 legs to 1 returns to single-leg mode, which
+            # renders zero Remove buttons (count jumps 2 -> 0, not 2 -> 1).
+            expected = 0 if remaining == 2 else remaining - 1
+            expect(removes).to_have_count(expected, timeout=_ROW_TIMEOUT_MS)
+
+    def _clear_individual_row(self, row_num: int) -> None:
+        """Blank a target row's prior quantity and Other-details inputs."""
+        row_loc = self.page.locator(f'table[aria-label="{self._INDIVIDUAL_TABLE_LABEL}"] tbody tr').nth(row_num - 1)
+        # Clear any visible non-hidden text inputs (quantity cells and any
+        # mounted Other Details field) so stale values from a refused save
+        # cannot leak into the next submission.
+        inputs = row_loc.locator('input:not([type="hidden"]):not([aria-hidden="true"])')
+        for index in range(inputs.count() - 1, -1, -1):
+            inputs.nth(index).fill("")
+
+    def _fill_individual_row(self, row_num: int, row: _IndividualSaleRow) -> None:
+        """Fill one *Record Individual Sales* row's quantities and payment spec.
+
+        The row is collapsed back to single-leg payment mode and blanked first
+        (a prior refused save may have left it split or filled — see
+        :meth:`_collapse_row_split` and :meth:`_clear_individual_row`).
+        A single-leg row then picks its method through the row's *Payment
+        Method* select (filling *Other Details* for ``Other``); a split row
+        clicks the row's Split button — which grows the default Cash leg into
+        a second leg — then fills every leg's method, dollar amount, and (for
+        ``Other`` legs) details, clicking *+ Add Payment* before every leg
+        past the second, so a 4+ leg spec grows each further leg the same way
+        as a 3-leg spec, up to the panel's per-sale payment cap.  The Split /
+        + Add Payment buttons carry unique per-row aria-labels, so no row
+        scoping is needed.
+
+        Args:
+            row_num: The row's 1-indexed position in the grid.
+            row: The row's fill spec.
+        """
+        self._collapse_row_split(row_num)
+        self._clear_individual_row(row_num)
+        for product, quantity in row["lines"].items():
+            self._fill_labeled(self._ROW_QTY_TEMPLATE.format(row=row_num, product=product), str(quantity))
+        payments = row["payments"]
+        if len(payments) == 1:
+            method_label, _amount, details = payments[0]
+            self._select_option(self.page, self._ROW_PAYMENT_TEMPLATE.format(row=row_num), method_label)
+            if method_label == "Other":
+                self._fill_labeled(self._ROW_OTHER_TEMPLATE.format(row=row_num), details)
+            return
+        self.page.get_by_role("button", name=self._SPLIT_BTN_TEMPLATE.format(row=row_num), exact=True).click()
+        for leg, (method_label, amount, details) in enumerate(payments, start=1):
+            self._select_option(self.page, self._ROW_LEG_METHOD_TEMPLATE.format(row=row_num, leg=leg), method_label)
+            self._fill_labeled(self._ROW_LEG_AMOUNT_TEMPLATE.format(row=row_num, leg=leg), amount)
+            if method_label == "Other":
+                self._fill_labeled(self._ROW_LEG_OTHER_TEMPLATE.format(row=row_num, leg=leg), details)
+            if leg >= 2 and leg < len(payments):
+                self.page.get_by_role(
+                    "button", name=self._ADD_PAYMENT_BTN_TEMPLATE.format(row=row_num), exact=True
+                ).click()
+
+    def save_individual_sales(
+        self,
+        rows: Sequence[_IndividualSaleRow],
+        *,
+        expect_error: str | None = None,
+    ) -> None:
+        """Record Walk-up sales through the *Record Individual Sales* grid.
+
+        Switches the desk to *Record Individual Sales* (the panel's default
+        mode), grows the grid to *len(rows)* ledger rows through *+ Add Row*
+        (probing for each row's remove button so the panel's starting row
+        count never matters), removes any stale rows a prior refused save
+        left beyond *len(rows)*, fills each row's product quantities and
+        payment spec — collapsing any split mode the row still carries — and
+        clicks *Save Individual Sales* ONCE.  The panel commits one
+        ``CreateShowAndSellSale`` per non-empty row, sequentially, then a
+        single ``ShowAndSellDataset`` refetch; the helper captures every sale
+        mutation's response while awaiting the refetch, asserts the captured
+        count matches *len(rows)*, and asserts no captured payload — sale
+        mutation or refetch — carries GraphQL errors.  A successful save
+        resets the grid to blank rows, so successive calls fill from row 1.
+
+        With *expect_error* the helper clicks save and asserts the panel's
+        refusal alert carries the given text instead — no refetch is awaited,
+        because a refused write produces none.  Empty, all-zero, or negative
+        rows are allowed on that path: they are filled as given and proceed
+        to the save, whose refusal is the outcome under test.
+
+        Args:
+            rows: One entry per ledger row, in row order (1-indexed); on the
+                success path every row must carry at least one positive
+                product quantity (the panel skips empty rows, which would
+                skew the captured sale count).
+            expect_error: Substring the refusal alert must carry when the
+                batch is expected to fail.
+
+        Raises:
+            ValueError: On the success path only (``expect_error`` is None) —
+                when *rows* is empty or a row carries no positive quantity.
+            AssertionError: When a captured payload carries GraphQL errors or
+                the captured sale count disagrees with *rows*.
+        """
+        if expect_error is None:
+            if not rows:
+                raise ValueError("save_individual_sales needs at least one row")
+            for row in rows:
+                if not any(quantity > 0 for quantity in row["lines"].values()):
+                    raise ValueError("save_individual_sales needs every row to carry a positive quantity")
+        if not self.has_individual_sales_table():
+            self.switch_sales_entry_mode(self._INDIVIDUAL_MODE_BTN)
+        table = self.page.locator(f'table[aria-label="{self._INDIVIDUAL_TABLE_LABEL}"]')
+        expect(table).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        for row_num in range(1, len(rows) + 1):
+            probe = self.page.get_by_role("button", name=self._REMOVE_ROW_BTN_TEMPLATE.format(row=row_num), exact=True)
+            if probe.count() == 0:
+                self.page.get_by_role("button", name=self._ADD_ROW_BTN, exact=True).click()
+                expect(probe).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        self._prune_individual_rows(table, len(rows))
+        for row_num, row in enumerate(rows, start=1):
+            self._fill_individual_row(row_num, row)
+        submit = self.page.get_by_role("button", name=self._INDIVIDUAL_SUBMIT_BTN, exact=True)
+        if expect_error is not None:
+            submit.click()
+            self._assert_rejection_alert(expect_error)
+            return
+        self._capture_sale_writes(submit, len(rows))
+
+    def _prune_individual_rows(self, table: Locator, target_rows: int) -> None:
+        """Remove ledger rows beyond *target_rows* left over from a prior call.
+
+        A refused save leaves the grid's draft rows behind, so a later call
+        with fewer rows must not let the stale rows join the batch — a stale
+        row carrying a positive quantity would commit one more sale and skew
+        the captured sale count.  Rows are removed from the end: the ``Remove
+        row {n}`` label is the row's 1-indexed position, so removing the last
+        row keeps every remaining label stable, and each click waits for that
+        row's button to disappear so the loop never races the re-render.
+
+        Args:
+            table: The *Individual sales entry* table locator.
+            target_rows: The ledger row count the grid must end up with.
+        """
+        rows = table.locator("tbody tr")
+        while rows.count() > target_rows:
+            last = rows.count()
+            remove = self.page.get_by_role("button", name=self._REMOVE_ROW_BTN_TEMPLATE.format(row=last), exact=True)
+            remove.click()
+            expect(remove).to_have_count(0, timeout=_ROW_TIMEOUT_MS)
+
+    def save_individual_sale(
+        self,
+        lines: Mapping[str, int],
+        payment_label: str = "Cash",
+        *,
+        other_details: str = "",
+        split_payments: Sequence[tuple[str, str, str]] | None = None,
+        expect_error: str | None = None,
+    ) -> None:
+        """Record one Walk-up sale through the *Record Individual Sales* grid.
+
+        Convenience wrapper around :meth:`save_individual_sales` for the
+        single-row case: one payment method (``payment_label`` — ``"Cash"``,
+        ``"Check"``, ``"Other"``, or a unit custom method's display name,
+        with *other_details* for ``Other``), or — when *split_payments* is
+        given — a real split across two or more
+        ``(method label, dollar amount, Other details)`` legs.
+
+        Args:
+            lines: Product name -> immediate quantity for the sale's row.
+            payment_label: The single-payment option's label (ignored when
+                *split_payments* is given).
+            other_details: *Other Payment Details* text for an ``Other``
+                single payment.
+            split_payments: Two or more ``(method label, dollar amount text,
+                Other details)`` legs; every leg carries a dollar amount such
+                as ``"15.00"`` and details only on ``Other`` legs.
+            expect_error: Substring the refusal alert must carry when the
+                write is expected to fail.
+
+        Raises:
+            ValueError: When *split_payments* carries fewer than two legs.
+        """
+        if split_payments is None:
+            payments: tuple[tuple[str, str, str], ...] = ((payment_label, "", other_details),)
+        else:
+            if len(split_payments) < 2:
+                raise ValueError("split_payments needs at least two legs — use payment_label for a single payment")
+            payments = tuple(split_payments)
+        self.save_individual_sales([{"lines": lines, "payments": payments}], expect_error=expect_error)
+
+    def save_tallied_totals(
+        self,
+        products: Mapping[str, int],
+        payments: Mapping[str, str],
+        *,
+        other_details: str = "",
+        expect_error: str | None = None,
+    ) -> None:
+        """Record one batch sale through the *Record Tallied Totals* grid.
+
+        Switches the desk to *Record Tallied Totals* unless both tallied
+        grids are already rendered, blanks every input in both grids (a
+        prior refused save leaves quantities, dollar amounts, and Other
+        details behind, and unlisted products or payments must never join the
+        next batch), then fills each ``Qty sold for {product}`` cell and each
+        ``Amount for {method}`` dollar cell — plus *Other Payment Details*,
+        which the grid renders inline in the ``Other`` row only while that
+        leg carries a positive amount — and clicks *Save Tallied Totals*
+        ONCE.  Unlike the per-row individual grid, the
+        tallied save commits ONE atomic ``CreateShowAndSellSale`` carrying
+        every positive product and payment leg, then a single
+        ``ShowAndSellDataset`` refetch; the helper captures that one
+        mutation and asserts no captured payload — sale mutation or refetch —
+        carries GraphQL errors.  A successful save resets the tallied draft.
+
+        With *expect_error* the helper clicks save and asserts the panel's
+        refusal alert carries the given text instead — no refetch is awaited.
+        Empty *products* or *payments* are allowed on that path: the cleared
+        grids proceed to the save as given, whose refusal is the outcome
+        under test.
+
+        Args:
+            products: Product name -> quantity sold; on the success path at
+                least one quantity must be positive.
+            payments: Method display label -> dollar amount text such as
+                ``"60.00"``; on the success path at least one leg must be
+                given.
+            other_details: *Other Payment Details* text — required by the
+                grid whenever the ``Other`` leg carries a positive amount; a
+                blank value skips the fill.
+            expect_error: Substring the refusal alert must carry when the
+                batch is expected to fail.
+
+        Raises:
+            ValueError: On the success path only (``expect_error`` is None) —
+                when no product quantity is positive or no payment leg is
+                given.
+            AssertionError: When a captured payload carries GraphQL errors.
+        """
+        if expect_error is None:
+            if not any(quantity > 0 for quantity in products.values()) or not payments:
+                raise ValueError("save_tallied_totals needs at least one positive product quantity and one payment leg")
+        if not self.has_tallied_sales_tables():
+            self.switch_sales_entry_mode(self._TALLIED_MODE_BTN)
+        products_table = self.page.locator(f'table[aria-label="{self._TALLIED_PRODUCTS_TABLE_LABEL}"]')
+        expect(products_table).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        payments_table = self.page.locator(f'table[aria-label="{self._TALLIED_PAYMENTS_TABLE_LABEL}"]')
+        expect(payments_table).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        self._clear_tallied_cells(products_table, payments_table)
+        for product, quantity in products.items():
+            self._fill_labeled(self._TALLIED_QTY_TEMPLATE.format(product=product), str(quantity))
+        for method_label, amount in payments.items():
+            self._fill_labeled(self._TALLIED_AMOUNT_TEMPLATE.format(method=method_label), amount)
+        if other_details:
+            self._fill_labeled(self._OTHER_DETAILS_LABEL, other_details)
+        submit = self.page.get_by_role("button", name=self._TALLIED_SUBMIT_BTN, exact=True)
+        if expect_error is not None:
+            submit.click()
+            self._assert_rejection_alert(expect_error)
+            return
+        self._capture_sale_writes(submit, 1)
+
+    def _clear_tallied_cells(self, products_table: Locator, payments_table: Locator) -> None:
+        """Blank every input in both *Record Tallied Totals* grids.
+
+        A refused save leaves the tallied draft behind — quantities, dollar
+        amounts, and (while the ``Other`` leg still carries a positive
+        amount) its *Other Payment Details* text — so the next save must
+        start from a blank grid or unlisted products and payments would join
+        the batch.  Each table's inputs are cleared backwards: the details
+        field is the one conditionally rendered input and it sits after its
+        row's amount cell, so a backwards pass always clears it before the
+        amount that un-renders it goes blank — a forwards pass would blank
+        the amount first and then time out on the detached details input.
+
+        Args:
+            products_table: The *Tallied products sold* table locator.
+            payments_table: The *Tallied payments collected* table locator.
+        """
+        for table in (products_table, payments_table):
+            fields = table.locator("input")
+            for index in range(fields.count() - 1, -1, -1):
+                fields.nth(index).fill("")
 
     def sale_row(self, buyer_name: str) -> Locator:
         """Return the recorded-sale row carrying *buyer_name* (*Walk-up* included).
@@ -581,6 +824,24 @@ class ShowAndSellSalesPage(BasePage):
             buyer_name: The buyer's display name on the row.
         """
         return self.sale_row(buyer_name).inner_text()
+
+    def sale_card_with_payment(self, payment_fragment: str) -> Locator:
+        """Return the recorded-sale card whose payment-summary line carries *payment_fragment*.
+
+        Each sale's payment line (``{saleAt} · {payment summary} · {total}``)
+        is unique within a story — a split sale's line reads
+        ``Cash $15.00 + Check $10.00 · $25.00`` — so this pins one specific
+        sale even when several nameless *Walk-up* cards render and their
+        buyer headers cannot tell them apart.  The line is a direct child of
+        the card root, so the returned locator covers the whole card (buyer
+        header, payment line, other-details line, product lines, actions).
+
+        Args:
+            payment_fragment: Substring of the sale's payment-summary line.
+        """
+        line = self.page.locator("p").filter(has_text=payment_fragment).first
+        expect(line).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+        return line.locator("xpath=ancestor::div[1]")
 
     def has_revision_chip(self, buyer_name: str) -> bool:
         """Return whether the sale row carries a *Rev N* chip.

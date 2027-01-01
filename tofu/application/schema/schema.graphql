@@ -1300,6 +1300,18 @@ type PaymentMethodSnapshot {
   otherDetails: String
 }
 
+"""One payment leg of a Show & Sell sale, captured at sale time so later edits to the unit's payment methods cannot rewrite sale history."""
+type SalePaymentSnapshot {
+  """Built-in code (CASH, CHECK, OTHER) or the unit's custom paymentMethodId."""
+  methodCode: String!
+  """The payment method's display name captured at sale time."""
+  displayName: String!
+  """Free-text details captured for the OTHER payment method, or null."""
+  otherDetails: String
+  """Amount tendered via this payment method, in integer cents (strictly positive)."""
+  amountCents: Int!
+}
+
 """One product line of a Show & Sell sale: the product, its price at sale time, and the quantity sold."""
 type ShowAndSellSaleLine {
   """The line item's ID."""
@@ -1330,6 +1342,8 @@ type ShowAndSellSaleRevision {
   buyerEmail: String
   """The payment method the buyer paid with at the correction."""
   paymentMethodSnapshot: PaymentMethodSnapshot!
+  """Every payment leg of the sale at the correction; a single-method sale carries exactly one leg."""
+  payments: [SalePaymentSnapshot!]!
   """The sale's product lines at the correction."""
   lineItems: [ShowAndSellSaleLine!]!
   """The sale's total in cents at the correction."""
@@ -1364,6 +1378,8 @@ type ShowAndSellSale {
   buyerEmail: String
   """The payment method the buyer paid with, captured at sale time."""
   paymentMethodSnapshot: PaymentMethodSnapshot!
+  """Every payment leg of the sale; a split sale carries one leg per tendered method, a single-method sale exactly one."""
+  payments: [SalePaymentSnapshot!]!
   """The sale's product lines."""
   lineItems: [ShowAndSellSaleLine!]!
   """The sale's total in cents."""
@@ -2697,16 +2713,28 @@ input ShowAndSellSaleLineInput {
   immediateQty: Int!
 }
 
+"""One payment leg submitted when recording or correcting a Show & Sell sale."""
+input SalePaymentInput {
+  """Built-in code (CASH, CHECK, OTHER) or an active custom paymentMethodId."""
+  paymentMethodCode: String!
+  """Amount tendered via this payment method, in integer cents (strictly positive)."""
+  amountCents: Int!
+  """Free-text details for the OTHER payment method (required non-blank <= 500 chars for OTHER; refused elsewhere)."""
+  otherDetails: String
+}
+
 """Input for createShowAndSellSale. Records a sale at a Show & Sell event."""
 input CreateShowAndSellSaleInput {
   """The event the sale is recorded at."""
   showAndSellId: ID!
   """The instant the sale was recorded; omitted means now."""
   saleAt: AWSDateTime
-  """The payment method code the buyer paid with."""
-  paymentMethodCode: String!
+  """The payment method code the buyer paid with; shorthand for a single-payment sale."""
+  paymentMethodCode: String
   """Free-text details the buyer supplied (for example a check number), or null."""
   otherDetails: String
+  """Provide either payments or paymentMethodCode, not both: the split form for multi-tender sales."""
+  payments: [SalePaymentInput!]
   """The buyer's name, or null."""
   buyerName: String
   """The buyer's phone number, or null."""
@@ -2729,10 +2757,12 @@ input CorrectShowAndSellSaleInput {
   saleId: ID!
   """The instant the sale was recorded; omitted keeps the sale's current saleAt."""
   saleAt: AWSDateTime
-  """The payment method code the buyer paid with."""
-  paymentMethodCode: String!
+  """The payment method code the buyer paid with; shorthand for a single-payment sale."""
+  paymentMethodCode: String
   """Free-text details the buyer supplied (for example a check number), or null."""
   otherDetails: String
+  """Provide either payments or paymentMethodCode, not both: the split form for multi-tender sales."""
+  payments: [SalePaymentInput!]
   """The buyer's name, or null."""
   buyerName: String
   """The buyer's phone number, or null."""

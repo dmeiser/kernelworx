@@ -49,11 +49,16 @@ BUILTIN_PAYMENT_METHODS = {"CASH": "Cash", "CHECK": "Check", "OTHER": "Other"}
 
 # Guard rails shared by every sale write.
 MAX_SALE_LINES = 50
+MAX_SALE_PAYMENTS = 10
 MAX_SALE_QTY = 1_000_000
 MAX_REASON_LEN = 500
 MAX_BUYER_NAME_LEN = 100
 _MAX_BUYER_PHONE_LEN = 100
 _MAX_BUYER_EMAIL_LEN = 254
+
+# The summary snapshot a split sale carries in place of a single method's:
+# the legs themselves live in the sale's `payments` list.
+SPLIT_PAYMENT_SNAPSHOT = {"methodCode": "SPLIT", "displayName": "Split", "otherDetails": None}
 
 # The allocation-row statuses a reduction plan writes.
 _STATUS_OPEN = "OPEN"
@@ -141,22 +146,41 @@ def _require_method_code(value: Any) -> str:
     return value.strip()
 
 
-def _require_method_active(method: dict[str, Any], method_id: str, allow_inactive_code: str | None) -> None:
+def _allow_inactive_method(
+    method_id: str,
+    allow_inactive_code: str | None,
+    allow_inactive_codes: frozenset[str] | set[str] | None,
+) -> bool:
+    """True when a correction's allowance names this method, by single code or by code set."""
+    if allow_inactive_code == method_id:
+        return True
+    return allow_inactive_codes is not None and method_id in allow_inactive_codes
+
+
+def _require_method_active(
+    method: dict[str, Any],
+    method_id: str,
+    allow_inactive_code: str | None,
+    allow_inactive_codes: frozenset[str] | set[str] | None,
+) -> None:
     """An inactive method is only acceptable when a sale correction names it."""
     if method.get("isActive"):
         return
-    if allow_inactive_code == method_id:
+    if _allow_inactive_method(method_id, allow_inactive_code, allow_inactive_codes):
         return
     raise AppError(ErrorCode.CONFLICT, f"Payment method {method_id} is not active")
 
 
 def _find_payment_method(
-    unit_payment_methods: list[dict[str, Any]], method_id: str, allow_inactive_code: str | None
+    unit_payment_methods: list[dict[str, Any]],
+    method_id: str,
+    allow_inactive_code: str | None,
+    allow_inactive_codes: frozenset[str] | set[str] | None,
 ) -> dict[str, Any]:
     """The unit's stored payment method with this id; an unknown id is NOT_FOUND."""
     for method in unit_payment_methods:
         if method.get("paymentMethodId") == method_id:
-            _require_method_active(method, method_id, allow_inactive_code)
+            _require_method_active(method, method_id, allow_inactive_code, allow_inactive_codes)
             return method
     raise AppError(ErrorCode.NOT_FOUND, f"Payment method {method_id} not found")
 
@@ -191,14 +215,16 @@ def resolve_payment_method_snapshot(
     unit_payment_methods: list[dict[str, Any]],
     *,
     allow_inactive_code: str | None = None,
+    allow_inactive_codes: frozenset[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Snapshot one sale's payment method for the finalization record.
 
     Built-in codes (CASH/CHECK/OTHER, case-insensitive) resolve from the
     shared vocabulary; anything else is the unit's custom paymentMethodId and
     must be active -- except when a sale correction names an inactive method
-    via ``allow_inactive_code``, so correcting a sale whose method was later
-    deactivated still works.
+    via ``allow_inactive_code`` (a single code) or ``allow_inactive_codes``
+    (every method code the stored sale already paid through), so correcting a
+    sale whose method was later deactivated still works.
     """
     code = _require_method_code(method_code)
     upper = code.upper()
@@ -207,7 +233,7 @@ def resolve_payment_method_snapshot(
         display_name = BUILTIN_PAYMENT_METHODS[upper]
         resolved_code = upper
     else:
-        method = _find_payment_method(unit_payment_methods, code, allow_inactive_code)
+        method = _find_payment_method(unit_payment_methods, code, allow_inactive_code, allow_inactive_codes)
         display_name = method.get("displayName")
         resolved_code = code
     return {
@@ -215,6 +241,117 @@ def resolve_payment_method_snapshot(
         "displayName": display_name,
         "otherDetails": _resolve_details_snapshot(upper, other_details),
     }
+
+
+def _reject_both_payment_forms(method_code: Any, other_details: Any) -> None:
+    """The split form and the single-payment shorthand refuse to ride together."""
+    if method_code is not None or other_details is not None:
+        raise AppError(ErrorCode.INVALID_INPUT, "Specify either payments or paymentMethodCode, not both")
+
+
+def _require_sale_payments_shape(payments_raw: Any) -> None:
+    """The split batch must be a non-empty list no larger than MAX_SALE_PAYMENTS."""
+    if not isinstance(payments_raw, list) or not payments_raw:
+        raise AppError(ErrorCode.INVALID_INPUT, "Payments must be a non-empty list")
+    if len(payments_raw) > MAX_SALE_PAYMENTS:
+        raise AppError(ErrorCode.INVALID_INPUT, f"A sale is limited to {MAX_SALE_PAYMENTS} payment legs")
+
+
+def _validate_payment_leg_amount(value: Any) -> int:
+    """One leg's tendered amount: a true int, strictly positive; bool is NOT an int here."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise AppError(ErrorCode.INVALID_INPUT, "Payment leg amountCents must be a positive integer")
+    return value
+
+
+def _payment_leg(
+    item: Any,
+    unit_payment_methods: list[dict[str, Any]],
+    allow_inactive_codes: frozenset[str] | set[str] | None,
+) -> dict[str, Any]:
+    """One validated payment leg: its method snapshot plus the tendered amount."""
+    if not isinstance(item, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Each payment leg must be an object")
+    amount = _validate_payment_leg_amount(item.get("amountCents"))
+    snapshot = resolve_payment_method_snapshot(
+        item.get("paymentMethodCode"),
+        item.get("otherDetails"),
+        unit_payment_methods,
+        allow_inactive_codes=allow_inactive_codes,
+    )
+    return {**snapshot, "amountCents": amount}
+
+
+def _reject_duplicate_payment_methods(resolved: list[dict[str, Any]]) -> None:
+    """Refuse a sale that pays the same method on two legs of one split."""
+    method_codes = [leg["methodCode"] for leg in resolved]
+    if len(set(method_codes)) != len(method_codes):
+        raise AppError(ErrorCode.INVALID_INPUT, "Payment methods cannot be duplicated in one sale")
+
+
+def _require_payment_total(resolved: list[dict[str, Any]], total_cents: int) -> None:
+    """The legs must tender exactly the sale's total -- no short, no over."""
+    if sum(leg["amountCents"] for leg in resolved) != total_cents:
+        raise AppError(ErrorCode.INVALID_INPUT, "Payment amounts must sum to the sale total")
+
+
+def _payment_summary(resolved: list[dict[str, Any]]) -> dict[str, Any]:
+    """The sale's summary snapshot: the one leg, or the SPLIT placeholder for a split sale."""
+    if len(resolved) == 1:
+        single = resolved[0]
+        return {
+            "methodCode": single["methodCode"],
+            "displayName": single["displayName"],
+            "otherDetails": single["otherDetails"],
+        }
+    return dict(SPLIT_PAYMENT_SNAPSHOT)
+
+
+def resolve_sale_payments(
+    payments_raw: Any,
+    method_code: Any,
+    other_details: Any,
+    total_cents: int,
+    unit_payment_methods: list[dict[str, Any]],
+    *,
+    allow_inactive_codes: frozenset[str] | set[str] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Resolve a sale's payment legs and its summary snapshot (pure).
+
+    The split form submits 1..MAX_SALE_PAYMENTS legs that must tender exactly
+    the sale total through distinct payment methods; a single-payment sale may
+    instead use the ``paymentMethodCode`` shorthand, which becomes one leg
+    tendering the whole total. Exactly one of the two forms is accepted --
+    never both. A single resolved leg doubles as the summary snapshot; two or
+    more legs resolve to the SPLIT placeholder summary, with the legs
+    themselves carrying the detail.
+    """
+    if payments_raw is not None:
+        _reject_both_payment_forms(method_code, other_details)
+        _require_sale_payments_shape(payments_raw)
+        resolved = [_payment_leg(item, unit_payment_methods, allow_inactive_codes) for item in payments_raw]
+        _reject_duplicate_payment_methods(resolved)
+        _require_payment_total(resolved, total_cents)
+        return _payment_summary(resolved), resolved
+    snapshot = resolve_payment_method_snapshot(
+        method_code, other_details, unit_payment_methods, allow_inactive_codes=allow_inactive_codes
+    )
+    _validate_payment_leg_amount(total_cents)
+    return snapshot, [{**snapshot, "amountCents": total_cents}]
+
+
+def sale_payments(sale: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sale's payment legs: the stored split, or one synthesized leg for a legacy row.
+
+    A legacy DynamoDB row written before split payments carries only its
+    ``paymentMethodSnapshot``; its single leg tendered the whole total. A row
+    missing both still degrades to an amount-only leg rather than raising.
+    """
+    payments = sale.get("payments")
+    if payments:
+        return list(payments)
+    snapshot = sale.get("paymentMethodSnapshot") or {}
+    return [{**snapshot, "amountCents": sale.get("totalCents", 0)}]
 
 
 def validate_sale_buyer(buyer_name: Any, buyer_phone: Any, buyer_email: Any) -> dict[str, str | None]:
@@ -333,8 +470,14 @@ def _require_non_negative_cash_int(value: Any, field: str) -> int:
 
 
 def _expected_cash_from_sales(active_sales: list[dict[str, Any]]) -> int:
-    """The cash cents the active sales add up to."""
-    return sum(sale["totalCents"] for sale in active_sales if sale["paymentMethodSnapshot"]["methodCode"] == "CASH")
+    """The cash cents the active sales add up to, counting every CASH payment leg.
+
+    A split sale contributes only its CASH leg's amount; a legacy row with no
+    ``payments`` key contributes its whole total through the synthesized leg.
+    """
+    return sum(
+        leg["amountCents"] for sale in active_sales for leg in sale_payments(sale) if leg.get("methodCode") == "CASH"
+    )
 
 
 def _resolve_reason_note(value: Any, label: str, required: bool) -> str | None:

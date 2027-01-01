@@ -384,6 +384,12 @@ _SALE_FIELDS = """\
       displayName
       otherDetails
     }
+    payments {
+      methodCode
+      displayName
+      otherDetails
+      amountCents
+    }
     lineItems {
       lineItemId
       productId
@@ -401,6 +407,12 @@ _SALE_FIELDS = """\
         methodCode
         displayName
         otherDetails
+      }
+      payments {
+        methodCode
+        displayName
+        otherDetails
+        amountCents
       }
       lineItems {
         productId
@@ -832,67 +844,66 @@ class _ShowSellStack:
         self,
         event_id: str,
         *,
-        payment_method_code: str,
+        payment_method_code: str | None = None,
         line_items: list[dict[str, Any]],
+        payments: list[dict[str, Any]] | None = None,
         buyer_name: str | None = None,
         buyer_phone: str | None = None,
         buyer_email: str | None = None,
         other_details: str | None = None,
     ) -> dict[str, Any]:
-        """Record a sale at the event under a fresh event-version guard."""
-        return expect_data(
-            self.owner.execute(
-                _CREATE_SALE,
-                {
-                    "input": {
-                        "showAndSellId": event_id,
-                        "paymentMethodCode": payment_method_code,
-                        "otherDetails": other_details,
-                        "buyerName": buyer_name,
-                        "buyerPhone": buyer_phone,
-                        "buyerEmail": buyer_email,
-                        "lineItems": line_items,
-                        "expectedEventVersion": self.event_version(event_id),
-                        "idempotencyKey": _idem(),
-                    }
-                },
-            ),
-            "createShowAndSellSale",
-        )
+        """Record a sale at the event under a fresh event-version guard.
+
+        A sale carries either one ``payment_method_code`` or a list of split
+        ``payments`` legs, never both — the mutually-exclusive pair is the
+        backend's contract, and the split-payment refusals probe it.
+        """
+        sale_input: dict[str, Any] = {
+            "showAndSellId": event_id,
+            "otherDetails": other_details,
+            "buyerName": buyer_name,
+            "buyerPhone": buyer_phone,
+            "buyerEmail": buyer_email,
+            "lineItems": line_items,
+            "expectedEventVersion": self.event_version(event_id),
+            "idempotencyKey": _idem(),
+        }
+        if payment_method_code is not None:
+            sale_input["paymentMethodCode"] = payment_method_code
+        if payments is not None:
+            sale_input["payments"] = payments
+        return expect_data(self.owner.execute(_CREATE_SALE, {"input": sale_input}), "createShowAndSellSale")
 
     def correct_sale(
         self,
         event_id: str,
         sale_id: str,
         *,
-        payment_method_code: str,
+        payment_method_code: str | None = None,
         line_items: list[dict[str, Any]],
+        payments: list[dict[str, Any]] | None = None,
         buyer_name: str | None = None,
         other_details: str | None = None,
         reason: str,
     ) -> dict[str, Any]:
         """Correct a recorded sale under fresh sale- and event-version guards."""
         sale_version = int(self.sale(event_id, sale_id)["version"])
-        return expect_data(
-            self.owner.execute(
-                _CORRECT_SALE,
-                {
-                    "input": {
-                        "showAndSellId": event_id,
-                        "saleId": sale_id,
-                        "paymentMethodCode": payment_method_code,
-                        "otherDetails": other_details,
-                        "buyerName": buyer_name,
-                        "lineItems": line_items,
-                        "reason": reason,
-                        "expectedSaleVersion": sale_version,
-                        "expectedEventVersion": self.event_version(event_id),
-                        "idempotencyKey": _idem(),
-                    }
-                },
-            ),
-            "correctShowAndSellSale",
-        )
+        sale_input: dict[str, Any] = {
+            "showAndSellId": event_id,
+            "saleId": sale_id,
+            "otherDetails": other_details,
+            "buyerName": buyer_name,
+            "lineItems": line_items,
+            "reason": reason,
+            "expectedSaleVersion": sale_version,
+            "expectedEventVersion": self.event_version(event_id),
+            "idempotencyKey": _idem(),
+        }
+        if payment_method_code is not None:
+            sale_input["paymentMethodCode"] = payment_method_code
+        if payments is not None:
+            sale_input["payments"] = payments
+        return expect_data(self.owner.execute(_CORRECT_SALE, {"input": sale_input}), "correctShowAndSellSale")
 
     def void_sale(self, event_id: str, sale_id: str, reason: str) -> GraphQLResult:
         """Void a recorded sale; returns the raw result (probes expect refusals)."""
@@ -1478,6 +1489,149 @@ class TestSaleRevisionsAndPaymentSnapshots:
         assert voided["status"] == "VOIDED"
         assert voided["voidReason"] == "Buyer paid in a later visit"
         assert stack.position(stack.butter_id)["kernelPhysicalQty"] == 2
+
+
+@pytest.mark.live_api
+@security_contract(*_CONTRACTS)
+class TestFirstClassSplitPayments:
+    """First-class split payments: one sale carried by several payment legs.
+
+    A sale may carry a list of ``payments`` legs instead of a single
+    ``paymentMethodCode``. The legs must sum exactly to the sale's total, no
+    payment method may appear on two legs, and ``payments`` and
+    ``paymentMethodCode`` are mutually exclusive — each violation is refused
+    with INVALID_INPUT. The sale snapshots as the synthetic ``SPLIT`` method
+    while every leg keeps its own resolved method snapshot and amount; cash
+    reconciliation counts only the Cash legs (never the whole split total);
+    and a correction freezes the pre-correction legs in ``priorRevisions``
+    and re-counts cash from the new legs.
+    """
+
+    @pytest.mark.live_api
+    @security_contract(*_CONTRACTS)
+    def test_split_payment_legs_snapshot_refusals_cash_reconciliation_and_correction(
+        self, show_sell_sales_stack: _ShowSellStack
+    ) -> None:
+        stack = show_sell_sales_stack
+        event = stack.create_event(start_hours_ago=4, end_hours_ago=1, location="Split Payments Field")
+        event_id = str(event["showAndSellId"])
+        # Receipt 3, assign 3: the split sale below sells one chocolate box
+        # ($25) out of the assigned stock.
+        stack.receipt(stack.chocolate_id, 3)
+        stack.assign(event_id, stack.chocolate_id, 3)
+
+        # A custom payment method joins the unit so the split has a non-cash leg.
+        venmo = stack.upsert_payment_method("Venmo")
+        venmo_id = str(venmo["paymentMethodId"])
+
+        # --- Happy path: a $25 sale split $10 Cash + $15 Venmo ---
+        sale = stack.create_sale(
+            event_id,
+            payments=[
+                {"paymentMethodCode": "CASH", "amountCents": 1000},
+                {"paymentMethodCode": venmo_id, "amountCents": 1500},
+            ],
+            line_items=[_line(stack.chocolate_id, 1)],
+        )
+        sale_id = str(sale["saleId"])
+        assert sale["totalCents"] == _CHOCOLATE_PRICE_CENTS
+        # The sale snapshots as the synthetic Split method.
+        assert sale["paymentMethodSnapshot"] == {"methodCode": "SPLIT", "displayName": "Split", "otherDetails": None}
+        # Every leg keeps its own resolved method snapshot and amount, in order.
+        assert sale["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 1000},
+            {"methodCode": venmo_id, "displayName": "Venmo", "otherDetails": None, "amountCents": 1500},
+        ]
+
+        # --- Validation refusals: each is refused with INVALID_INPUT ---
+        # The event version is read once: every probe below is rejected (no
+        # write), so the version never moves across them.
+        probe_version = stack.event_version(event_id)
+        # A leg sum that misses the sale total is refused.
+        mismatch = stack.owner.execute(
+            _CREATE_SALE,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "payments": [
+                        {"paymentMethodCode": "CASH", "amountCents": 1000},
+                        {"paymentMethodCode": venmo_id, "amountCents": 1000},
+                    ],
+                    "lineItems": [_line(stack.chocolate_id, 1)],
+                    "expectedEventVersion": probe_version,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(mismatch, "INVALID_INPUT")
+        # The same payment method on two legs is refused.
+        duplicate = stack.owner.execute(
+            _CREATE_SALE,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "payments": [
+                        {"paymentMethodCode": "CASH", "amountCents": 1000},
+                        {"paymentMethodCode": "CASH", "amountCents": 1500},
+                    ],
+                    "lineItems": [_line(stack.chocolate_id, 1)],
+                    "expectedEventVersion": probe_version,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(duplicate, "INVALID_INPUT")
+        # Supplying both payments and paymentMethodCode is refused.
+        both = stack.owner.execute(
+            _CREATE_SALE,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "paymentMethodCode": "CASH",
+                    "payments": [{"paymentMethodCode": "CASH", "amountCents": _CHOCOLATE_PRICE_CENTS}],
+                    "lineItems": [_line(stack.chocolate_id, 1)],
+                    "expectedEventVersion": probe_version,
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(both, "INVALID_INPUT")
+
+        # --- Cash reconciliation counts only the Cash leg ---
+        # The split is $10 Cash + $15 Venmo, so the expected cash pool is 1000
+        # cents — neither the 2500 total nor 0.
+        preview = stack.dataset(event_id)["finalizationPreview"]
+        assert preview["calculatedExpectedCashCents"] == 1000
+
+        # --- A correction freezes the prior legs and re-counts cash ---
+        # Re-issue the sale as $15 Cash + $10 Other (with check details).
+        corrected = stack.correct_sale(
+            event_id,
+            sale_id,
+            payments=[
+                {"paymentMethodCode": "CASH", "amountCents": 1500},
+                {"paymentMethodCode": "OTHER", "amountCents": 1000, "otherDetails": "Check number 4242"},
+            ],
+            line_items=[_line(stack.chocolate_id, 1)],
+            reason="Split re-issued as Cash + check",
+        )
+        assert corrected["revision"] == 2
+        assert len(corrected["priorRevisions"]) == 1
+        prior = corrected["priorRevisions"][0]
+        assert prior["revision"] == 1
+        # The pre-correction legs are frozen in priorRevisions.
+        assert prior["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 1000},
+            {"methodCode": venmo_id, "displayName": "Venmo", "otherDetails": None, "amountCents": 1500},
+        ]
+        # The corrected sale carries the new legs.
+        assert corrected["payments"] == [
+            {"methodCode": "CASH", "displayName": "Cash", "otherDetails": None, "amountCents": 1500},
+            {"methodCode": "OTHER", "displayName": "Other", "otherDetails": "Check number 4242", "amountCents": 1000},
+        ]
+        # Cash reconciliation now counts only the new Cash leg.
+        preview_after = stack.dataset(event_id)["finalizationPreview"]
+        assert preview_after["calculatedExpectedCashCents"] == 1500
 
 
 @pytest.mark.live_api

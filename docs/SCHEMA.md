@@ -216,12 +216,12 @@ TTL: `expiresAtEpoch`
 
 | Attribute | Type | Purpose |
 |-----------|------|---------|
-| pk | String | PK - Ledger-family prefix + id (`BAL#<unitCampaignId>`, `CUSTODY#<unitCampaignId>#<profileId>`, `MOV#`, `ALLOC#<productId>`, `WE_OWE#<oweId>`, `EVENT#<eventId>`, `SIGNUP#<eventId>#<slotId>`, `EVENT_LOOKUP#<eventId>`, `SCOUT_COMMIT#<profileId>`) |
+| pk | String | PK - Ledger-family prefix + id (`BAL#<unitCampaignId>`, `CUSTODY#<unitCampaignId>#<profileId>`, `MOV#`, `ALLOC#<productId>`, `EVENT#<eventId>`, `SIGNUP#<eventId>#<slotId>`, `EVENT_LOOKUP#<eventId>`, `SCOUT_COMMIT#<profileId>`) |
 | sk | String | SK - Ledger entry suffix (product id on BAL/CUSTODY, `<occurredAt>#<movementId>` on MOV, `<productId>#<eventId>` on ALLOC, `<eventId>#<slotId>#<profileId>` on SIGNUP, `<canonicalStart>#<eventId>#<slotId>` on SCOUT_COMMIT, `POINTER` on the EVENT_LOOKUP locator row) |
 | profileId | String | GSI - Seller profile the ledger belongs to |
-| kernelPhysicalQty / soldInPossessionQty / councilOnOrderQty | Number | Balance columns on BAL rows (integer units; atomically `ADD`ed with a `version` condition) |
+| kernelPhysicalQty / councilOnOrderQty | Number | Balance columns on BAL rows (integer units; atomically `ADD`ed with a `version` condition) |
 | withScoutQty | Number | Custody column on CUSTODY rows (units physically with a scout) |
-| remainingQty / reservedQty | Number | Allocation/We-Owe bookkeeping columns |
+| remainingQty | Number | Allocation bookkeeping column |
 | version | Number | Optimistic-lock counter, incremented on every balance mutation |
 | expiresAtEpoch | Number | TTL - Auto-delete (transient entries) |
 | createdAt / updatedAt | DateTime | Timestamps |

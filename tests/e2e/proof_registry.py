@@ -1125,8 +1125,10 @@ FLOWS: tuple[Flow, ...] = (
             "test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_and_cash_reconciliation",
         ),
         "proven",
-        "Printable-sheet content asserted in-browser (PRINT-02/03 anchors); the dialog's "
-        "Download Booth PDF action exports the landscape PDF.",
+        "Three nameless Walk-up sales recorded through the rebuilt Quick Entry "
+        "grids — two as real split payments; printable-sheet content asserted "
+        "in-browser (PRINT-02/03 anchors); the dialog's Download Booth PDF "
+        "action exports the landscape PDF.",
     ),
     Flow(
         "FLOW-SS-08",

@@ -11,7 +11,7 @@ is no legacy Vitest suite to inherit):
   answers ``NOT_FOUND`` without disclosing existence, and a global application
   ADMIN with no Unit grant gets no implicit access. Stock moves only through
   the ledger's bounded rules — a receipt or adjustment that would drive
-  physical stock below zero (or below the sold-in-possession balance) is a
+  physical stock below zero is a
   ``CONFLICT``, a missing required reason is ``INVALID_INPUT``, a council
   on-order balance may never go negative, a Scout issue may not exceed the
   unassigned kernel balance, a multi-product Scout return batch is
@@ -1000,7 +1000,7 @@ class TestLedgerBounds:
     """Stock moves only through the ledger's bounded rules.
 
     A receipt carries at least 1; an adjustment that would drive physical
-    stock below zero (or below the sold-in-possession balance) is a CONFLICT
+    stock below zero is a CONFLICT
     rather than silent corruption; a correction without a reason is
     INVALID_INPUT; a council on-order balance never goes negative; and a
     Scout issue may not exceed the unassigned kernel balance.
