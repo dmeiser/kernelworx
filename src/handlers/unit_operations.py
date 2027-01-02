@@ -1,4 +1,4 @@
-"""Unit-operations Lambda router: dispatch the 19 unit fields, enforce the caller, and project stored rows."""
+"""Unit-operations Lambda router: dispatch the 20 unit fields, enforce the caller, and project stored rows."""
 
 import time
 import uuid
@@ -221,6 +221,115 @@ def my_units(caller_id: str) -> Any:
     ]
 
 
+def _caller_is_unit_admin(db_caller: str) -> bool:
+    """True when the caller's grant points at a unit whose METADATA row still exists.
+
+    The my_units dangling-grant rule applies: a GRANT row whose unit metadata
+    is gone does not claim admin access, and a non-GRANT index row never does.
+    """
+    rows = _query_index(tables.units, "accountId-unitId-index", "accountId = :accountId", {":accountId": db_caller})
+    for row in rows:
+        if not str(row.get("sk", "")).startswith(_GRANT_PREFIX):
+            continue
+        unit_id = str(row.get("unitId", ""))
+        if campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{unit_id}", _METADATA_SK) is not None:
+            return True
+    return False
+
+
+def _share_has_valid_permissions(share: Dict[str, Any]) -> bool:
+    """True when a share row carries at least one usable READ or WRITE permission.
+
+    A share with no permissions attribute, a non-list/set value, or only
+    unsupported entries (e.g. ``["NONE"]``) grants nothing and never claims a
+    profile, mirroring the permission vocabulary ``utils.auth`` enforces.
+    """
+    permissions = share.get("permissions")
+    return isinstance(permissions, (list, set)) and any(str(perm).upper() in ("READ", "WRITE") for perm in permissions)
+
+
+def _is_valid_share(share: Dict[str, Any]) -> bool:
+    """True when a share row still grants a usable permission on an existing profile.
+
+    Mirrors ``utils.auth._is_share_valid`` (#432): a share that stores an
+    ``ownerAccountId`` is validated by a strongly consistent base-table get
+    against that owner — a profile transfer deletes the old owner's row, so a
+    share written before the transfer fails — while a legacy share without
+    ``ownerAccountId`` is accepted only when the profile still exists in the
+    eventually consistent profileId GSI.
+    """
+    pid = str(share.get("profileId", ""))
+    if not _share_has_valid_permissions(share) or not pid:
+        return False
+    share_owner = share.get("ownerAccountId")
+    if share_owner:
+        response = tables.profiles.get_item(Key={"ownerAccountId": share_owner, "profileId": pid}, ConsistentRead=True)
+        return response.get("Item") is not None
+    return bool(_query_index(tables.profiles, "profileId-index", "profileId = :pid", {":pid": pid}))
+
+
+def _accessible_profile_ids(db_caller: str) -> List[str]:
+    """The caller's owned plus validly shared profile ids, deduplicated and sorted.
+
+    Owned profiles resolve from the profiles base table (ownerAccountId key);
+    shared profiles resolve from the shares table's targetAccountId-index GSI
+    and must pass ``_is_valid_share`` — a revoked permission or a profile
+    transferred away since the share was written never claims a profile.
+    """
+    owned = pagination.query_all_items(
+        tables.profiles,
+        {
+            "KeyConditionExpression": "ownerAccountId = :owner",
+            "ExpressionAttributeValues": {":owner": db_caller},
+            "ProjectionExpression": "profileId",
+        },
+    )
+    shared = pagination.query_all_items(
+        tables.shares,
+        {
+            "IndexName": "targetAccountId-index",
+            "KeyConditionExpression": "targetAccountId = :target",
+            "ExpressionAttributeValues": {":target": db_caller},
+            "ExpressionAttributeNames": {"#perms": "permissions"},
+            "ProjectionExpression": "profileId, #perms, ownerAccountId",
+        },
+    )
+    valid_shared = [share for share in shared if _is_valid_share(share)]
+    return sorted({str(row["profileId"]) for row in [*owned, *valid_shared] if str(row.get("profileId", ""))})
+
+
+def _profile_has_active_membership(profile_id: str) -> bool:
+    """True when the profile holds an ACTIVE unit-campaign membership row.
+
+    Only rows inside the units table's ``#MEMBER#`` sort-key space carry a
+    membership status, so a profileId-indexed row outside that space never
+    claims a joined campaign.
+    """
+    rows = _query_index(
+        tables.units, "profileId-unitCampaignId-index", "profileId = :profileId", {":profileId": profile_id}
+    )
+    return any(
+        campaign._MEMBER_SK_SEPARATOR in str(row.get("sk", "")) and row.get("status") == "ACTIVE" for row in rows
+    )
+
+
+def my_show_and_sell_access(caller_id: str) -> Dict[str, bool]:
+    """The caller's eligibility for the top-level Show & Sells hub.
+
+    Both booleans are always computed: ``isUnitAdmin`` applies the my_units
+    dangling-grant rule to the caller's grants, and ``hasJoinedScoutCampaign``
+    checks every owned or shared profile for an ACTIVE unit-campaign
+    membership.
+    """
+    db_caller = payment._db_caller(caller_id)
+    return {
+        "isUnitAdmin": _caller_is_unit_admin(db_caller),
+        "hasJoinedScoutCampaign": any(
+            _profile_has_active_membership(pid) for pid in _accessible_profile_ids(db_caller)
+        ),
+    }
+
+
 def get_unit(arguments: Dict[str, Any], caller_id: str) -> Any:
     """One unit, or None when the caller holds no grant to it."""
     unit_id, db_caller = payment._clean_text(arguments, "unitId"), payment._db_caller(caller_id)
@@ -354,6 +463,7 @@ def revoke_unit_access_grant(arguments: Dict[str, Any], caller_id: str) -> Any:
 
 _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "myUnits": lambda _args, caller_id: my_units(caller_id),
+    "myShowAndSellAccess": lambda _args, caller_id: my_show_and_sell_access(caller_id),
     "unit": get_unit,
     "createUnit": create_unit,
     "updateUnit": update_unit,
@@ -370,6 +480,7 @@ def _resolve_arguments(field: str, event: Dict[str, Any]) -> Dict[str, Any]:
     raw: Dict[str, Any] = event.get("arguments") or {}
     if field in (
         "myUnits",
+        "myShowAndSellAccess",
         "unit",
         "unitPaymentMethodQrDownloadUrl",
         "participantPaymentMethodQrDownloadUrl",

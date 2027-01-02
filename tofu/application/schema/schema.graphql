@@ -728,6 +728,14 @@ type Unit {
   duplicateMetadataWarning: Boolean!
 }
 
+"""Caller's eligibility for the top-level Show & Sells hub."""
+type ShowAndSellAccess {
+  """True when the caller holds an admin access grant on at least one existing scout unit."""
+  isUnitAdmin: Boolean!
+  """True when at least one owned or shared scout profile holds an active unit-campaign membership."""
+  hasJoinedScoutCampaign: Boolean!
+}
+
 """One account's access grant to a unit."""
 type UnitAccessGrant {
   """The unit the grant belongs to."""
@@ -2979,6 +2987,8 @@ type Query {
   # Unit operations queries (Show & Sell; Cognito-only)
   """List the scout units the caller belongs to (holds an access grant to)."""
   myUnits: [Unit!]!
+  """Whether the caller administers any scout unit or has any accessible scout joined to a unit campaign."""
+  myShowAndSellAccess: ShowAndSellAccess!
   """Fetch a single unit by ID. Returns the unit when the caller holds an access grant to it, otherwise null."""
   unit(
     """The unit's ID."""

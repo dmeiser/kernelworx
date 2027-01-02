@@ -925,6 +925,11 @@ def test_slots_capacity_and_signup_ics(
     the booth-sheet route's highlighted *Booth Sales Sheet (Landscape PDF)*
     card with its own enabled *Download Booth PDF* action (the page's one-shot
     auto-download rides along).
+
+    The hub visit also proves the conditional unit-admin surfaces: the
+    sidebar carries *Show & Sells*, the hub header offers *Schedule Show &
+    Sell*, and the administered unit's event card offers *Manage Event* — and
+    a second event scheduled straight from the hub renders in the list.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
@@ -974,6 +979,30 @@ def test_slots_capacity_and_signup_ics(
     expect(card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
     expect(card).to_contain_text("2 slots open", timeout=_SETTLE_TIMEOUT_MS)
     expect(card).to_contain_text(f"{scout_name}: 1 slot", timeout=_SETTLE_TIMEOUT_MS)
+
+    # The conditional hub surfaces (unit-admin contract): the owner is both a
+    # unit admin and a scout-profile parent, so the sidebar carries Show &
+    # Sells, the hub header offers Schedule Show & Sell, and the administered
+    # unit's event card carries Manage Event.
+    assert ss.sidebar_has_show_and_sells(), "The unit admin's sidebar must carry Show & Sells"
+    assert ss.has_hub_schedule_button(), "A unit admin with an active campaign must see Schedule Show & Sell"
+    assert ss.has_hub_manage_event_button(), "An administered unit's event must offer Manage Event"
+
+    # Schedule a second event straight from the hub (the unit-admin path):
+    # when the account runs more than one active unit campaign the dialog
+    # shows a Unit Campaign select — pick this run's campaign.  The event
+    # rides the run-scoped unit campaign (the UC# ledger partition sweep
+    # removes its rows); the returned id keeps its EVENT_LOOKUP# pointer row
+    # tracked for teardown.
+    hub_event_name = f"Hub Market {suffix}"
+    hub_event_id = ss.schedule_event_from_hub(
+        hub_event_name,
+        _iso(base + timedelta(hours=6)),
+        _iso(base + timedelta(hours=8)),
+        campaign_label=unit_campaign_name,
+    )
+    _show_sell_cleaner.track_show_and_sell(hub_event_id)
+    expect(ss.opportunity_card(hub_event_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     # Drill into the event's detail view (/show-sells/:showAndSellId): the
     # admin-made morning signup shows as Signed Up, and the calendar file

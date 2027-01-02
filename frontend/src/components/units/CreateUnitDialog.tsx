@@ -302,6 +302,11 @@ export const CreateUnitDialog: React.FC<CreateUnitDialogProps> = ({ open, onClos
   }, [open]);
 
   const [createUnit, { loading }] = useMutation<{ createUnit: GqlUnitFieldsFragment }>(CREATE_UNIT, {
+    // Creating a unit makes the caller its admin: refresh the sidebar's access
+    // gate immediately. The operation-name form only refetches
+    // `MyShowAndSellAccess` while that query is actively watched (the mounted
+    // AppLayout sidebar), so tests that never mount AppLayout see a no-op.
+    refetchQueries: ['MyShowAndSellAccess'],
     onCompleted: (data) => {
       onCreated();
       rotateIdempotencyKey();

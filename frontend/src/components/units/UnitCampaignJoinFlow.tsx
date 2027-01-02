@@ -290,6 +290,12 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   };
 
   const [joinUnitCampaign, { loading: joining }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
+    // Joining a scout campaign grants Show & Sells access: refresh the
+    // sidebar's access gate immediately. The operation-name form only
+    // refetches `MyShowAndSellAccess` while that query is actively watched
+    // (the mounted AppLayout sidebar), so tests that never mount AppLayout
+    // see a no-op.
+    refetchQueries: ['MyShowAndSellAccess'],
     onCompleted: handleJoinCompleted,
     onError: handleJoinError,
   });

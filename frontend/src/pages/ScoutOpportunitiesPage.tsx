@@ -32,6 +32,22 @@
  * deep link. The QR sign embeds offline-safe data URLs resolved per active
  * QR payment method through the participant-scoped pre-signed URL query; a
  * dead QR degrades the sheet instead of blocking it.
+ *
+ * Unit Admins (callers holding an access grant on at least one unit —
+ * MY_UNITS) get two additions here, and ONLY they get them: a header
+ * "Schedule Show & Sell" action (active administered campaigns become
+ * CreateShowAndSellDialog targets; a successful mutation refreshes the hub
+ * so the new event appears at once) and a per-event "Manage Event" action
+ * linking to the event's page on its administered unit campaign. The
+ * administered campaigns visible in the current window have their own
+ * events fetched per campaign (UNIT_CAMPAIGN_SHOW_AND_SELLS) and merged
+ * with the scout opportunities by showAndSellId: an event the caller also
+ * has a scout in keeps its full participant surface plus Manage Event; an
+ * administered event with no scout presence renders as a manage-only card
+ * only inside the includePast window — the same window rules as the
+ * backend's participant feed (CANCELLED never surfaces). A failed MY_UNITS
+ * lookup fails the whole load through the retryable error alert — admin
+ * controls are never hidden by a silent error.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -51,9 +67,15 @@ import {
   Switch,
   Typography,
 } from '@mui/material';
-import { PictureAsPdf } from '@mui/icons-material';
+import { Add as AddIcon, PictureAsPdf } from '@mui/icons-material';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
+import { getUnitDisplayName } from '../components/units/UnitCard';
+import { CreateShowAndSellDialog } from '../components/showSell/CreateShowAndSellDialog';
+import type {
+  CreateShowAndSellSubmission,
+  CreateShowAndSellTarget,
+} from '../components/showSell/CreateShowAndSellDialog';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
 import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
@@ -65,27 +87,35 @@ import {
   SCOUT_CAMPAIGN_OPPORTUNITIES,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
   CANCEL_SHOW_AND_SELL_SIGNUP,
+  UNIT_CAMPAIGN_SHOW_AND_SELLS,
+  CREATE_SHOW_AND_SELL,
 } from '../lib/showAndSellGraphql';
 import { createIdempotencyKey } from '../lib/idempotency';
+import { toUnitCampaignUrlId } from '../lib/ids';
 import { formatWindowInTimezone } from '../lib/zoneTime';
 import { buildBoothSheetUrl, downloadSignupIcs } from '../lib/buildSignupIcs';
 import type { SignupIcsInput } from '../lib/buildSignupIcs';
 import { downloadBoothSheetPdf } from '../lib/boothSheetPdf';
 import { resolvePaymentQrDataUrls } from '../lib/printSheets';
 import type { PaymentQrMethod } from '../lib/printSheets';
-import { PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../lib/unitGraphql';
+import { MY_UNITS, PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../lib/unitGraphql';
 import type {
   GqlListCampaignsByProfileQuery,
   GqlListMySharesQuery,
+  GqlMyUnitsQuery,
   GqlParticipantPaymentMethodQrDownloadUrlQuery,
   GqlParticipantSignup,
   GqlShowAndSellOpportunity,
   GqlShowAndSellSlot,
   GqlShowAndSellStatus,
+  GqlUnitCampaignShowAndSellsQuery,
   GqlUnitPaymentMethodSummary,
 } from '../types';
 
 const SHOW_SELLS_PATH = '/show-sells';
+const PARENT_LIST_SUBTITLE = 'Browse upcoming Show & Sell events and sign up your scouts.';
+const ADMIN_LIST_SUBTITLE =
+  'Sign your scouts up for booth shifts, download booth PDFs, or schedule Show & Sells for your unit.';
 const NO_OPPORTUNITIES_MESSAGE = 'No Show & Sell opportunities available right now.';
 const NO_OPPORTUNITIES_HINT =
   'Show & Sell events appear here once you join a unit campaign and your unit schedules one.';
@@ -122,7 +152,55 @@ interface EligibleScout {
 interface AggregatedOpportunity {
   opportunity: GqlShowAndSellOpportunity;
   eligibleScouts: EligibleScout[];
+  /** Set when the caller administers the event's hosting unit campaign. */
+  adminLink?: AdminEventLink;
 }
+
+/** The caller's admin link to one event's hosting unit campaign. */
+interface AdminEventLink {
+  unitId: string;
+  unitCampaignId: string;
+}
+
+/** One administered unit campaign with the unit context its events carry. */
+interface AdminCampaignMeta {
+  unitId: string;
+  unitCampaignId: string;
+  unitDisplayName: string;
+  unitTimezone: string;
+  campaignName: string;
+  campaignYear: number;
+}
+
+/** A Show & Sell event on an administered campaign the caller has no scout presence in. */
+interface AdminOnlyEvent {
+  showAndSellId: string;
+  locationName: string;
+  address?: string | null;
+  startAt: string;
+  endAt: string;
+  effectiveStatus: GqlShowAndSellStatus;
+  slotCount: number;
+  unitDisplayName: string;
+  unitTimezone: string;
+  campaignName: string;
+  campaignYear: number;
+  adminLink: AdminEventLink;
+}
+
+/** One hub list entry: a participant opportunity or an admin-only event. */
+type HubListEntry =
+  | { kind: 'scout'; entry: AggregatedOpportunity }
+  | { kind: 'admin'; event: AdminOnlyEvent };
+
+/** One administered unit as returned by MY_UNITS. */
+type AdminUnit = GqlMyUnitsQuery['myUnits'][number];
+
+/** One campaign row embedded in an administered unit. */
+type AdminUnitCampaign = AdminUnit['campaigns'][number];
+
+/** One Show & Sell row on an administered campaign (UNIT_CAMPAIGN_SHOW_AND_SELLS). */
+type AdminCampaignEvent = GqlUnitCampaignShowAndSellsQuery['unitCampaignShowAndSells'][number];
 
 /** One (opportunity, scout-profile, campaign) discovery record before deduplication. */
 interface OpportunityRecord {
@@ -326,6 +404,175 @@ function showSellDetailPath(showAndSellId: string): string {
   return `${SHOW_SELLS_PATH}/${encodeURIComponent(showAndSellId)}`;
 }
 
+/** The path of one administered event's page on its unit campaign. */
+function manageEventPath(link: AdminEventLink, showAndSellId: string): string {
+  const campaignUrlId = toUnitCampaignUrlId(link.unitCampaignId);
+  return `/units/${encodeURIComponent(link.unitId)}/campaigns/${encodeURIComponent(campaignUrlId)}/show-sells/${encodeURIComponent(showAndSellId)}`;
+}
+
+/** One administered campaign paired with its unit, for sorting and target mapping. */
+interface AdminCampaignEntry {
+  unit: AdminUnit;
+  campaign: AdminUnitCampaign;
+}
+
+/** Every (unit, campaign) pair across the administered units. */
+function adminCampaignEntries(units: AdminUnit[]): AdminCampaignEntry[] {
+  return units.flatMap((unit) => unit.campaigns.map((campaign) => ({ unit, campaign })));
+}
+
+/** Deterministic target order: campaign year desc, createdAt desc, unit display name asc. */
+function compareAdminCampaignEntries(a: AdminCampaignEntry, b: AdminCampaignEntry): number {
+  const byYear = b.campaign.campaignYear - a.campaign.campaignYear;
+  if (byYear !== 0) {
+    return byYear;
+  }
+  const byCreated = b.campaign.createdAt.localeCompare(a.campaign.createdAt);
+  if (byCreated !== 0) {
+    return byCreated;
+  }
+  return getUnitDisplayName(a.unit).localeCompare(getUnitDisplayName(b.unit));
+}
+
+/** The create-dialog target for one administered campaign. */
+function toCreateTarget(entry: AdminCampaignEntry): CreateShowAndSellTarget {
+  const { unit, campaign } = entry;
+  return {
+    unitId: unit.unitId,
+    unitCampaignId: campaign.unitCampaignId,
+    label: `${getUnitDisplayName(unit)} · ${campaign.campaignName} ${campaign.campaignYear}`,
+    unitTimezone: unit.timezone,
+    defaultSplitMethod: unit.splitDefault,
+  };
+}
+
+/** The header's schedule targets: ACTIVE administered campaigns only, sorted deterministically. */
+function buildActiveAdminTargets(units: AdminUnit[]): CreateShowAndSellTarget[] {
+  return adminCampaignEntries(units)
+    .filter((entry) => entry.campaign.isActive === true)
+    .sort(compareAdminCampaignEntries)
+    .map(toCreateTarget);
+}
+
+/** Every administered campaign visible in the includePast window, with the unit context its events carry. */
+function buildAdminCampaignMeta(units: AdminUnit[], includePast: boolean): AdminCampaignMeta[] {
+  return units.flatMap((unit) =>
+    unit.campaigns
+      .filter((campaign) => isVisibleCampaign(campaign, includePast))
+      .map((campaign): AdminCampaignMeta => ({
+        unitId: unit.unitId,
+        unitCampaignId: campaign.unitCampaignId,
+        unitDisplayName: getUnitDisplayName(unit),
+        unitTimezone: unit.timezone,
+        campaignName: campaign.campaignName,
+        campaignYear: campaign.campaignYear,
+      })),
+  );
+}
+
+/** One administered campaign's scheduled Show & Sell events. */
+interface AdminCampaignFeed {
+  meta: AdminCampaignMeta;
+  events: AdminCampaignEvent[];
+}
+
+/** An administered event with the campaign context it carries. */
+interface AdministeredEvent {
+  event: AdminCampaignEvent;
+  meta: AdminCampaignMeta;
+}
+
+/** Indexes administered events by showAndSellId (first feed wins on a duplicate). */
+function indexAdministeredEvents(feeds: AdminCampaignFeed[]): Map<string, AdministeredEvent> {
+  const byId = new Map<string, AdministeredEvent>();
+  for (const feed of feeds) {
+    for (const event of feed.events) {
+      if (!byId.has(event.showAndSellId)) {
+        byId.set(event.showAndSellId, { event, meta: feed.meta });
+      }
+    }
+  }
+  return byId;
+}
+
+/** The admin link one administered event carries. */
+function toAdminEventLink(event: AdminCampaignEvent): AdminEventLink {
+  return { unitId: event.unitId, unitCampaignId: event.unitCampaignId };
+}
+
+/** Attaches adminLink to every scout opportunity whose event the caller also administers. */
+function attachAdminLinks(
+  opportunities: AggregatedOpportunity[],
+  administered: Map<string, AdministeredEvent>,
+): AggregatedOpportunity[] {
+  return opportunities.map((entry) => {
+    const administeredEvent = administered.get(entry.opportunity.showAndSellId);
+    return administeredEvent ? { ...entry, adminLink: toAdminEventLink(administeredEvent.event) } : entry;
+  });
+}
+
+/** The admin-only entry for one administered event with no scout presence. */
+function toAdminOnlyEvent(event: AdminCampaignEvent, meta: AdminCampaignMeta): AdminOnlyEvent {
+  return {
+    showAndSellId: event.showAndSellId,
+    locationName: event.locationName,
+    address: event.address,
+    startAt: event.startAt,
+    endAt: event.endAt,
+    effectiveStatus: event.effectiveStatus,
+    slotCount: event.slots.length,
+    unitDisplayName: meta.unitDisplayName,
+    unitTimezone: meta.unitTimezone,
+    campaignName: meta.campaignName,
+    campaignYear: meta.campaignYear,
+    adminLink: toAdminEventLink(event),
+  };
+}
+
+/** Mirrors backend _live_or_past: CANCELLED is always hidden; past statuses need includePast. */
+function isAdminEventInWindow(status: GqlShowAndSellStatus, includePast: boolean): boolean {
+  if (status === 'CANCELLED') {
+    return false;
+  }
+  return includePast || status === 'SCHEDULED' || status === 'ACTIVE';
+}
+
+/**
+ * The administered events the caller has no scout presence in, sorted
+ * chronologically — gated by the same includePast window rules as the
+ * backend's participant feed, so a past admin-only event never leaks into
+ * the default (live-only) list.
+ */
+function buildAdminOnlyEvents(
+  opportunities: AggregatedOpportunity[],
+  administered: Map<string, AdministeredEvent>,
+  includePast: boolean,
+): AdminOnlyEvent[] {
+  const seen = new Set(opportunities.map((entry) => entry.opportunity.showAndSellId));
+  const adminOnly: AdminOnlyEvent[] = [];
+  for (const [showAndSellId, administeredEvent] of administered) {
+    if (!seen.has(showAndSellId) && isAdminEventInWindow(administeredEvent.event.effectiveStatus, includePast)) {
+      adminOnly.push(toAdminOnlyEvent(administeredEvent.event, administeredEvent.meta));
+    }
+  }
+  return adminOnly.sort((a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime());
+}
+
+/** The sort key of one hub list entry: its event's start instant. */
+function hubEntryStartMs(entry: HubListEntry): number {
+  const startAt = entry.kind === 'scout' ? entry.entry.opportunity.startAt : entry.event.startAt;
+  return new Date(startAt).getTime();
+}
+
+/** The unified chronological hub list: participant opportunities merged with admin-only events. */
+function mergeHubEntries(opportunities: AggregatedOpportunity[], adminOnlyEvents: AdminOnlyEvent[]): HubListEntry[] {
+  const entries: HubListEntry[] = [
+    ...opportunities.map((entry): HubListEntry => ({ kind: 'scout', entry })),
+    ...adminOnlyEvents.map((event): HubListEntry => ({ kind: 'admin', event })),
+  ];
+  return entries.sort((a, b) => hubEntryStartMs(a) - hubEntryStartMs(b));
+}
+
 /**
  * Assemble the .ics payload for one signed-up slot. The booth-sheet deep
  * link rides in both the URL: and the DESCRIPTION lines, so the invite taps
@@ -475,10 +722,86 @@ async function fetchAllOpportunityRecords(client: ApolloClient, includePast: boo
   return perProfile.flat();
 }
 
+/**
+ * The caller's administered units. As everywhere else under errorPolicy
+ * 'all', result.error is checked and rethrown: a failed unit lookup must
+ * fail the whole load, never silently hide the admin controls.
+ */
+async function fetchAdminUnits(client: ApolloClient): Promise<AdminUnit[]> {
+  const result = await client.query<GqlMyUnitsQuery>({
+    query: MY_UNITS,
+    fetchPolicy: 'network-only',
+    errorPolicy: 'all',
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  return result.data?.myUnits ?? [];
+}
+
+/** One administered campaign's Show & Sell events (the query has no past-window filter). */
+async function fetchAdminCampaignEvents(
+  client: ApolloClient,
+  meta: AdminCampaignMeta,
+): Promise<AdminCampaignEvent[]> {
+  const result = await client.query<GqlUnitCampaignShowAndSellsQuery>({
+    query: UNIT_CAMPAIGN_SHOW_AND_SELLS,
+    variables: { unitCampaignId: meta.unitCampaignId },
+    fetchPolicy: 'network-only',
+    errorPolicy: 'all',
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  return result.data?.unitCampaignShowAndSells ?? [];
+}
+
+/**
+ * Every in-window administered campaign's events, fetched in parallel; none
+ * when the caller administers no campaigns visible in the window.
+ */
+async function fetchAdminCampaignFeeds(
+  client: ApolloClient,
+  adminUnits: AdminUnit[],
+  includePast: boolean,
+): Promise<AdminCampaignFeed[]> {
+  const metas = buildAdminCampaignMeta(adminUnits, includePast);
+  if (metas.length === 0) {
+    return [];
+  }
+  return Promise.all(metas.map(async (meta) => ({ meta, events: await fetchAdminCampaignEvents(client, meta) })));
+}
+
+/** One hub load: the scout aggregation plus the administered units and their campaign event feeds. */
+interface HubSnapshotData {
+  records: OpportunityRecord[];
+  adminUnits: AdminUnit[];
+  adminFeeds: AdminCampaignFeed[];
+}
+
+/**
+ * One hub load. The administered-units chain (MY_UNITS, then the campaign
+ * event feeds) runs fully in parallel with the scout aggregation — the
+ * feeds never serialize behind a resolved records fetch.
+ */
+async function fetchHubSnapshot(client: ApolloClient, includePast: boolean): Promise<HubSnapshotData> {
+  const adminDataPromise = fetchAdminUnits(client).then(async (adminUnits) => ({
+    adminUnits,
+    adminFeeds: await fetchAdminCampaignFeeds(client, adminUnits, includePast),
+  }));
+  const [records, { adminUnits, adminFeeds }] = await Promise.all([
+    fetchAllOpportunityRecords(client, includePast),
+    adminDataPromise,
+  ]);
+  return { records, adminUnits, adminFeeds };
+}
+
 // --- Data hook ---
 
 interface ParentShowAndSellsSnapshot {
   records: OpportunityRecord[];
+  adminUnits: AdminUnit[];
+  adminFeeds: AdminCampaignFeed[];
   loading: boolean;
   loaded: boolean;
   /** The includePast window this snapshot was fetched with (stale mid-refetch). */
@@ -488,6 +811,8 @@ interface ParentShowAndSellsSnapshot {
 
 const INITIAL_SNAPSHOT: ParentShowAndSellsSnapshot = {
   records: [],
+  adminUnits: [],
+  adminFeeds: [],
   loading: true,
   loaded: false,
   includePast: false,
@@ -496,6 +821,10 @@ const INITIAL_SNAPSHOT: ParentShowAndSellsSnapshot = {
 
 interface ParentShowAndSellsState {
   opportunities: AggregatedOpportunity[];
+  /** The unified chronological list the list view renders. */
+  hubEntries: HubListEntry[];
+  /** The header's schedule targets: ACTIVE administered campaigns. */
+  activeAdminTargets: CreateShowAndSellTarget[];
   loading: boolean;
   loaded: boolean;
   /** The window the current snapshot was fetched with. */
@@ -531,11 +860,13 @@ function resolveEffectiveIncludePast(
 }
 
 /**
- * Aggregates Show & Sell events across every accessible profile and campaign.
- * `refresh()` re-fetches cleanly after any signup/cancel mutation; toggling
- * `includePast` re-runs the fetch with the widened window. `showAndSellId`
- * (the detail route's param) lets the snapshot window follow
- * resolveEffectiveIncludePast instead of the toggle alone.
+ * Aggregates Show & Sell events across every accessible profile and campaign,
+ * and merges in the caller's administered units' own events (schedule
+ * targets, adminLinks, admin-only entries). `refresh()` re-fetches cleanly
+ * after any signup/cancel/create mutation; toggling `includePast` re-runs
+ * the fetch with the widened window. `showAndSellId` (the detail route's
+ * param) lets the snapshot window follow resolveEffectiveIncludePast instead
+ * of the toggle alone.
  */
 function useParentShowAndSells(toggleIncludePast: boolean, showAndSellId: string | undefined): ParentShowAndSellsState {
   const client = useApolloClient();
@@ -556,11 +887,11 @@ function useParentShowAndSells(toggleIncludePast: boolean, showAndSellId: string
   useEffect(() => {
     let active = true;
     setSnapshot((prev) => ({ ...prev, loading: true, error: undefined }));
-    fetchAllOpportunityRecords(client, effectiveIncludePast)
-      .then((records) => {
+    fetchHubSnapshot(client, effectiveIncludePast)
+      .then((data) => {
         if (active) {
           setSnapshot({
-            records,
+            ...data,
             loading: false,
             loaded: true,
             includePast: effectiveIncludePast,
@@ -570,7 +901,13 @@ function useParentShowAndSells(toggleIncludePast: boolean, showAndSellId: string
       })
       .catch((error: unknown) => {
         if (active) {
-          setSnapshot({ records: [], loading: false, loaded: false, includePast: false, error: error as ErrorLike });
+          setSnapshot({
+            ...INITIAL_SNAPSHOT,
+            loading: false,
+            loaded: false,
+            includePast: false,
+            error: error as ErrorLike,
+          });
         }
       });
     return () => {
@@ -578,10 +915,21 @@ function useParentShowAndSells(toggleIncludePast: boolean, showAndSellId: string
     };
   }, [client, effectiveIncludePast, reloadToken]);
 
-  const opportunities = useMemo(() => aggregateOpportunities(snapshot.records), [snapshot.records]);
+  const { opportunities, adminOnlyEvents } = useMemo(() => {
+    const aggregated = aggregateOpportunities(snapshot.records);
+    const administered = indexAdministeredEvents(snapshot.adminFeeds);
+    return {
+      opportunities: attachAdminLinks(aggregated, administered),
+      adminOnlyEvents: buildAdminOnlyEvents(aggregated, administered, snapshot.includePast),
+    };
+  }, [snapshot.records, snapshot.adminFeeds, snapshot.includePast]);
+  const hubEntries = useMemo(() => mergeHubEntries(opportunities, adminOnlyEvents), [opportunities, adminOnlyEvents]);
+  const activeAdminTargets = useMemo(() => buildActiveAdminTargets(snapshot.adminUnits), [snapshot.adminUnits]);
   const refresh = useCallback(() => setReloadToken((token) => token + 1), []);
   return {
     opportunities,
+    hubEntries,
+    activeAdminTargets,
     loading: snapshot.loading,
     loaded: snapshot.loaded,
     includePast: snapshot.includePast,
@@ -674,6 +1022,50 @@ function useSignupActions(refresh: () => void, resetKey: string | undefined): Si
     busy: signupBusy || cancelBusy,
     mutationError,
     dismissMutationError: () => setMutationError(null),
+  };
+}
+
+/** The header's Schedule Show & Sell action: dialog open state plus the create mutation. */
+interface CreateShowAndSellActions {
+  createOpen: boolean;
+  openCreate: () => void;
+  closeCreate: () => void;
+  creating: boolean;
+  submitCreate: (submission: CreateShowAndSellSubmission, idempotencyKey: string) => Promise<void>;
+}
+
+/**
+ * The hub's create action: one CREATE_SHOW_AND_SELL mutation per submission,
+ * then a hub refresh so the new event appears at once. A rejected mutation
+ * propagates to the dialog, which stays open and surfaces the error itself.
+ */
+function useCreateShowAndSell(refresh: () => void): CreateShowAndSellActions {
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createEvent, { loading: creating }] = useMutation(CREATE_SHOW_AND_SELL);
+
+  const submitCreate = async (submission: CreateShowAndSellSubmission, idempotencyKey: string) => {
+    await createEvent({
+      variables: {
+        input: {
+          unitCampaignId: submission.unitCampaignId,
+          locationName: submission.locationName,
+          address: submission.address,
+          startAt: submission.startAt,
+          endAt: submission.endAt,
+          splitMethod: submission.splitMethod,
+          idempotencyKey,
+        },
+      },
+    });
+    refresh();
+  };
+
+  return {
+    createOpen,
+    openCreate: () => setCreateOpen(true),
+    closeCreate: () => setCreateOpen(false),
+    creating,
+    submitCreate,
   };
 }
 
@@ -927,6 +1319,60 @@ function kidSignupChips(entry: AggregatedOpportunity) {
   });
 }
 
+/**
+ * The unit admin's Manage Event action: navigates to the event's page on its
+ * administered unit campaign. The list card is click-to-drill, so the button
+ * stops the card's navigation when told to.
+ */
+const ManageEventButton: React.FC<{
+  link: AdminEventLink;
+  showAndSellId: string;
+  stopCardNavigation?: boolean;
+}> = ({ link, showAndSellId, stopCardNavigation = false }) => {
+  const navigate = useNavigate();
+  const handleClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (stopCardNavigation) {
+      event.stopPropagation();
+    }
+    void navigate(manageEventPath(link, showAndSellId));
+  };
+  return (
+    <Button variant="outlined" size="small" onClick={handleClick}>
+      Manage Event
+    </Button>
+  );
+};
+
+/**
+ * The list card for an administered event the caller has no scout presence
+ * in: location, status, slot count, unit/campaign context, window — plus
+ * Manage Event. No participant actions (no slot drill-in, no booth PDF): the
+ * caller manages the event on its unit campaign page instead.
+ */
+const AdminOnlyEventCard: React.FC<{ event: AdminOnlyEvent }> = ({ event }) => (
+  <Card variant="outlined">
+    <CardContent>
+      <Stack spacing={1}>
+        <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
+          <Typography variant="h6">{event.locationName}</Typography>
+          <Chip label={STATUS_LABELS[event.effectiveStatus]} size="small" />
+          <Chip label={pluralizeSlotCount(event.slotCount)} size="small" variant="outlined" />
+        </Stack>
+        {event.address && <Typography color="text.secondary">{event.address}</Typography>}
+        <Typography color="text.secondary">
+          {`${event.unitDisplayName} · ${event.campaignName} ${event.campaignYear} · ${event.unitTimezone}`}
+        </Typography>
+        <Typography color="text.secondary">
+          {formatWindowInTimezone(event.startAt, event.endAt, event.unitTimezone)}
+        </Typography>
+        <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
+          <ManageEventButton link={event.adminLink} showAndSellId={event.showAndSellId} />
+        </Stack>
+      </Stack>
+    </CardContent>
+  </Card>
+);
+
 /** The list view's compact event summary card — no slot rows, just scannable chips. */
 const EventSummaryCard: React.FC<{ entry: AggregatedOpportunity; pdf: BoothPdfActions }> = ({ entry, pdf }) => {
   const navigate = useNavigate();
@@ -960,6 +1406,9 @@ const EventSummaryCard: React.FC<{ entry: AggregatedOpportunity; pdf: BoothPdfAc
               View Slots
             </Button>
             <BoothPdfButton entry={entry} pdf={pdf} variant="outlined" size="small" compact stopNavigation />
+            {entry.adminLink && (
+              <ManageEventButton link={entry.adminLink} showAndSellId={opportunity.showAndSellId} stopCardNavigation />
+            )}
           </Stack>
         </Stack>
       </CardContent>
@@ -1089,7 +1538,8 @@ const DetailSlotCard: React.FC<{
 /**
  * The detail header's action slot: the status chip everywhere; off the
  * /booth-sheet route it also carries the prominent Download Booth PDF button
- * (on that route the banner card hosts the route's single copy).
+ * (on that route the banner card hosts the route's single copy) and, for an
+ * administered event, the Manage Event action.
  */
 const DetailHeaderAction: React.FC<{ entry: AggregatedOpportunity; pdf: BoothPdfActions; isBoothSheetRoute: boolean }> = ({
   entry,
@@ -1105,6 +1555,9 @@ const DetailHeaderAction: React.FC<{ entry: AggregatedOpportunity; pdf: BoothPdf
     <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
       {statusChip}
       <BoothPdfButton entry={entry} pdf={pdf} variant="outlined" />
+      {entry.adminLink && (
+        <ManageEventButton link={entry.adminLink} showAndSellId={opportunity.showAndSellId} />
+      )}
     </Stack>
   );
 };
@@ -1200,30 +1653,43 @@ const ShowSellsDetailView: React.FC<ShowSellsDetailViewProps> = ({ showAndSellId
   return <ShowSellsDetailBody entry={entry} actions={actions} pdf={pdf} />;
 };
 
-/** The list view's body: one compact card per event, or the empty state. */
-const OpportunityList: React.FC<{ opportunities: AggregatedOpportunity[]; pdf: BoothPdfActions }> = ({
-  opportunities,
-  pdf,
-}) =>
-  opportunities.length === 0 ? (
+/** The list view's body: one card per hub entry, or the empty state. */
+const OpportunityList: React.FC<{ entries: HubListEntry[]; pdf: BoothPdfActions }> = ({ entries, pdf }) =>
+  entries.length === 0 ? (
     <NoOpportunitiesState />
   ) : (
     <Stack spacing={2}>
-      {opportunities.map((entry) => (
-        <EventSummaryCard key={entry.opportunity.showAndSellId} entry={entry} pdf={pdf} />
-      ))}
+      {entries.map((item) =>
+        item.kind === 'scout' ? (
+          <EventSummaryCard key={item.entry.opportunity.showAndSellId} entry={item.entry} pdf={pdf} />
+        ) : (
+          <AdminOnlyEventCard key={item.event.showAndSellId} event={item.event} />
+        ),
+      )}
     </Stack>
   );
+
+/** The list subtitle: the admin copy adds scheduling to the participant copy. */
+function listSubtitle(hasAdminTargets: boolean): string {
+  return hasAdminTargets ? ADMIN_LIST_SUBTITLE : PARENT_LIST_SUBTITLE;
+}
 
 interface ShowSellsListViewProps {
   includePast: boolean;
   onToggleIncludePast: (value: boolean) => void;
   state: ParentShowAndSellsState;
   pdf: BoothPdfActions;
+  create: CreateShowAndSellActions;
 }
 
-/** The list view: header + Include past toggle + compact event summary cards. */
-const ShowSellsListView: React.FC<ShowSellsListViewProps> = ({ includePast, onToggleIncludePast, state, pdf }) => {
+/** The list view: header (+ the admin-only schedule action) + Include past toggle + event cards. */
+const ShowSellsListView: React.FC<ShowSellsListViewProps> = ({
+  includePast,
+  onToggleIncludePast,
+  state,
+  pdf,
+  create,
+}) => {
   if (state.error) {
     return (
       <LoadErrorState
@@ -1238,15 +1704,32 @@ const ShowSellsListView: React.FC<ShowSellsListViewProps> = ({ includePast, onTo
   if (!state.loaded || state.includePast !== includePast) {
     return <LoadingState />;
   }
+  const hasAdminTargets = state.activeAdminTargets.length > 0;
   return (
     <Box>
       <PageHeader
         title="Show & Sells"
-        subtitle="Browse upcoming Show & Sell events and sign up your scouts."
-        action={<IncludePastControl includePast={includePast} onToggle={onToggleIncludePast} />}
+        subtitle={listSubtitle(hasAdminTargets)}
+        action={
+          <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
+            {hasAdminTargets && (
+              <Button variant="contained" startIcon={<AddIcon />} onClick={create.openCreate}>
+                Schedule Show & Sell
+              </Button>
+            )}
+            <IncludePastControl includePast={includePast} onToggle={onToggleIncludePast} />
+          </Stack>
+        }
       />
       <PdfErrorAlert pdf={pdf} />
-      <OpportunityList opportunities={state.opportunities} pdf={pdf} />
+      <OpportunityList entries={state.hubEntries} pdf={pdf} />
+      <CreateShowAndSellDialog
+        open={create.createOpen}
+        targets={state.activeAdminTargets}
+        isLoading={create.creating}
+        onClose={create.closeCreate}
+        onSubmit={create.submitCreate}
+      />
     </Box>
   );
 };
@@ -1265,9 +1748,18 @@ export const ScoutOpportunitiesPage: React.FC = () => {
   const state = useParentShowAndSells(includePast, showAndSellId);
   const actions = useSignupActions(state.refresh, showAndSellId);
   const pdf = useBoothPdfDownload(showAndSellId);
+  const create = useCreateShowAndSell(state.refresh);
 
   if (showAndSellId) {
     return <ShowSellsDetailView showAndSellId={showAndSellId} state={state} actions={actions} pdf={pdf} />;
   }
-  return <ShowSellsListView includePast={includePast} onToggleIncludePast={setIncludePast} state={state} pdf={pdf} />;
+  return (
+    <ShowSellsListView
+      includePast={includePast}
+      onToggleIncludePast={setIncludePast}
+      state={state}
+      pdf={pdf}
+      create={create}
+    />
+  );
 };

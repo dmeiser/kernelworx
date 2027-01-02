@@ -1,5 +1,6 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { useQuery } from '@apollo/client/react';
 import {
   AppBar,
   Box,
@@ -31,6 +32,8 @@ import EventIcon from '@mui/icons-material/Event';
 import { useAuth } from '../contexts/AuthContext';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
+import { MY_SHOW_AND_SELL_ACCESS } from '../lib/unitGraphql';
+import type { GqlMyShowAndSellAccessQuery } from '../types';
 import { brand, displayFont } from '../lib/theme';
 
 const DRAWER_WIDTH = 240;
@@ -101,9 +104,10 @@ const DrawerContent: React.FC<{
   onNavigate: (path: string) => void;
   isActive: (path: string) => boolean;
   isAdmin: boolean;
+  showShowAndSells: boolean;
   displayName: string;
   onLogout: () => void;
-}> = ({ onNavigate, isActive, isAdmin, displayName, onLogout }) => (
+}> = ({ onNavigate, isActive, isAdmin, showShowAndSells, displayName, onLogout }) => (
   <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <Toolbar />
     <Divider sx={{ borderColor: brand.border.secondary }} />
@@ -120,12 +124,14 @@ const DrawerContent: React.FC<{
         </ListItemIcon>
         <ListItemText primary="My Scouts" />
       </ListItemButton>
-      <ListItemButton onClick={() => onNavigate('/show-sells')} selected={isActive('/show-sells')} sx={navItemSx}>
-        <ListItemIcon>
-          <EventIcon />
-        </ListItemIcon>
-        <ListItemText primary="Show & Sells" />
-      </ListItemButton>
+      {showShowAndSells && (
+        <ListItemButton onClick={() => onNavigate('/show-sells')} selected={isActive('/show-sells')} sx={navItemSx}>
+          <ListItemIcon>
+            <EventIcon />
+          </ListItemIcon>
+          <ListItemText primary="Show & Sells" />
+        </ListItemButton>
+      )}
       <ListItemButton onClick={() => onNavigate('/catalogs')} selected={isActive('/catalogs')} sx={navItemSx}>
         <ListItemIcon>
           <InventoryIcon />
@@ -240,6 +246,24 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
     return givenName || email;
   }, [account]);
 
+  // The sidebar's Show & Sells hub is gated on server-side eligibility: unit
+  // admins and members of a joined scout campaign. `cache-and-network` plus
+  // `nextFetchPolicy: 'cache-first'` renders the cached answer instantly on
+  // mount/navigation while revalidating over the network, so a revoked
+  // eligibility never sticks indefinitely; the read is split into two steps
+  // so every optional-chain link has both a defined and an undefined path
+  // exercised by the tests.
+  const { data: accessData } = useQuery<GqlMyShowAndSellAccessQuery>(MY_SHOW_AND_SELL_ACCESS, {
+    skip: !account,
+    fetchPolicy: 'cache-and-network',
+    nextFetchPolicy: 'cache-first',
+    errorPolicy: 'all',
+  });
+  const showAndSellAccess = accessData?.myShowAndSellAccess;
+  const showShowAndSellsNav = Boolean(
+    showAndSellAccess?.isUnitAdmin || showAndSellAccess?.hasJoinedScoutCampaign,
+  );
+
   return (
     <AppLayoutView
       isDesktop={isDesktop}
@@ -252,6 +276,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
       toggleMobileDrawer={toggleMobileDrawer}
       mobileDrawerOpen={mobileDrawerOpen}
       isAdmin={Boolean(isAdmin)}
+      showShowAndSells={showShowAndSellsNav}
       children={children}
     />
   );
@@ -266,6 +291,7 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer: () => void;
   mobileDrawerOpen: boolean;
   isAdmin: boolean;
+  showShowAndSells: boolean;
   children?: React.ReactNode;
 }> = ({
   isDesktop,
@@ -276,6 +302,7 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer,
   mobileDrawerOpen,
   isAdmin,
+  showShowAndSells,
   children,
 }) => (
   <Box sx={{ display: 'flex' }}>
@@ -388,6 +415,7 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           isAdmin={isAdmin}
+          showShowAndSells={showShowAndSells}
           displayName={displayName}
           onLogout={onLogout}
         />
@@ -407,6 +435,7 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           isAdmin={isAdmin}
+          showShowAndSells={showShowAndSells}
           displayName={displayName}
           onLogout={onLogout}
         />

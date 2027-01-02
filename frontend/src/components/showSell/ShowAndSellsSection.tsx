@@ -24,16 +24,20 @@
  *   trimmed and bounded); the write releases the event's stock allocations,
  *   cancels its signups and commitments, and zeroes its slot counts.
  *
- * The header's "Create Show & Sell" button opens the CREATE_SHOW_AND_SELL
- * dialog: location name, optional address, ONE event date plus start/end
- * time-of-day inputs (the single-day product model — the date is never
- * entered twice), converted to ISO UTC instants in the UNIT's IANA timezone
- * by the shared `zoneTime` helper (validated to open before they close; a
- * wall time that does not exist in the unit's timezone is refused), and a
- * split-method select defaulting to the unit's splitDefault.
+ * The header's "Create Show & Sell" button opens CREATE_SHOW_AND_SELL through
+ * the shared `CreateShowAndSellDialog` (./CreateShowAndSellDialog) — the same
+ * canonical dialog the /show-sells hub uses: location name, optional address,
+ * ONE event date plus start/end time-of-day inputs (the single-day product
+ * model — the date is never entered twice), converted to ISO UTC instants in
+ * the UNIT's IANA timezone by the shared `zoneTime` helper (validated to open
+ * before they close; a wall time that does not exist in the unit's timezone
+ * is refused), and a split-method select defaulting to the unit's
+ * splitDefault. The edit dialog's changed-window path reuses the very same
+ * `resolveEventWindow` validation, so create and edit can never drift.
  *
- * Every mutation carries a fresh createIdempotencyKey() so a retried request
- * replays the original write. Mutation errors surface in a dismissible alert
+ * Every mutation carries a fingerprinted idempotency key (the shared
+ * `resolveDialogKey`) so a retried request replays the original write while
+ * any edit mints a fresh one. Mutation errors surface in a dismissible alert
  * while the dialog stays open; a successful write closes the dialog and
  * refetches the event list.
  */
@@ -62,11 +66,18 @@ import {
   CANCEL_SHOW_AND_SELL,
 } from '../../lib/showAndSellGraphql';
 import { STATUS_LABELS } from '../../lib/showAndSellStatus';
-import { createIdempotencyKey } from '../../lib/idempotency';
 import { toUnitCampaignUrlId } from '../../lib/ids';
 import { formatWindowInTimezone, instantFromWallClock, wallClockInTimezone, wallInstantRoundTrips } from '../../lib/zoneTime';
 import { LoadingState } from '../LoadingState';
 import { ErrorAlert } from '../ErrorAlert';
+import {
+  CreateShowAndSellDialog,
+  SPLIT_METHOD_OPTIONS,
+  resolveDialogKey,
+  resolveEventWindow,
+  toNullableText,
+} from './CreateShowAndSellDialog';
+import type { CreateShowAndSellSubmission, DialogIdempotencyRef } from './CreateShowAndSellDialog';
 import type {
   GqlUnitCampaignShowAndSellsQuery,
   GqlShowAndSellFieldsFragment,
@@ -76,12 +87,6 @@ import type {
 
 /** One Show & Sell event row, as fetched by UNIT_CAMPAIGN_SHOW_AND_SELLS. */
 type EventRow = GqlShowAndSellFieldsFragment;
-
-/** The split methods a create/edit form can select, with their display labels. */
-const SPLIT_METHOD_OPTIONS: Array<{ value: GqlSplitMethod; label: string }> = [
-  { value: 'EQUAL', label: 'Equal Split' },
-  { value: 'TIME_WORKED', label: 'Split by Actual Time Worked' },
-];
 
 /** The longest cancellation reason the backend stores (its MAX_ADDRESS_LEN). */
 const MAX_CANCEL_REASON_LENGTH = 300;
@@ -102,12 +107,6 @@ const isCancellable = (status: GqlShowAndSellStatus): boolean =>
 
 /** The slot-count chip label, pluralized. */
 const slotCountLabel = (count: number): string => `${count} ${count === 1 ? 'slot' : 'slots'}`;
-
-/** Trims text input; null when empty (the API treats blank as absent). */
-const toNullableText = (value: string): string | null => {
-  const trimmed = value.trim();
-  return trimmed === '' ? null : trimmed;
-};
 
 /** The validated cancel reason: trimmed text, or null when the reason is blank. */
 type CancelReasonValidation = { ok: true; reason: string | null } | { ok: false; error: string };
@@ -132,15 +131,7 @@ const validateCancelReason = (reasonRaw: string): CancelReasonValidation => {
 const queriedEvents = (data: GqlUnitCampaignShowAndSellsQuery | undefined): EventRow[] =>
   data?.unitCampaignShowAndSells ?? [];
 
-/** The fields a create/edit dialog submits; the parent adds ids, versions, and the key. */
-interface CreateSubmission {
-  locationName: string;
-  address: string | null;
-  startAt: string;
-  endAt: string;
-  splitMethod: GqlSplitMethod;
-}
-
+/** The fields the edit dialog submits; the parent adds the event id, version, and key. */
 interface EditSubmission {
   locationName: string;
   address: string | null;
@@ -149,69 +140,6 @@ interface EditSubmission {
   startAt?: string;
   endAt?: string;
 }
-
-/** The validated create submission, or the rejection reason. */
-type CreateValidation = { ok: true; submission: CreateSubmission } | { ok: false; error: string };
-
-/**
- * The single-day window: one event date plus a start/end time-of-day pair
- * resolved to ISO UTC instants in the unit's timezone. A DST spring-forward
- * gap (a wall time that never occurs in the zone) resolves to null and is
- * refused with the same "valid time" message; the browser's own timezone
- * never enters the conversion.
- */
-const resolveEventWindow = (
-  dateRaw: string,
-  startRaw: string,
-  endRaw: string,
-  unitTimezone: string,
-): { ok: true; startAt: string; endAt: string } | { ok: false; error: string } => {
-  if (dateRaw.trim() === '') {
-    return { ok: false, error: 'Enter a valid event date.' };
-  }
-  const startAt = instantFromWallClock(dateRaw, startRaw, unitTimezone);
-  if (startAt === null) {
-    return { ok: false, error: 'Enter a valid start time.' };
-  }
-  const endAt = instantFromWallClock(dateRaw, endRaw, unitTimezone);
-  if (endAt === null) {
-    return { ok: false, error: 'Enter a valid end time.' };
-  }
-  if (new Date(startAt).getTime() >= new Date(endAt).getTime()) {
-    return { ok: false, error: 'The start time must be before the end time.' };
-  }
-  return { ok: true, startAt, endAt };
-};
-
-/** Validates the create form: location name required, then the single-day window. */
-const validateCreateForm = (
-  locationName: string,
-  address: string,
-  dateRaw: string,
-  startRaw: string,
-  endRaw: string,
-  splitMethod: GqlSplitMethod,
-  unitTimezone: string,
-): CreateValidation => {
-  const trimmedLocation = locationName.trim();
-  if (trimmedLocation === '') {
-    return { ok: false, error: 'A location name is required.' };
-  }
-  const window = resolveEventWindow(dateRaw, startRaw, endRaw, unitTimezone);
-  if (!window.ok) {
-    return { ok: false, error: window.error };
-  }
-  return {
-    ok: true,
-    submission: {
-      locationName: trimmedLocation,
-      address: toNullableText(address),
-      startAt: window.startAt,
-      endAt: window.endAt,
-      splitMethod,
-    },
-  };
-};
 
 /** The three raw wall-clock window inputs (Date, Start, End) of a dialog form. */
 interface WindowInputs {
@@ -261,20 +189,20 @@ const resolveLegacyEndpoint = (
 };
 
 /**
- * Resolves one single-day-mode time input (``HH:MM``) to its ISO UTC instant.
- * When the date has NOT changed, an untouched input preserves the stored
- * instant verbatim; a changed input (or any input when the date moved) is
- * resolved on ``dateRaw`` through the unit's zone.
+ * Resolves one single-day-mode time input (``HH:MM``) to its ISO UTC instant
+ * on the path where the date did NOT move: an untouched input preserves the
+ * stored instant verbatim; a changed input re-resolves on ``dateRaw`` through
+ * the unit's zone. A moved date never reaches this helper — the whole window
+ * re-resolves through the shared ``resolveEventWindow`` instead.
  */
 const resolveSingleDayEndpoint = (
   raw: string,
   prefillRaw: string,
   preservedIso: string,
   dateRaw: string,
-  dateChanged: boolean,
   unitTimezone: string,
 ): string | null => {
-  if (!dateChanged && raw === prefillRaw) {
+  if (raw === prefillRaw) {
     return preservedIso;
   }
   return instantFromWallClock(dateRaw, raw, unitTimezone);
@@ -291,18 +219,33 @@ const resolveLegacyEditWindow = (
   endAt: resolveLegacyEndpoint(current.endRaw, prefill.endRaw, event.endAt, unitTimezone),
 });
 
-/** Resolves both single-day-mode endpoints of an edit dialog. */
+/**
+ * Resolves the single-day-mode window of an edit dialog. When the date moved,
+ * BOTH endpoints re-resolve on the new date through ``resolveEventWindow`` —
+ * the exact window the create dialog validates (valid date and times, start
+ * before end, no DST gap) — and the resolved instants are compared against
+ * the stored window for the ``unchanged`` flag. When the date did NOT move,
+ * each endpoint resolves on its own: untouched inputs preserve the stored
+ * instant verbatim, changed ones re-resolve in the unit's zone.
+ */
 const resolveSingleDayEditWindow = (
   event: EventRow,
   current: WindowInputs,
   prefill: WindowInputs,
   unitTimezone: string,
-): { startAt: string | null; endAt: string | null } => {
-  const dateChanged = current.dateRaw !== prefill.dateRaw;
-  return {
-    startAt: resolveSingleDayEndpoint(current.startRaw, prefill.startRaw, event.startAt, current.dateRaw, dateChanged, unitTimezone),
-    endAt: resolveSingleDayEndpoint(current.endRaw, prefill.endRaw, event.endAt, current.dateRaw, dateChanged, unitTimezone),
-  };
+): ResolvedEditWindow => {
+  if (current.dateRaw !== prefill.dateRaw) {
+    const window = resolveEventWindow(current.dateRaw, current.startRaw, current.endRaw, unitTimezone);
+    if (!window.ok) {
+      return window;
+    }
+    return { ...window, unchanged: editWindowUnchanged(window.startAt, window.endAt, event) };
+  }
+  return validateResolvedEditWindow(
+    resolveSingleDayEndpoint(current.startRaw, prefill.startRaw, event.startAt, current.dateRaw, unitTimezone),
+    resolveSingleDayEndpoint(current.endRaw, prefill.endRaw, event.endAt, current.dateRaw, unitTimezone),
+    event,
+  );
 };
 
 /** True when the resolved edit window equals the event's stored window (independent of fractional-second precision). */
@@ -347,7 +290,10 @@ const validateResolvedEditWindow = (
  * Resolves the edit dialog's window to its ISO instants, dispatching to the
  * legacy (``datetime-local``) or single-day (``date`` + ``time``) path. An
  * unparseable endpoint is rejected; a resolved window equal to the stored
- * window is flagged ``unchanged`` so the caller omits it from the update.
+ * window is flagged ``unchanged`` so the caller omits it from the update. The
+ * single-day path shares ``resolveEventWindow`` with the create dialog, so
+ * the date-empty, DST-gap, and start-before-end refusals are the same
+ * validation on both surfaces.
  */
 const resolveEditWindow = (
   event: EventRow,
@@ -356,13 +302,11 @@ const resolveEditWindow = (
   prefill: WindowInputs,
   unitTimezone: string,
 ): ResolvedEditWindow => {
-  if (!legacyMode && current.dateRaw.trim() === '') {
-    return { ok: false, error: 'Enter a valid event date.' };
+  if (legacyMode) {
+    const { startAt, endAt } = resolveLegacyEditWindow(event, current, prefill, unitTimezone);
+    return validateResolvedEditWindow(startAt, endAt, event);
   }
-  const { startAt, endAt } = legacyMode
-    ? resolveLegacyEditWindow(event, current, prefill, unitTimezone)
-    : resolveSingleDayEditWindow(event, current, prefill, unitTimezone);
-  return validateResolvedEditWindow(startAt, endAt, event);
+  return resolveSingleDayEditWindow(event, current, prefill, unitTimezone);
 };
 
 /** The validated edit submission, or the rejection reason. */
@@ -537,158 +481,6 @@ const ShowAndSellEventsList: React.FC<EventsListProps> = ({ loading, error, even
   );
 };
 
-/** Returns the same idempotency key while the payload matches, else creates a new one. */
-const resolveDialogKey = (
-  ref: React.MutableRefObject<{ fingerprint: string; key: string } | null>,
-  payload: unknown,
-): string => {
-  const fingerprint = JSON.stringify(payload);
-  if (ref.current?.fingerprint !== fingerprint) {
-    ref.current = { fingerprint, key: createIdempotencyKey() };
-  }
-  return ref.current.key;
-};
-
-interface CreateShowAndSellDialogProps {
-  defaultSplitMethod: GqlSplitMethod;
-  unitTimezone: string;
-  isLoading: boolean;
-  onClose: () => void;
-  onSubmit: (submission: CreateSubmission, idempotencyKey: string) => Promise<void>;
-}
-
-/**
- * The create dialog: location, address, ONE event date plus start/end
- * times, and split method. The date is entered once and every
- * time resolves against it in the unit's timezone — the single-day product
- * model — so the dialog never asks for a second date.
- */
-const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
-  defaultSplitMethod,
-  unitTimezone,
-  isLoading,
-  onClose,
-  onSubmit,
-}) => {
-  const [locationName, setLocationName] = useState('');
-  const [address, setAddress] = useState('');
-  const [dateRaw, setDateRaw] = useState('');
-  const [startRaw, setStartRaw] = useState('');
-  const [endRaw, setEndRaw] = useState('');
-  const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(defaultSplitMethod);
-  const [formError, setFormError] = useState<string | null>(null);
-  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
-
-  const handleClose = (): void => {
-    if (!isLoading) {
-      onClose();
-    }
-  };
-
-  const handleSubmit = async () => {
-    const validated = validateCreateForm(
-      locationName,
-      address,
-      dateRaw,
-      startRaw,
-      endRaw,
-      splitMethod,
-      unitTimezone,
-    );
-    if (!validated.ok) {
-      setFormError(validated.error);
-      return;
-    }
-    setFormError(null);
-    const idempotencyKey = resolveDialogKey(idempotencyRef, validated.submission);
-    try {
-      await onSubmit(validated.submission, idempotencyKey);
-      onClose();
-    } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : 'Failed to create Show & Sell.');
-    }
-  };
-
-  return (
-    <Dialog open onClose={handleClose} fullWidth>
-      <DialogTitle>Create Show & Sell</DialogTitle>
-      <DialogContent>
-        <Stack spacing={2} sx={{ pt: 1 }}>
-          {formError && (
-            <Alert severity="error" onClose={() => setFormError(null)}>
-              {formError}
-            </Alert>
-          )}
-          <TextField
-            label="Location Name"
-            value={locationName}
-            onChange={(event) => setLocationName(event.target.value)}
-            disabled={isLoading}
-            required
-          />
-          <TextField
-            label="Address"
-            value={address}
-            onChange={(event) => setAddress(event.target.value)}
-            disabled={isLoading}
-          />
-          <TextField
-            label="Date"
-            type="date"
-            value={dateRaw}
-            onChange={(event) => setDateRaw(event.target.value)}
-            disabled={isLoading}
-            required
-            InputLabelProps={{ shrink: true }}
-          />
-          <TextField
-            label="Start"
-            type="time"
-            value={startRaw}
-            onChange={(event) => setStartRaw(event.target.value)}
-            disabled={isLoading}
-            required
-            InputLabelProps={{ shrink: true }}
-          />
-          <TextField
-            label="End"
-            type="time"
-            value={endRaw}
-            onChange={(event) => setEndRaw(event.target.value)}
-            disabled={isLoading}
-            required
-            InputLabelProps={{ shrink: true }}
-          />
-          <Typography variant="body2" color="text.secondary">
-            {`Show & Sells run on a single day. Times are in the unit's timezone (${unitTimezone}).`}
-          </Typography>
-          <TextField
-            select
-            label="Split Method"
-            value={splitMethod}
-            onChange={(event) => setSplitMethod(event.target.value as GqlSplitMethod)}
-            disabled={isLoading}
-          >
-            {SPLIT_METHOD_OPTIONS.map((option) => (
-              <MenuItem key={option.value} value={option.value}>
-                {option.label}
-              </MenuItem>
-            ))}
-          </TextField>
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={handleClose} disabled={isLoading}>
-          Cancel
-        </Button>
-        <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
-          Create Show & Sell
-        </Button>
-      </DialogActions>
-    </Dialog>
-  );
-};
-
 /** The helper caption below the window inputs, by mode and lock state. */
 const editWindowHelperText = (unitTimezone: string, legacyMode: boolean, windowLocked: boolean): string => {
   if (windowLocked) {
@@ -740,7 +532,7 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
   const [address, setAddress] = useState(event.address ?? '');
   const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(event.splitMethod);
   const [formError, setFormError] = useState<string | null>(null);
-  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const idempotencyRef = useRef<DialogIdempotencyRef | null>(null);
 
   const legacyMode = needsLegacyWindowInputs(event, unitTimezone);
   const windowLocked = isEditWindowLocked(event);
@@ -906,7 +698,7 @@ interface CancelShowAndSellDialogProps {
 const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event, isLoading, onClose, onSubmit }) => {
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const idempotencyRef = useRef<DialogIdempotencyRef | null>(null);
 
   /**
    * What cancelling does AND what blocks it — stated in the dialog because the
@@ -986,12 +778,14 @@ interface ShowAndSellDialogsProps {
   creating: boolean;
   updating: boolean;
   cancelling: boolean;
+  unitId: string;
+  unitCampaignId: string;
   defaultSplitMethod: GqlSplitMethod;
   unitTimezone: string;
   onCloseCreate: () => void;
   onCloseEdit: () => void;
   onCloseCancel: () => void;
-  onSubmitCreate: (submission: CreateSubmission, idempotencyKey: string) => Promise<void>;
+  onSubmitCreate: (submission: CreateShowAndSellSubmission, idempotencyKey: string) => Promise<void>;
   onSubmitEdit: (event: EventRow, submission: EditSubmission, idempotencyKey: string) => Promise<void>;
   onSubmitCancel: (event: EventRow, reason: string | null, idempotencyKey: string) => Promise<void>;
 }
@@ -1004,6 +798,8 @@ const ShowAndSellDialogs: React.FC<ShowAndSellDialogsProps> = ({
   creating,
   updating,
   cancelling,
+  unitId,
+  unitCampaignId,
   defaultSplitMethod,
   unitTimezone,
   onCloseCreate,
@@ -1016,8 +812,8 @@ const ShowAndSellDialogs: React.FC<ShowAndSellDialogsProps> = ({
   <>
     {createOpen && (
       <CreateShowAndSellDialog
-        defaultSplitMethod={defaultSplitMethod}
-        unitTimezone={unitTimezone}
+        open
+        targets={[{ unitId, unitCampaignId, label: '', unitTimezone, defaultSplitMethod }]}
         isLoading={creating}
         onClose={onCloseCreate}
         onSubmit={onSubmitCreate}
@@ -1113,13 +909,19 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
     );
   };
 
-  const handleCreateSubmit = async (submission: CreateSubmission, idempotencyKey: string) => {
+  const handleCreateSubmit = async (submission: CreateShowAndSellSubmission, idempotencyKey: string) => {
     setMutationError(null);
     await createEvent({
       variables: {
         input: {
-          ...submission,
-          unitCampaignId,
+          locationName: submission.locationName,
+          address: submission.address,
+          startAt: submission.startAt,
+          endAt: submission.endAt,
+          splitMethod: submission.splitMethod,
+          // unitId is intentionally NOT on the wire: CreateShowAndSellInput
+          // carries the campaign only, and the backend derives the unit from it.
+          unitCampaignId: submission.unitCampaignId,
           idempotencyKey,
         },
       },
@@ -1179,6 +981,8 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
         creating={creating}
         updating={updating}
         cancelling={cancelling}
+        unitId={unitId}
+        unitCampaignId={unitCampaignId}
         defaultSplitMethod={defaultSplitMethod}
         unitTimezone={unitTimezone}
         onCloseCreate={() => setCreateOpen(false)}

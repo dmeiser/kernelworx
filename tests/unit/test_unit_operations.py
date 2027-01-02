@@ -1,6 +1,6 @@
 """Unit tests for the unit-operations Lambda router (Show & Sell slice 2).
 
-The router dispatches all 18 unit fields across the three handler modules,
+The router dispatches all 20 unit fields across the three handler modules,
 projects stored rows into their public GraphQL views, and converts AppErrors
 into the #329 structured error payload. These tests ride moto's in-memory
 DynamoDB through the conftest ``dynamodb_table`` fixture and seed rows via
@@ -17,6 +17,7 @@ from botocore.exceptions import ClientError
 from src.domain import units as rules
 from src.handlers import unit_operations as router
 from src.storage import uow
+from src.utils import pagination
 from src.utils.dynamodb import tables
 from src.utils.errors import ErrorCode
 
@@ -29,8 +30,10 @@ CREATOR_SUB = "creator-sub-3"
 CREATED_AT = "2026-01-01T00:00:00+00:00"
 
 # The router unwraps a mutation's payload from ``arguments["input"]``; these
-# four query fields take their arguments at the top level instead.
-_QUERY_FIELDS = frozenset({"myUnits", "unit", "unitPaymentMethodQrDownloadUrl", "unitCampaignJoinInfo"})
+# five query fields take their arguments at the top level instead.
+_QUERY_FIELDS = frozenset(
+    {"myUnits", "myShowAndSellAccess", "unit", "unitPaymentMethodQrDownloadUrl", "unitCampaignJoinInfo"}
+)
 
 
 def _event(field: str, arguments: Optional[Dict[str, Any]] = None, sub: str = SUB) -> Dict[str, Any]:
@@ -384,6 +387,164 @@ class TestMyUnits:
         grant = _call("myUnits")[0]["grants"][0]
         assert grant["email"] is None
         assert grant["displayName"] is None
+
+
+class TestMyShowAndSellAccess:
+    """The hub-eligibility read: unit-admin grants and joined-scout campaigns,
+    each computed independently and returned as two booleans."""
+
+    def test_solo_user_gets_both_false(self, dynamodb_table: Any) -> None:
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_unit_admin_only(self, dynamodb_table: Any) -> None:
+        _seed_unit()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": True, "hasJoinedScoutCampaign": False}
+
+    def test_dangling_grant_does_not_claim_admin(self, dynamodb_table: Any) -> None:
+        # The my_units dangling-grant rule: a GRANT row whose unit METADATA is
+        # gone does not claim admin access.
+        _seed_grant("unit-orphan")
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_non_grant_rows_do_not_claim_admin(self, dynamodb_table: Any) -> None:
+        # A non-GRANT row in the accountId GSI (no grant sort key) never claims
+        # admin access, even when it carries the caller's accountId.
+        tables.units.put_item(
+            Item={"accountId": DB_CALLER, "unitId": UNIT, "pk": f"UNIT#{UNIT}", "sk": UC_SK, "role": "MEMBER"}
+        )
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_owned_scout_with_active_membership(self, dynamodb_table: Any) -> None:
+        _seed_profile()
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": True}
+
+    def test_shared_scout_with_active_membership(self, dynamodb_table: Any) -> None:
+        # The profile belongs to another account; the caller's share row makes
+        # it accessible (its stored ownerAccountId matches the profile's
+        # current owner, the #432 consistent-read validation), and its ACTIVE
+        # membership counts.
+        _seed_profile(owner=DB_OTHER)
+        tables.shares.put_item(
+            Item={
+                "profileId": PROFILE_ID,
+                "targetAccountId": DB_CALLER,
+                "permissions": ["WRITE"],
+                "ownerAccountId": DB_OTHER,
+            }
+        )
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": True}
+
+    def test_share_with_empty_permissions_list_is_ignored(self, dynamodb_table: Any) -> None:
+        # A share carrying no permissions at all grants nothing: even with a
+        # matching profile row and an ACTIVE membership it claims no profile.
+        _seed_profile(owner=DB_OTHER)
+        tables.shares.put_item(
+            Item={
+                "profileId": PROFILE_ID,
+                "targetAccountId": DB_CALLER,
+                "permissions": [],
+                "ownerAccountId": DB_OTHER,
+            }
+        )
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_share_with_unsupported_permissions_is_ignored(self, dynamodb_table: Any) -> None:
+        # Permissions outside the READ/WRITE vocabulary (e.g. a stale "NONE")
+        # are unsupported: the share never claims the profile.
+        _seed_profile(owner=DB_OTHER)
+        tables.shares.put_item(
+            Item={
+                "profileId": PROFILE_ID,
+                "targetAccountId": DB_CALLER,
+                "permissions": ["NONE"],
+                "ownerAccountId": DB_OTHER,
+            }
+        )
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_share_with_non_list_permissions_is_ignored(self, dynamodb_table: Any) -> None:
+        # A malformed (non-list/set) permissions attribute — a legacy row that
+        # stored a bare string — is not a permission list and claims nothing.
+        _seed_profile(owner=DB_OTHER)
+        tables.shares.put_item(
+            Item={
+                "profileId": PROFILE_ID,
+                "targetAccountId": DB_CALLER,
+                "permissions": "READ",
+                "ownerAccountId": DB_OTHER,
+            }
+        )
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_stale_share_for_transferred_away_profile_is_ignored(self, dynamodb_table: Any) -> None:
+        # #432: the share stores the owner it was written against. Once the
+        # profile is transferred away, the consistent read keyed on the stale
+        # owner misses, and the share must not claim the profile.
+        _seed_profile(owner=DB_OTHER)
+        tables.shares.put_item(
+            Item={
+                "profileId": PROFILE_ID,
+                "targetAccountId": DB_CALLER,
+                "permissions": ["READ"],
+                "ownerAccountId": "ACCOUNT#stale-sub-9",
+            }
+        )
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_legacy_share_without_owner_is_valid_while_profile_exists(self, dynamodb_table: Any) -> None:
+        # #432 legacy rule: a share without ownerAccountId cannot be validated
+        # against an owner; it is accepted only while the profile still exists
+        # in the eventually consistent profileId GSI.
+        _seed_profile(owner=DB_OTHER)
+        tables.shares.put_item(Item={"profileId": PROFILE_ID, "targetAccountId": DB_CALLER, "permissions": ["READ"]})
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": True}
+
+    def test_legacy_share_without_owner_is_ignored_when_profile_is_gone(self, dynamodb_table: Any) -> None:
+        # The profileId GSI no longer projects the profile: the legacy share
+        # claims nothing even though its permissions are usable.
+        tables.shares.put_item(Item={"profileId": PROFILE_ID, "targetAccountId": DB_CALLER, "permissions": ["READ"]})
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_removed_membership_does_not_count(self, dynamodb_table: Any) -> None:
+        _seed_profile()
+        _seed_member(status="REMOVED")
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_non_member_rows_do_not_count(self, dynamodb_table: Any) -> None:
+        # Only rows inside the units table's #MEMBER# sort-key space carry a
+        # membership status: a profileId-indexed row outside it never counts,
+        # even with an ACTIVE-looking status.
+        tables.units.put_item(
+            Item={
+                "pk": f"UNIT#{UNIT}",
+                "sk": UC_SK,
+                "profileId": PROFILE_ID,
+                "unitCampaignId": f"UC#{UNIT}#row-1",
+                "status": "ACTIVE",
+            }
+        )
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_blank_profile_ids_are_ignored(self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        # DynamoDB rejects an empty-string key, so a blank profileId can only
+        # reach the handler through a malformed row: feed both profile queries
+        # one and prove the blank id never claims a profile.
+        monkeypatch.setattr(pagination, "query_all_items", lambda _table, _kwargs, *_a, **_kw: [{"profileId": ""}])
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": False, "hasJoinedScoutCampaign": False}
+
+    def test_unit_admin_and_joined_scout(self, dynamodb_table: Any) -> None:
+        _seed_unit()
+        _seed_profile()
+        _seed_member()
+        assert _call("myShowAndSellAccess") == {"isUnitAdmin": True, "hasJoinedScoutCampaign": True}
 
 
 class TestGetUnit:

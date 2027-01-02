@@ -12,7 +12,7 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (38 Queries +
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (39 Queries +
   72 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
@@ -82,7 +82,7 @@ _SWEEP_SALE_ID = "sale#live-auth-sweep-dummy"
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 38 Queries + 72 Mutations. The three
+# The full Cognito-only surface: 39 Queries + 72 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
@@ -91,7 +91,8 @@ _GSI_POLL_SECONDS = 0.5
 # schema-valid (__typename suffices for object types; scalar leaves carry none).
 # The Show & Sell unit-surface documents follow the input-object shapes the
 # schema pins: every unit mutation takes ``input: XxxInput!`` (with its
-# required ``idempotencyKey``), ``myUnits`` has no arguments, and the scalar
+# required ``idempotencyKey``), ``myUnits`` and ``myShowAndSellAccess`` have no
+# arguments, and the scalar
 # returns (``AWSURL``, ``Boolean!``) carry no selection set. The slice-3
 # inventory documents follow the same rules: the three queries take their
 # required ``unitCampaignId`` as a top-level argument, the seven mutations
@@ -109,7 +110,7 @@ _GSI_POLL_SECONDS = 0.5
 # lists for ``roundingAssignments`` and ``returns`` so schema validation passes
 # before the auth check rejects the call).
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (38) ---
+    # --- Queries (39) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -276,6 +277,13 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         "myUnits",
         """query MyUnits {
   myUnits { __typename }
+}""",
+        {},
+    ),
+    (
+        "myShowAndSellAccess",
+        """query MyShowAndSellAccess {
+  myShowAndSellAccess { __typename }
 }""",
         {},
     ),

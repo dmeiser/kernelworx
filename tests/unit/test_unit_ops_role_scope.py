@@ -265,6 +265,7 @@ def _seed_uc_row_and_pointer() -> None:
 _QUERY_FIELDS = frozenset(
     {
         "myUnits",
+        "myShowAndSellAccess",
         "unit",
         "unitPaymentMethodQrDownloadUrl",
         "participantPaymentMethodQrDownloadUrl",
@@ -314,6 +315,59 @@ class TestUnitReadPaths:
             op for op, table in api_calls.dynamodb_calls if table == UNITS_TABLE and op not in {"GetItem", "Query"}
         }
         assert not writes, f"myUnits issued writes: {writes}"
+
+    def test_my_show_and_sell_access(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        # The hub-eligibility read touches every joined table the role already
+        # grants: the units GSIs plus the METADATA GetItem (admin side), the
+        # shares GSI, and BOTH share-validation paths on profiles — the
+        # strongly consistent GetItem for a share that stores its ownerAccountId
+        # (#432) and the profileId-index Query for a legacy share without one.
+        # Nothing writes and no table outside the role's scope is touched.
+        _seed_unit()
+        _seed_account()
+        # Share WITH a stored owner: the #432 owner check is a consistent
+        # GetItem on the profiles base table keyed by the share's owner.
+        tables.profiles.put_item(Item={"ownerAccountId": DB_OTHER, "profileId": PROFILE_ID, "sellerName": "Sam Seller"})
+        tables.shares.put_item(
+            Item={
+                "profileId": PROFILE_ID,
+                "targetAccountId": DB_CALLER,
+                "permissions": ["WRITE"],
+                "ownerAccountId": DB_OTHER,
+            }
+        )
+        # Legacy share WITHOUT an ownerAccountId: validated through the
+        # eventually consistent profileId-index instead of a keyed GetItem.
+        legacy_profile_id = "PROFILE#p-legacy"
+        tables.profiles.put_item(Item={"ownerAccountId": DB_OTHER, "profileId": legacy_profile_id})
+        tables.shares.put_item(
+            Item={"profileId": legacy_profile_id, "targetAccountId": DB_CALLER, "permissions": ["READ"]}
+        )
+        tables.units.put_item(
+            Item={
+                "pk": f"UNIT#{UNIT}",
+                "sk": f"{UC_SK}#MEMBER#{PROFILE_ID}",
+                "profileId": PROFILE_ID,
+                "unitCampaignId": UC_ID,
+                "unitId": UNIT,
+                "campaignId": CAMPAIGN_ID,
+                "status": "ACTIVE",
+                "joinedByAccountId": DB_CALLER,
+                "joinedAt": CREATED_AT,
+                "version": 1,
+            }
+        )
+        api_calls.attach()
+        result = _dispatch("myShowAndSellAccess", {})
+        assert result == {"isUnitAdmin": True, "hasJoinedScoutCampaign": True}
+        assert_within_unit_ops_role_scope(api_calls)
+        writes = {op for op, _ in api_calls.dynamodb_calls if op not in READ_ONLY_ACTIONS}
+        assert not writes, f"myShowAndSellAccess issued writes: {writes}"
+        assert ("Query", UNITS_TABLE) in api_calls.dynamodb_calls
+        assert ("GetItem", UNITS_TABLE) in api_calls.dynamodb_calls
+        assert ("Query", PROFILES_TABLE) in api_calls.dynamodb_calls
+        assert ("GetItem", PROFILES_TABLE) in api_calls.dynamodb_calls
+        assert ("Query", SHARES_TABLE) in api_calls.dynamodb_calls
 
 
 class TestCreateUnit:

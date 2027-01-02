@@ -13,12 +13,22 @@
  * alert (with the non-owned share-access tolerance) — and stay-mounted
  * navigation across /show-sells <-> /show-sells/:id (zero-refetch drill-in,
  * past-window widening without a Not Found flash, mutationError reset).
+ *
+ * The Unit Admin half: every test explicitly mocks MY_UNITS — the default
+ * `noUnitsMock` (myUnits: []) proves non-admin parents never see the
+ * Schedule Show & Sell / Manage Event surfaces, and the admin fixtures prove
+ * the schedule action + CreateShowAndSellDialog flow (one target vs. the
+ * Unit Campaign picker), the manage-only cards for administered events with
+ * no scout presence, the dual scout+admin event's combined surface on both
+ * the list card and the detail header, the inactive-campaign case, and the
+ * retryable error alert on a failed MY_UNITS lookup.
  */
 
 // cspell:ignore SHOWSELL
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ApolloClient } from '@apollo/client';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -30,8 +40,10 @@ import {
   SCOUT_CAMPAIGN_OPPORTUNITIES,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
   CANCEL_SHOW_AND_SELL_SIGNUP,
+  UNIT_CAMPAIGN_SHOW_AND_SELLS,
+  CREATE_SHOW_AND_SELL,
 } from '../src/lib/showAndSellGraphql';
-import { PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../src/lib/unitGraphql';
+import { MY_UNITS, PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../src/lib/unitGraphql';
 
 // Capture the .ics payload instead of creating blob URLs in jsdom; the rest of
 // the module (buildBoothSheetUrl) stays real so the page's deep-link builder runs.
@@ -286,6 +298,13 @@ const sharesMock: MockedResponse = {
   },
 };
 
+/** The default MY_UNITS mock: the non-admin parent path (no administered units). */
+const noUnitsMock: MockedResponse = {
+  request: { query: MY_UNITS },
+  maxUsageCount: Infinity,
+  result: { data: { myUnits: [] } },
+};
+
 /** One profile's campaign page (first page only; the fixtures never paginate). */
 const campaignsMock = (profileId: string, campaigns: Record<string, unknown>[]): MockedResponse => ({
   request: {
@@ -336,6 +355,107 @@ const detailOpportunityMocks = (
   opportunitiesMock(CAMP_D1, true, [evt1()]),
 ];
 
+// --- Unit admin fixtures ---
+
+const UC_ADMIN_1 = 'UC#UNIT#u-admin#camp-fall'; // administered campaign, active
+const UC_ADMIN_2 = 'UC#UNIT#u-admin#camp-spring'; // administered campaign, active
+const UC_ADMIN_INACTIVE = 'UC#UNIT#u-admin#camp-past'; // administered campaign, INACTIVE
+
+/** One administered unit as MY_UNITS returns it (the UnitFields fragment). */
+const adminUnit = (campaigns: Record<string, unknown>[], overrides: Record<string, unknown> = {}) => ({
+  __typename: 'Unit',
+  unitId: 'UNIT#u-admin',
+  unitType: 'Troop',
+  unitNumber: 12,
+  city: 'Anytown',
+  state: 'CA',
+  displayName: null,
+  timezone: 'America/Denver',
+  splitDefault: 'EQUAL',
+  councilNeedBasis: 'PHYSICAL_STOCK',
+  adminCount: 1,
+  activeInviteCount: 0,
+  version: 1,
+  createdAt: TS,
+  updatedAt: TS,
+  duplicateMetadataWarning: false,
+  grants: [],
+  invites: [],
+  paymentMethods: [],
+  campaigns,
+  ...overrides,
+});
+
+/** One campaign row of an administered unit (the UnitCampaignFields fragment). */
+const adminCampaign = (unitCampaignId: string, isActive = true, overrides: Record<string, unknown> = {}) => ({
+  __typename: 'UnitCampaign',
+  unitCampaignId,
+  unitId: 'UNIT#u-admin',
+  campaignName: 'Fall',
+  campaignYear: 2099,
+  catalogId: 'CAT~cat1',
+  catalogName: null,
+  joinCode: 'JOIN-CODE',
+  isActive,
+  version: 1,
+  createdAt: TS,
+  updatedAt: TS,
+  memberships: [],
+  ...overrides,
+});
+
+/** One Show & Sell row on an administered campaign (the ShowAndSellFields fragment). */
+const adminShowAndSell = (overrides: Record<string, unknown> = {}) => ({
+  __typename: 'ShowAndSell',
+  showAndSellId: 'SHOWSELL#admin-1',
+  unitId: 'UNIT#u-admin',
+  unitCampaignId: UC_ADMIN_1,
+  locationName: 'Admin Hall',
+  address: null,
+  startAt: '2099-08-01T09:00:00Z',
+  endAt: '2099-08-01T12:00:00Z',
+  status: 'SCHEDULED',
+  effectiveStatus: 'SCHEDULED',
+  splitMethod: 'EQUAL',
+  slots: [],
+  productIds: [],
+  approvedFinalizationId: null,
+  latestFinalizationId: null,
+  cancellationReason: null,
+  version: 1,
+  createdAt: TS,
+  updatedAt: TS,
+  ...overrides,
+});
+
+/** MY_UNITS serving the given administered units. */
+const myUnitsMock = (units: Record<string, unknown>[]): MockedResponse => ({
+  request: { query: MY_UNITS },
+  maxUsageCount: Infinity,
+  result: { data: { myUnits: units } },
+});
+
+/** One administered campaign's UNIT_CAMPAIGN_SHOW_AND_SELLS result (single-use by default). */
+const adminEventsMock = (unitCampaignId: string, events: Record<string, unknown>[]): MockedResponse => ({
+  request: {
+    query: UNIT_CAMPAIGN_SHOW_AND_SELLS,
+    variables: (vars: Record<string, unknown>) => vars.unitCampaignId === unitCampaignId,
+  },
+  result: { data: { unitCampaignShowAndSells: events } },
+});
+
+/** A create-mutation mock recording every input it receives. */
+const createShowAndSellMock = (capturedInputs: Record<string, unknown>[]): MockedResponse => ({
+  request: {
+    query: CREATE_SHOW_AND_SELL,
+    variables: (vars: Record<string, unknown>) => {
+      capturedInputs.push(vars.input as Record<string, unknown>);
+      return true;
+    },
+  },
+  result: { data: { createShowAndSell: adminShowAndSell() } },
+});
+
 const PROD_DEFAULT_OPTIONS = {
   watchQuery: { errorPolicy: 'all' },
   query: { errorPolicy: 'all' },
@@ -363,7 +483,7 @@ function renderPage(mocks: MockedResponse[], initialEntry: string = '/show-sells
   );
 }
 
-const LIST_MOCKS = (): MockedResponse[] => [profilesMock, sharesMock, ...campaignMocks(), ...listOpportunityMocks()];
+const LIST_MOCKS = (): MockedResponse[] => [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...listOpportunityMocks()];
 
 async function renderListPage() {
   renderPage(LIST_MOCKS());
@@ -374,7 +494,7 @@ async function renderListPage() {
 
 async function renderDetailPage(showAndSellId: string = 'SHOWSELL#evt-1') {
   renderPage(
-    [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks()],
+    [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...detailOpportunityMocks()],
     `/show-sells/${encodeURIComponent(showAndSellId)}`,
   );
   await waitFor(() => {
@@ -425,6 +545,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
     renderPage([
       { ...profilesMock, delay: Infinity } as MockedResponse,
       sharesMock,
+      noUnitsMock,
       ...campaignMocks(),
       ...listOpportunityMocks(),
     ]);
@@ -435,6 +556,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
     renderPage([
       { request: { query: LIST_MY_PROFILES }, error: new Error('Profiles lookup failed') },
       sharesMock,
+      noUnitsMock,
       ...campaignMocks(),
       ...listOpportunityMocks(),
     ]);
@@ -463,6 +585,10 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
     expect(screen.getByText('Active')).toBeInTheDocument();
     // Shared windows: the 09:00–12:00Z event window is 3:00–6:00 AM Denver.
     expect(screen.getAllByText('Jul 1, 2099, 3:00 AM – 6:00 AM')).toHaveLength(3);
+
+    // A non-admin parent (myUnits: []) never sees the admin surfaces.
+    expect(screen.queryByRole('button', { name: /schedule show & sell/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /manage event/i })).not.toBeInTheDocument();
   });
 
   it('shows the available-slots summary chip: open count, No slots yet, and Full', async () => {
@@ -479,6 +605,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
   it('shows a per-kid signup summary chip for each scout with ACTIVE signups', async () => {
     const mocks = [
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       opportunitiesMock(CAMP_A1, false, [
@@ -520,6 +647,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
   it('keeps READ-only shared profiles accessible (they see events and get signup chips)', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]),
@@ -547,6 +675,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
   it('walks paginated campaign pages and includes page-2 campaigns', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       {
         request: {
@@ -586,6 +715,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
   it('shows the empty state with a unit-campaign hint when there are no opportunities', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       opportunitiesMock(CAMP_A1, false, []),
@@ -607,6 +737,7 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
     const capturedIncludePast: boolean[] = [];
     const toggleMocks: MockedResponse[] = [
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]),
@@ -660,6 +791,55 @@ describe('ScoutOpportunitiesPage — list view (/show-sells)', () => {
     fireEvent.click(screen.getByText('Community Library'));
     expect(mockNavigate).toHaveBeenCalledWith('/show-sells/SHOWSELL%23evt-1');
   });
+
+  it('dedupes a shared profile that duplicates an owned profile (owned wins, single discovery)', async () => {
+    renderPage([
+      {
+        request: { query: LIST_MY_PROFILES },
+        maxUsageCount: Infinity,
+        result: { data: { listMyProfiles: { profiles: [sellerProfile(PROFILE_A, 'Alex')], nextToken: null } } },
+      },
+      {
+        request: { query: LIST_MY_SHARES },
+        maxUsageCount: Infinity,
+        result: { data: { listMyShares: [sharedProfile(PROFILE_A, 'Alex Shared', ['WRITE'])] } },
+      },
+      noUnitsMock,
+      campaignsMock(PROFILE_A, [campaign(CAMP_A1, PROFILE_A)]),
+      opportunitiesMock(CAMP_A1, false, [evt1()]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+    // A double discovery would re-query Alex's campaign page (the single-use
+    // mock is consumed) and fail the load — the clean render proves dedupe.
+    expect(screen.queryByText(/Failed to load/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'View Slots' })).toHaveLength(1);
+  });
+
+  it('ignores a shared profile that grants no permissions', async () => {
+    renderPage([
+      profilesMock,
+      {
+        request: { query: LIST_MY_SHARES },
+        maxUsageCount: Infinity,
+        result: {
+          data: { listMyShares: [{ ...sharedProfile(PROFILE_C, 'Casey', ['WRITE']), permissions: undefined }] },
+        },
+      },
+      noUnitsMock,
+      campaignsMock(PROFILE_A, [campaign(CAMP_A1, PROFILE_A)]),
+      campaignsMock(PROFILE_B, [campaign(CAMP_B1, PROFILE_B)]),
+      opportunitiesMock(CAMP_A1, false, [evt1()]),
+      opportunitiesMock(CAMP_B1, false, []),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+    // Casey (no permissions) is filtered out: her campaign is never queried,
+    // so the load completes cleanly without a Casey campaigns mock.
+    expect(screen.queryByText(/Failed to load/)).not.toBeInTheDocument();
+  });
 });
 
 describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', () => {
@@ -671,7 +851,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
   /** Renders a detail page and waits for the event's header heading. */
   async function renderDetail(showAndSellId: string, campA1Data: Record<string, unknown>[], expectedTitle: string) {
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks(campA1Data)],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...detailOpportunityMocks(campA1Data)],
       `/show-sells/${encodeURIComponent(showAndSellId)}`,
     );
     await waitFor(() => {
@@ -773,6 +953,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
     renderPage(
       [
         profilesMock,
+        noUnitsMock,
         sharesMock,
         ...campaignMocks(),
         ...detailOpportunityMocks(),
@@ -836,6 +1017,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
     renderPage(
       [
         profilesMock,
+        noUnitsMock,
         sharesMock,
         ...campaignMocks(),
         ...detailOpportunityMocks(),
@@ -889,6 +1071,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
     renderPage(
       [
         profilesMock,
+        noUnitsMock,
         sharesMock,
         ...campaignMocks(),
         ...detailOpportunityMocks(),
@@ -917,7 +1100,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
       error: new Error('Signup failed'),
     };
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks(), signupErrorMock],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...detailOpportunityMocks(), signupErrorMock],
       '/show-sells/SHOWSELL%23evt-1',
     );
     await waitFor(() => {
@@ -942,7 +1125,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
       error: new Error('Cancel failed'),
     };
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks(), cancelErrorMock],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...detailOpportunityMocks(), cancelErrorMock],
       '/show-sells/SHOWSELL%23evt-1',
     );
     await waitFor(() => {
@@ -984,7 +1167,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
 
   it('shows the not-found empty state for an unknown event and navigates back', async () => {
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks()],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...detailOpportunityMocks()],
       '/show-sells/SHOWSELL%23nope',
     );
 
@@ -1001,6 +1184,7 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
     const capturedIncludePast: unknown[] = [];
     const mocks = [
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       {
@@ -1052,6 +1236,26 @@ describe('ScoutOpportunitiesPage — detail view (/show-sells/:showAndSellId)', 
     expect(screen.getByText('No slots configured yet.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^sign up$/i })).not.toBeInTheDocument();
   });
+
+  it('shows the Confirmed minutes chip on a signup with logged minutes', async () => {
+    renderPage(
+      [
+        profilesMock,
+        sharesMock,
+        noUnitsMock,
+        ...campaignMocks(),
+        ...detailOpportunityMocks([
+          evt1({ mySignups: [signup('SHOWSELL#evt-1', 'SLOT#morning', PROFILE_A, CAMP_A1, 'ACTIVE', 45, 4)] }),
+          evt3(),
+          evt4(),
+        ]),
+      ],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByText('Confirmed: 45 min')).toBeInTheDocument();
+    });
+  });
 });
 
 // --- Booth PDF download ---
@@ -1083,7 +1287,7 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
 
   it('passes the booth-sheet deep link to every calendar invite', async () => {
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks()],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...detailOpportunityMocks()],
       '/show-sells/SHOWSELL%23evt-1',
     );
     await waitFor(() => {
@@ -1099,7 +1303,7 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
   it('downloads the booth PDF with the event catalog, payment methods, and resolved QR data URLs', async () => {
     const qrQueries: Record<string, unknown>[] = [];
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock(qrQueries), ...detailOpportunityMocks()],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), participantQrMock(qrQueries), ...detailOpportunityMocks()],
       '/show-sells/SHOWSELL%23evt-1',
     );
     await waitFor(() => {
@@ -1135,7 +1339,7 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
   });
 
   it('downloads the booth PDF from a list card without navigating to the detail view', async () => {
-    renderPage([profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...listOpportunityMocks()]);
+    renderPage([profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), participantQrMock([]), ...listOpportunityMocks()]);
     await waitFor(() => {
       expect(screen.getByText('Community Library')).toBeInTheDocument();
     });
@@ -1151,7 +1355,7 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
 
   it('renders the booth-sheet banner with a single Download Booth PDF button and auto-downloads once', async () => {
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
       '/show-sells/SHOWSELL%23evt-1/booth-sheet',
     );
     await waitFor(() => {
@@ -1175,7 +1379,7 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
   it('shows a dismissible error alert when booth PDF generation fails', async () => {
     mockDownloadBoothSheetPdf.mockRejectedValueOnce(new Error('PDF generation failed'));
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
       '/show-sells/SHOWSELL%23evt-1',
     );
     await waitFor(() => {
@@ -1198,7 +1402,7 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
     delegateNavigation = true;
     mockDownloadBoothSheetPdf.mockRejectedValueOnce(new Error('PDF generation failed'));
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
       '/show-sells/SHOWSELL%23evt-1',
     );
     await waitFor(() => {
@@ -1224,7 +1428,7 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
 
   it('shows a dismissible error alert on the list view when booth PDF generation fails', async () => {
     mockDownloadBoothSheetPdf.mockRejectedValueOnce(new Error('List PDF failed'));
-    renderPage([profilesMock, sharesMock, ...campaignMocks(), participantQrMock([]), ...listOpportunityMocks()]);
+    renderPage([profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), participantQrMock([]), ...listOpportunityMocks()]);
     await waitFor(() => {
       expect(screen.getByText('Community Library')).toBeInTheDocument();
     });
@@ -1239,6 +1443,53 @@ describe('ScoutOpportunitiesPage — booth PDF download', () => {
       expect(screen.queryByText('List PDF failed')).not.toBeInTheDocument();
     });
   });
+
+  it('shows the generic fallback when booth PDF generation fails without a message', async () => {
+    mockDownloadBoothSheetPdf.mockRejectedValueOnce(new Error(''));
+    renderPage(
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), participantQrMock([]), ...detailOpportunityMocks()],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download Booth PDF' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Failed to generate the booth PDF.')).toBeInTheDocument();
+    });
+  });
+
+  it('degrades the booth PDF when the participant QR query fails (dead QR)', async () => {
+    renderPage(
+      [
+        profilesMock,
+        sharesMock,
+        noUnitsMock,
+        ...campaignMocks(),
+        {
+          request: { query: PARTICIPANT_PAYMENT_METHOD_QR_DOWNLOAD_URL, variables: () => true },
+          maxUsageCount: Infinity,
+          result: gqlErrorResult({ participantPaymentMethodQrDownloadUrl: null }, 'QR unavailable'),
+        },
+        ...detailOpportunityMocks(),
+      ],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download Booth PDF' }));
+
+    await waitFor(() => {
+      expect(mockDownloadBoothSheetPdf).toHaveBeenCalledTimes(1);
+    });
+    // The dead QR degrades the sheet instead of blocking it: no QR data URLs.
+    const input = mockDownloadBoothSheetPdf.mock.calls[0][0] as { qrDataUrls?: Record<string, string> };
+    expect(input.qrDataUrls).toEqual({});
+  });
 });
 
 describe('ScoutOpportunitiesPage — query error surfacing', () => {
@@ -1250,6 +1501,7 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
   it('surfaces a GraphQL error on LIST_CAMPAIGNS_BY_PROFILE as a retryable error alert, not the empty state', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       {
         request: {
@@ -1287,6 +1539,7 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
   it('surfaces a GraphQL error on SCOUT_CAMPAIGN_OPPORTUNITIES as a retryable error alert, not the empty state', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       {
@@ -1312,6 +1565,7 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
     renderPage(
       [
         profilesMock,
+        noUnitsMock,
         sharesMock,
         ...campaignMocks(),
         {
@@ -1339,6 +1593,7 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
   it('surfaces a network error on either aggregation query as a retryable error alert', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       {
@@ -1357,6 +1612,7 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
   it('tolerates FORBIDDEN and NOT_FOUND on non-owned shared profiles without blanking the other kids', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]),
@@ -1391,6 +1647,7 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
   it('still surfaces a FORBIDDEN error on an owned profile as the retryable error alert', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       {
@@ -1414,6 +1671,7 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
   it('surfaces a non-access error on a non-owned profile as the error alert — tolerance is FORBIDDEN/NOT_FOUND only', async () => {
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]),
@@ -1433,6 +1691,25 @@ describe('ScoutOpportunitiesPage — query error surfacing', () => {
     });
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
+
+  it('surfaces a GraphQL error on LIST_MY_SHARES as a retryable error alert', async () => {
+    renderPage([
+      profilesMock,
+      {
+        request: { query: LIST_MY_SHARES },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ listMyShares: null }, 'Shares lookup failed'),
+      },
+      noUnitsMock,
+      ...campaignMocks(),
+      ...listOpportunityMocks(),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Shares lookup failed/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No Show & Sell opportunities available right now.')).not.toBeInTheDocument();
+  });
 });
 
 describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
@@ -1447,6 +1724,7 @@ describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
       [
         countingMock(profilesMock, hits, 'profiles'),
         countingMock(sharesMock, hits, 'shares'),
+        noUnitsMock,
         countingMock(
           campaignsMock(PROFILE_A, [campaign(CAMP_A1, PROFILE_A), campaign(CAMP_A2, PROFILE_A, false)]),
           hits,
@@ -1521,6 +1799,7 @@ describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
     renderPage(
       [
         profilesMock,
+        noUnitsMock,
         sharesMock,
         ...campaignMocks(),
         {
@@ -1546,6 +1825,7 @@ describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
     const capturedIncludePast: unknown[] = [];
     renderPage([
       profilesMock,
+      noUnitsMock,
       sharesMock,
       ...campaignMocks(),
       ...listOpportunityMocks(),
@@ -1585,6 +1865,7 @@ describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
     renderPage(
       [
         profilesMock,
+        noUnitsMock,
         sharesMock,
         ...campaignMocks(),
         {
@@ -1629,7 +1910,7 @@ describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
       error: new Error('Signup failed'),
     };
     renderPage(
-      [profilesMock, sharesMock, ...campaignMocks(), ...detailOpportunityMocks(), signupErrorMock],
+      [profilesMock, sharesMock, noUnitsMock, ...campaignMocks(), ...detailOpportunityMocks(), signupErrorMock],
       '/show-sells/SHOWSELL%23evt-1',
     );
     await waitFor(() => {
@@ -1652,5 +1933,537 @@ describe('ScoutOpportunitiesPage — stay-mounted navigation', () => {
     await waitFor(() => {
       expect(screen.queryByText('Signup failed')).not.toBeInTheDocument();
     });
+  });
+});
+
+describe('ScoutOpportunitiesPage — unit admin scheduling & events', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delegateNavigation = false;
+  });
+
+  it('schedules a new event for a unit admin with one active campaign and refreshes the hub', async () => {
+    const user = userEvent.setup();
+    const capturedInputs: Record<string, unknown>[] = [];
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_1)])]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      { ...opportunitiesMock(CAMP_A1, false, [evt1(), evt3(), evt4()]), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, []), maxUsageCount: Infinity },
+      adminEventsMock(UC_ADMIN_1, [adminShowAndSell()]),
+      createShowAndSellMock(capturedInputs),
+      adminEventsMock(UC_ADMIN_1, [
+        adminShowAndSell(),
+        adminShowAndSell({
+          showAndSellId: 'SHOWSELL#new-1',
+          locationName: 'Popcorn Pavilion',
+          address: '42 Fair St',
+          startAt: '2099-09-15T15:00:00.000Z',
+          endAt: '2099-09-15T18:00:00.000Z',
+        }),
+      ]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    // The admin-only header action and subtitle.
+    expect(screen.getByRole('button', { name: /schedule show & sell/i })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Sign your scouts up for booth shifts, download booth PDFs, or schedule Show & Sells for your unit.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /schedule show & sell/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(screen.getByRole('heading', { name: 'Create Show & Sell' })).toBeInTheDocument();
+    // One target: no Unit Campaign select.
+    expect(within(dialog).queryByRole('combobox', { name: /^unit campaign$/i })).not.toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Popcorn Pavilion');
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2099-09-15' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '09:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '12:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(capturedInputs).toHaveLength(1);
+    });
+    // September 15, 2099 is MDT (UTC-6) in America/Denver.
+    expect(capturedInputs[0]).toEqual({
+      unitCampaignId: UC_ADMIN_1,
+      locationName: 'Popcorn Pavilion',
+      address: null,
+      startAt: '2099-09-15T15:00:00.000Z',
+      endAt: '2099-09-15T18:00:00.000Z',
+      splitMethod: 'EQUAL',
+      idempotencyKey: expect.any(String),
+    });
+
+    // The dialog closed and the hub refreshed: the new event is on the list.
+    await waitFor(() => {
+      expect(screen.getByText('Popcorn Pavilion')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows the Unit Campaign picker for two active campaigns and creates into the selected one', async () => {
+    const user = userEvent.setup();
+    const capturedInputs: Record<string, unknown>[] = [];
+    renderPage([
+      myUnitsMock([
+        adminUnit([
+          adminCampaign(UC_ADMIN_2, true, { campaignName: 'Spring', campaignYear: 2100 }),
+          adminCampaign(UC_ADMIN_1, true, { campaignName: 'Fall', campaignYear: 2099 }),
+        ]),
+      ]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      { ...opportunitiesMock(CAMP_A1, false, [evt1()]), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, []), maxUsageCount: Infinity },
+      { ...adminEventsMock(UC_ADMIN_1, []), maxUsageCount: Infinity },
+      { ...adminEventsMock(UC_ADMIN_2, []), maxUsageCount: Infinity },
+      createShowAndSellMock(capturedInputs),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /schedule show & sell/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Two targets: the Unit Campaign select appears, sorted campaign-year desc.
+    const picker = within(dialog).getByRole('combobox', { name: /^unit campaign$/i });
+    await user.click(picker);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual(['Troop 12 · Spring 2100', 'Troop 12 · Fall 2099']);
+
+    // Switch to the Fall 2099 campaign and submit into it.
+    await user.click(options[1]);
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Fall Booth');
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2099-10-01' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '09:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '12:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(capturedInputs).toHaveLength(1);
+    });
+    expect(capturedInputs[0]).toMatchObject({
+      unitCampaignId: UC_ADMIN_1,
+      locationName: 'Fall Booth',
+      splitMethod: 'EQUAL',
+    });
+    expect(capturedInputs[0]?.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('lists administered events with Manage Event for an admin without scouts of their own', async () => {
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_1)])]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      { ...opportunitiesMock(CAMP_A1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, []), maxUsageCount: Infinity },
+      adminEventsMock(UC_ADMIN_1, [
+        adminShowAndSell(),
+        adminShowAndSell({
+          showAndSellId: 'SHOWSELL#admin-2',
+          locationName: 'Riverside Picnic Area',
+          address: '789 River Rd',
+          startAt: '2099-05-01T09:00:00Z',
+          endAt: '2099-05-01T12:00:00Z',
+          status: 'ACTIVE',
+          effectiveStatus: 'ACTIVE',
+          slots: [
+            slot('SLOT#river-a', 'Morning', 2, 0, '2099-05-01T09:00:00Z', '2099-05-01T11:00:00Z'),
+            slot('SLOT#river-b', null, 2, 0, '2099-05-01T09:00:00Z', '2099-05-01T11:00:00Z'),
+          ],
+        }),
+      ]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Admin Hall')).toBeInTheDocument();
+    });
+
+    // Chronological merge: the May event's card precedes the August one.
+    const manageButtons = screen.getAllByRole('button', { name: 'Manage Event' });
+    expect(manageButtons).toHaveLength(2);
+
+    // The admin-only card carries context chips — and NO participant actions.
+    expect(screen.getByText('Riverside Picnic Area')).toBeInTheDocument();
+    expect(screen.getByText('789 River Rd')).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.getByText('2 slots')).toBeInTheDocument();
+    // Both administered cards carry the same unit/campaign/timezone line.
+    expect(screen.getAllByText('Troop 12 · Fall 2099 · America/Denver')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /view slots/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /booth pdf/i })).not.toBeInTheDocument();
+    // An ACTIVE campaign still offers the header schedule action.
+    expect(screen.getByRole('button', { name: /schedule show & sell/i })).toBeInTheDocument();
+
+    // Manage Event navigates to the administered campaign's event page
+    // (bare campaign uuid, percent-encoded ids).
+    fireEvent.click(manageButtons[0]);
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/units/UNIT%23u-admin/campaigns/camp-fall/show-sells/SHOWSELL%23admin-2',
+    );
+  });
+
+  it('keeps the participant surface AND Manage Event on a dual scout+admin event card, without drilling in', async () => {
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_1)])]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      ...listOpportunityMocks(),
+      adminEventsMock(UC_ADMIN_1, [adminShowAndSell({ showAndSellId: 'SHOWSELL#evt-1' })]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    // The dual card keeps its participant surface (every card keeps Booth
+    // PDF + View Slots; Alex's signup chip exists only on the dual card)...
+    expect(screen.getByText('Alex: 1 slot')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Booth PDF' })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: 'View Slots' })).toHaveLength(3);
+    // ...and the dual card is the ONE with Manage Event, which navigates to
+    // the admin page WITHOUT triggering the card's drill-in (exactly one
+    // navigation, the admin one).
+    const manage = screen.getByRole('button', { name: 'Manage Event' });
+    fireEvent.click(manage);
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/units/UNIT%23u-admin/campaigns/camp-fall/show-sells/SHOWSELL%23evt-1',
+    );
+  });
+
+  it('shows Manage Event next to Download Booth PDF in the detail header of a dual event', async () => {
+    renderPage(
+      [
+        myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_1)])]),
+        profilesMock,
+        sharesMock,
+        ...campaignMocks(),
+        ...detailOpportunityMocks(),
+        adminEventsMock(UC_ADMIN_1, [adminShowAndSell({ showAndSellId: 'SHOWSELL#evt-1' })]),
+      ],
+      '/show-sells/SHOWSELL%23evt-1',
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Community Library' })).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('button', { name: 'Download Booth PDF' })).toBeInTheDocument();
+    const manage = screen.getByRole('button', { name: 'Manage Event' });
+    fireEvent.click(manage);
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/units/UNIT%23u-admin/campaigns/camp-fall/show-sells/SHOWSELL%23evt-1',
+    );
+  });
+
+  it('hides Schedule for an admin with only inactive campaigns and gates their past events behind Include past', async () => {
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_INACTIVE, false)])]),
+      {
+        request: { query: LIST_MY_PROFILES },
+        maxUsageCount: Infinity,
+        result: { data: { listMyProfiles: { profiles: [], nextToken: null } } },
+      },
+      { request: { query: LIST_MY_SHARES }, maxUsageCount: Infinity, result: { data: { listMyShares: [] } } },
+      {
+        ...adminEventsMock(UC_ADMIN_INACTIVE, [
+          adminShowAndSell({
+            showAndSellId: 'SHOWSELL#past-1',
+            unitCampaignId: UC_ADMIN_INACTIVE,
+            locationName: 'Legacy Hall',
+            startAt: PAST_EVENT_START,
+            endAt: PAST_EVENT_END,
+            status: 'ENDED',
+            effectiveStatus: 'ENDED',
+          }),
+        ]),
+        maxUsageCount: Infinity,
+      },
+    ]);
+    // Include past OFF: the inactive campaign falls outside the window, so
+    // its event feed is never fetched and the hub shows its empty state.
+    await waitFor(() => {
+      expect(screen.getByText('No Show & Sell opportunities available right now.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Legacy Hall')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Manage Event' })).not.toBeInTheDocument();
+    // No ACTIVE campaign: no Schedule action, and the parent subtitle stays.
+    expect(screen.queryByRole('button', { name: /schedule show & sell/i })).not.toBeInTheDocument();
+    expect(screen.getByText('Browse upcoming Show & Sell events and sign up your scouts.')).toBeInTheDocument();
+
+    // Toggling Include past widens the window: the administered campaign's
+    // past event now renders — the feed is fetched only from this point on —
+    // and it carries Manage Event, still without the Schedule action.
+    fireEvent.click(screen.getByRole('switch'));
+    await waitFor(() => {
+      expect(screen.getByRole('switch')).toBeChecked();
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Legacy Hall')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Manage Event' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /schedule show & sell/i })).not.toBeInTheDocument();
+  });
+
+  it('gates admin-only events by the includePast window and never surfaces CANCELLED ones', async () => {
+    // The dual scout+admin ENDED event: the participant feed returns it only
+    // in the past window, while the administered feed always carries it.
+    const dualEndedOpportunity = opportunity({
+      showAndSellId: 'SHOWSELL#dual-ended',
+      locationName: 'Dual Depot',
+      effectiveStatus: 'ENDED',
+      startAt: PAST_EVENT_START,
+      endAt: PAST_EVENT_END,
+      slots: [slot('SLOT#dual-a', 'Morning', 2, 0, PAST_EVENT_START, PAST_EVENT_END)],
+    });
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_1)])]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      { ...opportunitiesMock(CAMP_A1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_A1, true, [dualEndedOpportunity]), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_A2, true, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, true, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, true, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, true, []), maxUsageCount: Infinity },
+      // The ACTIVE administered campaign is visible in BOTH windows, so its
+      // feed is fetched once per window — hence the Infinity usage count.
+      {
+        ...adminEventsMock(UC_ADMIN_1, [
+          adminShowAndSell({
+            showAndSellId: 'SHOWSELL#admin-live',
+            locationName: 'Live Barn',
+            status: 'SCHEDULED',
+            effectiveStatus: 'SCHEDULED',
+            startAt: '2099-08-01T09:00:00Z',
+            endAt: '2099-08-01T12:00:00Z',
+          }),
+          adminShowAndSell({
+            showAndSellId: 'SHOWSELL#admin-ended',
+            locationName: 'Ended Orchard',
+            status: 'ENDED',
+            effectiveStatus: 'ENDED',
+            startAt: PAST_EVENT_START,
+            endAt: PAST_EVENT_END,
+          }),
+          adminShowAndSell({
+            showAndSellId: 'SHOWSELL#admin-cancelled',
+            locationName: 'Cancelled Corner',
+            status: 'CANCELLED',
+            effectiveStatus: 'CANCELLED',
+            startAt: '2099-10-01T09:00:00Z',
+            endAt: '2099-10-01T12:00:00Z',
+          }),
+          adminShowAndSell({
+            showAndSellId: 'SHOWSELL#dual-ended',
+            locationName: 'Dual Depot',
+            unitCampaignId: UC_ADMIN_1,
+            status: 'ENDED',
+            effectiveStatus: 'ENDED',
+            startAt: PAST_EVENT_START,
+            endAt: PAST_EVENT_END,
+          }),
+        ]),
+        maxUsageCount: Infinity,
+      },
+    ]);
+
+    // Include past OFF: only the SCHEDULED admin-only event renders. The
+    // ENDED and CANCELLED admin-only events stay hidden — and the dual
+    // scout+admin ENDED event (absent from the live participant feed) is NOT
+    // misclassified as an admin-only card.
+    await waitFor(() => {
+      expect(screen.getByText('Live Barn')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Ended Orchard')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cancelled Corner')).not.toBeInTheDocument();
+    expect(screen.queryByText('Dual Depot')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Manage Event' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'View Slots' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Booth PDF' })).not.toBeInTheDocument();
+
+    // Include past ON: the ENDED admin-only event appears with Manage Event,
+    // the dual scout+admin ENDED event renders as a participant card, and the
+    // CANCELLED admin-only event stays hidden.
+    fireEvent.click(screen.getByRole('switch'));
+    await waitFor(() => {
+      expect(screen.getByRole('switch')).toBeChecked();
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Ended Orchard')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Dual Depot')).toBeInTheDocument();
+    expect(screen.queryByText('Cancelled Corner')).not.toBeInTheDocument();
+    // Three cards (Live Barn, Ended Orchard, Dual Depot), each carrying
+    // exactly one Manage Event; View Slots + Booth PDF exist only on the
+    // participant card.
+    expect(screen.getAllByRole('button', { name: 'Manage Event' })).toHaveLength(3);
+    expect(screen.getAllByRole('button', { name: 'View Slots' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Booth PDF' })).toHaveLength(1);
+
+    // The dual ENDED event is a participant card: View Slots + Booth PDF +
+    // Manage Event all live on its own card...
+    const dualCard = screen.getByText('Dual Depot').closest('div[class*="MuiCard"]') as HTMLElement;
+    expect(dualCard).toBeInTheDocument();
+    expect(within(dualCard).getByRole('button', { name: 'View Slots' })).toBeInTheDocument();
+    expect(within(dualCard).getByRole('button', { name: 'Booth PDF' })).toBeInTheDocument();
+    expect(within(dualCard).getByRole('button', { name: 'Manage Event' })).toBeInTheDocument();
+    // ...and the ENDED admin-only card carries Manage Event.
+    const endedCard = screen.getByText('Ended Orchard').closest('div[class*="MuiCard"]') as HTMLElement;
+    expect(endedCard).toBeInTheDocument();
+    expect(within(endedCard).getByRole('button', { name: 'Manage Event' })).toBeInTheDocument();
+  });
+
+  it('surfaces a MY_UNITS query error as a retryable error alert, not the empty state', async () => {
+    renderPage([
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      ...listOpportunityMocks(),
+      {
+        request: { query: MY_UNITS },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ myUnits: null }, 'Units lookup failed'),
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Units lookup failed/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No Show & Sell opportunities available right now.')).not.toBeInTheDocument();
+    // The admin controls never render on a failed unit lookup.
+    expect(screen.queryByRole('button', { name: /schedule show & sell/i })).not.toBeInTheDocument();
+
+    // Retry restarts the load: the spinner shows, then the same failure re-surfaces.
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Units lookup failed/)).toBeInTheDocument();
+    });
+  });
+
+  it('sorts schedule targets by campaign year, createdAt, and unit display name', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      myUnitsMock([
+        adminUnit([
+          adminCampaign('UC#UNIT#u-admin#spring', true, { campaignName: 'Spring', campaignYear: 2100, createdAt: TS }),
+          adminCampaign('UC#UNIT#u-admin#winter', true, {
+            campaignName: 'Winter',
+            campaignYear: 2099,
+            createdAt: '2026-03-01T00:00:00Z',
+          }),
+          adminCampaign('UC#UNIT#u-admin#summer', true, {
+            campaignName: 'Summer',
+            campaignYear: 2099,
+            createdAt: '2026-03-01T00:00:00Z',
+          }),
+          adminCampaign('UC#UNIT#u-admin#fall', true, {
+            campaignName: 'Fall',
+            campaignYear: 2099,
+            createdAt: '2026-06-01T00:00:00Z',
+          }),
+        ]),
+      ]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      { ...opportunitiesMock(CAMP_A1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, []), maxUsageCount: Infinity },
+      { ...adminEventsMock('UC#UNIT#u-admin#spring', []), maxUsageCount: Infinity },
+      { ...adminEventsMock('UC#UNIT#u-admin#winter', []), maxUsageCount: Infinity },
+      { ...adminEventsMock('UC#UNIT#u-admin#summer', []), maxUsageCount: Infinity },
+      { ...adminEventsMock('UC#UNIT#u-admin#fall', []), maxUsageCount: Infinity },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Show & Sells' })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /schedule show & sell/i }));
+    const dialog = await screen.findByRole('dialog');
+    const picker = within(dialog).getByRole('combobox', { name: /^unit campaign$/i });
+    await user.click(picker);
+    const options = await screen.findAllByRole('option');
+    // Year desc, then createdAt desc, then the unit-name tie-break (same unit
+    // → the tied pair keeps its discovery order).
+    expect(options.map((option) => option.textContent)).toEqual([
+      'Troop 12 · Spring 2100',
+      'Troop 12 · Fall 2099',
+      'Troop 12 · Winter 2099',
+      'Troop 12 · Summer 2099',
+    ]);
+  });
+
+  it('indexes the first feed when two administered campaigns report the same event', async () => {
+    const ucX = 'UC#UNIT#u-admin#camp-x';
+    const ucY = 'UC#UNIT#u-admin#camp-y';
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(ucX), adminCampaign(ucY)])]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      { ...opportunitiesMock(CAMP_A1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, []), maxUsageCount: Infinity },
+      adminEventsMock(ucX, [adminShowAndSell({ showAndSellId: 'SHOWSELL#dup', unitCampaignId: ucX })]),
+      adminEventsMock(ucY, [adminShowAndSell({ showAndSellId: 'SHOWSELL#dup', unitCampaignId: ucY })]),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Admin Hall')).toBeInTheDocument();
+    });
+
+    // One card for the duplicated event, and Manage Event points at the
+    // FIRST feed's campaign (first feed wins in the index).
+    expect(screen.getAllByText('Admin Hall')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Manage Event' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Event' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/units/UNIT%23u-admin/campaigns/camp-x/show-sells/SHOWSELL%23dup');
+  });
+
+  it('surfaces a UNIT_CAMPAIGN_SHOW_AND_SELLS error as a retryable error alert', async () => {
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_1)])]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      ...listOpportunityMocks(),
+      {
+        request: { query: UNIT_CAMPAIGN_SHOW_AND_SELLS, variables: () => true },
+        maxUsageCount: Infinity,
+        result: gqlErrorResult({ unitCampaignShowAndSells: null }, 'Event feeds lookup failed'),
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText(/Event feeds lookup failed/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No Show & Sell opportunities available right now.')).not.toBeInTheDocument();
   });
 });
