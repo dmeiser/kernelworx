@@ -43,9 +43,12 @@
  * events fetched per campaign (UNIT_CAMPAIGN_SHOW_AND_SELLS) and merged
  * with the scout opportunities by showAndSellId: an event the caller also
  * has a scout in keeps its full participant surface plus Manage Event; an
- * administered event with no scout presence renders as a manage-only card
- * only inside the includePast window — the same window rules as the
- * backend's participant feed (CANCELLED never surfaces). A failed MY_UNITS
+ * inactive hosting campaign is skipped by the per-campaign feed fetch, so
+ * such events carry the link through the administered (unitId,
+ * unitCampaignId) pair instead. An administered event with no scout
+ * presence renders as a manage-only card only inside the includePast
+ * window — the same window rules as the backend's participant feed
+ * (CANCELLED never surfaces). A failed MY_UNITS
  * lookup fails the whole load through the retryable error alert — admin
  * controls are never hidden by a silent error.
  */
@@ -500,14 +503,51 @@ function toAdminEventLink(event: AdminCampaignEvent): AdminEventLink {
   return { unitId: event.unitId, unitCampaignId: event.unitCampaignId };
 }
 
-/** Attaches adminLink to every scout opportunity whose event the caller also administers. */
+/** Canonical key identifying one administered (unitId, unitCampaignId) pair. */
+function adminCampaignKey(unitId: string, unitCampaignId: string): string {
+  return `${unitId}#${unitCampaignId}`;
+}
+
+/** Every administered (unitId, unitCampaignId) pair across active and inactive campaigns. */
+function buildAdministeredCampaignKeys(units: AdminUnit[]): Set<string> {
+  const keys = new Set<string>();
+  for (const entry of adminCampaignEntries(units)) {
+    keys.add(adminCampaignKey(entry.unit.unitId, entry.campaign.unitCampaignId));
+  }
+  return keys;
+}
+
+/**
+ * The caller's admin link to one scout opportunity: the hosted event when it
+ * is in the administered feeds, else the (unitId, unitCampaignId) pair when
+ * the caller administers the hosting campaign even outside the fetched
+ * window — an inactive campaign is never fetched with Include past off, so
+ * its events fall back to the pair from snapshot.adminUnits.
+ */
+function resolveAdminLink(
+  opportunity: GqlShowAndSellOpportunity,
+  administered: Map<string, AdministeredEvent>,
+  administeredCampaignKeys: Set<string>,
+): AdminEventLink | undefined {
+  const administeredEvent = administered.get(opportunity.showAndSellId);
+  if (administeredEvent) {
+    return toAdminEventLink(administeredEvent.event);
+  }
+  if (administeredCampaignKeys.has(adminCampaignKey(opportunity.unitId, opportunity.unitCampaignId))) {
+    return { unitId: opportunity.unitId, unitCampaignId: opportunity.unitCampaignId };
+  }
+  return undefined;
+}
+
+/** Attaches adminLink to every scout opportunity the caller administers (hosted event or administered pair). */
 function attachAdminLinks(
   opportunities: AggregatedOpportunity[],
   administered: Map<string, AdministeredEvent>,
+  administeredCampaignKeys: Set<string>,
 ): AggregatedOpportunity[] {
   return opportunities.map((entry) => {
-    const administeredEvent = administered.get(entry.opportunity.showAndSellId);
-    return administeredEvent ? { ...entry, adminLink: toAdminEventLink(administeredEvent.event) } : entry;
+    const adminLink = resolveAdminLink(entry.opportunity, administered, administeredCampaignKeys);
+    return adminLink ? { ...entry, adminLink } : entry;
   });
 }
 
@@ -918,11 +958,12 @@ function useParentShowAndSells(toggleIncludePast: boolean, showAndSellId: string
   const { opportunities, adminOnlyEvents } = useMemo(() => {
     const aggregated = aggregateOpportunities(snapshot.records);
     const administered = indexAdministeredEvents(snapshot.adminFeeds);
+    const administeredCampaignKeys = buildAdministeredCampaignKeys(snapshot.adminUnits);
     return {
-      opportunities: attachAdminLinks(aggregated, administered),
+      opportunities: attachAdminLinks(aggregated, administered, administeredCampaignKeys),
       adminOnlyEvents: buildAdminOnlyEvents(aggregated, administered, snapshot.includePast),
     };
-  }, [snapshot.records, snapshot.adminFeeds, snapshot.includePast]);
+  }, [snapshot.records, snapshot.adminFeeds, snapshot.adminUnits, snapshot.includePast]);
   const hubEntries = useMemo(() => mergeHubEntries(opportunities, adminOnlyEvents), [opportunities, adminOnlyEvents]);
   const activeAdminTargets = useMemo(() => buildActiveAdminTargets(snapshot.adminUnits), [snapshot.adminUnits]);
   const refresh = useCallback(() => setReloadToken((token) => token + 1), []);

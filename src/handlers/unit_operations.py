@@ -222,17 +222,23 @@ def my_units(caller_id: str) -> Any:
 
 
 def _caller_is_unit_admin(db_caller: str) -> bool:
-    """True when the caller's grant points at a unit whose METADATA row still exists.
+    """True when the caller's grant points at a unit that still exists.
 
-    The my_units dangling-grant rule applies: a GRANT row whose unit metadata
-    is gone does not claim admin access, and a non-GRANT index row never does.
+    Every grant the eventually consistent accountId-unitId-index GSI projects is
+    confirmed against strongly consistent base-table reads before it can claim
+    admin: the GRANT row itself must still exist (a revoked grant whose GSI
+    projection lags never claims admin), and the unit's METADATA row must still
+    exist (the my_units dangling-grant rule). A non-GRANT index row never does.
     """
     rows = _query_index(tables.units, "accountId-unitId-index", "accountId = :accountId", {":accountId": db_caller})
     for row in rows:
         if not str(row.get("sk", "")).startswith(_GRANT_PREFIX):
             continue
         unit_id = str(row.get("unitId", ""))
-        if campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{unit_id}", _METADATA_SK) is not None:
+        pk = f"{_UNIT_PK_PREFIX}{unit_id}"
+        grant = campaign._get_item(tables.units, pk, f"{_GRANT_PREFIX}{db_caller}")
+        metadata = campaign._get_item(tables.units, pk, _METADATA_SK)
+        if grant is not None and metadata is not None:
             return True
     return False
 
@@ -248,20 +254,28 @@ def _share_has_valid_permissions(share: Dict[str, Any]) -> bool:
     return isinstance(permissions, (list, set)) and any(str(perm).upper() in ("READ", "WRITE") for perm in permissions)
 
 
-def _is_valid_share(share: Dict[str, Any]) -> bool:
-    """True when a share row still grants a usable permission on an existing profile.
+def _is_valid_share(pid: str, db_caller: str) -> bool:
+    """True when the caller's share of *pid* still grants a usable permission.
 
-    Mirrors ``utils.auth._is_share_valid`` (#432): a share that stores an
-    ``ownerAccountId`` is validated by a strongly consistent base-table get
-    against that owner — a profile transfer deletes the old owner's row, so a
-    share written before the transfer fails — while a legacy share without
-    ``ownerAccountId`` is accepted only when the profile still exists in the
-    eventually consistent profileId GSI.
+    The shares targetAccountId-index GSI is only a locator: the authoritative
+    share row is re-read from the shares base table with a strongly consistent
+    get, so a revoked permission whose GSI projection lags never claims the
+    profile. The re-read row must carry at least one usable READ/WRITE
+    permission, and its stored ``ownerAccountId`` is then validated against the
+    profiles table exactly like ``utils.auth._is_share_valid`` (#432): a share
+    that stores an owner is confirmed by a strongly consistent base-table get
+    (a profile transfer deletes the old owner's row, so a share written before
+    the transfer fails), while a legacy share without ``ownerAccountId`` is
+    accepted only when the profile still exists in the profileId GSI.
     """
-    pid = str(share.get("profileId", ""))
-    if not _share_has_valid_permissions(share) or not pid:
+    if not pid:
         return False
-    share_owner = share.get("ownerAccountId")
+    fresh = tables.shares.get_item(Key={"profileId": pid, "targetAccountId": db_caller}, ConsistentRead=True).get(
+        "Item"
+    )
+    if fresh is None or not _share_has_valid_permissions(fresh):
+        return False
+    share_owner = fresh.get("ownerAccountId")
     if share_owner:
         response = tables.profiles.get_item(Key={"ownerAccountId": share_owner, "profileId": pid}, ConsistentRead=True)
         return response.get("Item") is not None
@@ -271,9 +285,13 @@ def _is_valid_share(share: Dict[str, Any]) -> bool:
 def _accessible_profile_ids(db_caller: str) -> List[str]:
     """The caller's owned plus validly shared profile ids, deduplicated and sorted.
 
-    Owned profiles resolve from the profiles base table (ownerAccountId key);
-    shared profiles resolve from the shares table's targetAccountId-index GSI
-    and must pass ``_is_valid_share`` — a revoked permission or a profile
+    Owned profiles resolve from the profiles base table (ownerAccountId key)
+    with a strongly consistent read, so an immediate refetch after
+    transferOwnership never reads stale ownership. Shared profiles resolve from
+    the shares table's targetAccountId-index GSI — projecting ``profileId``
+    alone is enough, because ``_is_valid_share`` re-reads the authoritative
+    share row from the shares base table with a strongly consistent get — and
+    must pass ``_is_valid_share``: a revoked permission or a profile
     transferred away since the share was written never claims a profile.
     """
     owned = pagination.query_all_items(
@@ -282,6 +300,7 @@ def _accessible_profile_ids(db_caller: str) -> List[str]:
             "KeyConditionExpression": "ownerAccountId = :owner",
             "ExpressionAttributeValues": {":owner": db_caller},
             "ProjectionExpression": "profileId",
+            "ConsistentRead": True,
         },
     )
     shared = pagination.query_all_items(
@@ -290,12 +309,13 @@ def _accessible_profile_ids(db_caller: str) -> List[str]:
             "IndexName": "targetAccountId-index",
             "KeyConditionExpression": "targetAccountId = :target",
             "ExpressionAttributeValues": {":target": db_caller},
-            "ExpressionAttributeNames": {"#perms": "permissions"},
-            "ProjectionExpression": "profileId, #perms, ownerAccountId",
+            "ProjectionExpression": "profileId",
         },
     )
-    valid_shared = [share for share in shared if _is_valid_share(share)]
-    return sorted({str(row["profileId"]) for row in [*owned, *valid_shared] if str(row.get("profileId", ""))})
+    shared_ids = [str(row.get("profileId", "")) for row in shared]
+    valid_shared = [pid for pid in shared_ids if _is_valid_share(pid, db_caller)]
+    owned_ids = [str(row.get("profileId", "")) for row in owned]
+    return sorted({pid for pid in [*owned_ids, *valid_shared] if pid})
 
 
 def _profile_has_active_membership(profile_id: str) -> bool:
@@ -303,14 +323,20 @@ def _profile_has_active_membership(profile_id: str) -> bool:
 
     Only rows inside the units table's ``#MEMBER#`` sort-key space carry a
     membership status, so a profileId-indexed row outside that space never
-    claims a joined campaign.
+    claims a joined campaign. Each candidate row is confirmed against a
+    strongly consistent base-table read: a membership removed or deleted since
+    the GSI last projected it — even while that projection still reads ACTIVE —
+    never claims a joined campaign.
     """
     rows = _query_index(
         tables.units, "profileId-unitCampaignId-index", "profileId = :profileId", {":profileId": profile_id}
     )
-    return any(
-        campaign._MEMBER_SK_SEPARATOR in str(row.get("sk", "")) and row.get("status") == "ACTIVE" for row in rows
-    )
+    for row in rows:
+        if campaign._MEMBER_SK_SEPARATOR in str(row.get("sk", "")) and row.get("status") == "ACTIVE":
+            fresh = campaign._get_item(tables.units, str(row.get("pk", "")), str(row.get("sk", "")))
+            if fresh is not None and fresh.get("status") == "ACTIVE":
+                return True
+    return False
 
 
 def my_show_and_sell_access(caller_id: str) -> Dict[str, bool]:

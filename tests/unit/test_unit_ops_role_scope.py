@@ -318,11 +318,13 @@ class TestUnitReadPaths:
 
     def test_my_show_and_sell_access(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         # The hub-eligibility read touches every joined table the role already
-        # grants: the units GSIs plus the METADATA GetItem (admin side), the
-        # shares GSI, and BOTH share-validation paths on profiles — the
-        # strongly consistent GetItem for a share that stores its ownerAccountId
-        # (#432) and the profileId-index Query for a legacy share without one.
-        # Nothing writes and no table outside the role's scope is touched.
+        # grants: the units GSIs plus the strongly consistent GRANT/METADATA
+        # GetItem confirmations (admin side) and the membership confirmation
+        # GetItem, the shares GSI locator plus the strongly consistent base-table
+        # share re-read (GetItem), and BOTH share-validation paths on profiles —
+        # the consistent GetItem for a share that stores its ownerAccountId (#432)
+        # and the profileId-index Query for a legacy share without one. Nothing
+        # writes and no table outside the role's scope is touched.
         _seed_unit()
         _seed_account()
         # Share WITH a stored owner: the #432 owner check is a consistent
@@ -368,6 +370,7 @@ class TestUnitReadPaths:
         assert ("Query", PROFILES_TABLE) in api_calls.dynamodb_calls
         assert ("GetItem", PROFILES_TABLE) in api_calls.dynamodb_calls
         assert ("Query", SHARES_TABLE) in api_calls.dynamodb_calls
+        assert ("GetItem", SHARES_TABLE) in api_calls.dynamodb_calls
 
 
 class TestCreateUnit:

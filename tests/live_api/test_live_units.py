@@ -21,6 +21,7 @@ Cleanup failures warn, or hard-fail under ``LIVE_API_FAIL_ON_CLEANUP_ERROR=1``.
 from __future__ import annotations
 
 import os
+import time
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -44,6 +45,13 @@ _CREATE_UNIT = """mutation CreateUnit($input: CreateUnitInput!) {
     unitId
   }
 }"""
+
+# GSI locator convergence bounds: isUnitAdmin authorizes off the eventually
+# consistent accountId-unitId-index GSI, so a freshly created unit's grant can
+# lag; the claim polls within this budget instead of asserting against a stale
+# index (mirrors tests/live_api/test_live_auth_and_profiles.py).
+_GSI_TIMEOUT_SECONDS = 10.0
+_GSI_POLL_SECONDS = 0.5
 
 
 class _UnitPurger:
@@ -164,4 +172,14 @@ class TestShowAndSellAccess:
     ) -> None:
         owner = live_clients["owner"]
         _create_unit(owner, unit_purger)
-        assert _access(owner)["isUnitAdmin"] is True
+        # isUnitAdmin reads the caller's grants through the eventually consistent
+        # accountId-unitId-index GSI: right after createUnit that projection can
+        # lag, so poll within a bounded budget instead of asserting against a
+        # stale index and flaking on transient AWS replication lag.
+        deadline = time.monotonic() + _GSI_TIMEOUT_SECONDS
+        while True:
+            if _access(owner)["isUnitAdmin"] is True:
+                return
+            if time.monotonic() >= deadline:
+                pytest.fail("isUnitAdmin never became True within the GSI convergence budget")
+            time.sleep(_GSI_POLL_SECONDS)

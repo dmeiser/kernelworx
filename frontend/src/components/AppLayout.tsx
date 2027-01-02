@@ -1,6 +1,5 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { useQuery } from '@apollo/client/react';
 import {
   AppBar,
   Box,
@@ -32,8 +31,7 @@ import EventIcon from '@mui/icons-material/Event';
 import { useAuth } from '../contexts/AuthContext';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
-import { MY_SHOW_AND_SELL_ACCESS } from '../lib/unitGraphql';
-import type { GqlMyShowAndSellAccessQuery } from '../types';
+import { useShowAndSellAccess } from '../hooks/useShowAndSellAccess';
 import { brand, displayFont } from '../lib/theme';
 
 const DRAWER_WIDTH = 240;
@@ -247,22 +245,13 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
   }, [account]);
 
   // The sidebar's Show & Sells hub is gated on server-side eligibility: unit
-  // admins and members of a joined scout campaign. `cache-and-network` plus
-  // `nextFetchPolicy: 'cache-first'` renders the cached answer instantly on
-  // mount/navigation while revalidating over the network, so a revoked
-  // eligibility never sticks indefinitely; the read is split into two steps
-  // so every optional-chain link has both a defined and an undefined path
-  // exercised by the tests.
-  const { data: accessData } = useQuery<GqlMyShowAndSellAccessQuery>(MY_SHOW_AND_SELL_ACCESS, {
-    skip: !account,
-    fetchPolicy: 'cache-and-network',
-    nextFetchPolicy: 'cache-first',
-    errorPolicy: 'all',
-  });
-  const showAndSellAccess = accessData?.myShowAndSellAccess;
-  const showShowAndSellsNav = Boolean(
-    showAndSellAccess?.isUnitAdmin || showAndSellAccess?.hasJoinedScoutCampaign,
-  );
+  // admins and members of a joined scout campaign. <AppLayout> is the
+  // long-lived shell observer that stays mounted across sibling
+  // <ProtectedAppRoute> transitions, so it opts into `revalidateOnMount: true`
+  // (cache-and-network on initial shell mount, then cache-first); secondary
+  // route consumers like <HomePage> stay strictly cache-first so route visits
+  // cannot clobber a freshly stamped in-session grant against a lagging GSI.
+  const showShowAndSellsNav = useShowAndSellAccess(Boolean(account), { revalidateOnMount: true });
 
   return (
     <AppLayoutView

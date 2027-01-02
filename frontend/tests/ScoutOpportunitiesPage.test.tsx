@@ -2174,6 +2174,58 @@ describe('ScoutOpportunitiesPage — unit admin scheduling & events', () => {
     );
   });
 
+  it('keeps Manage Event on a dual scout+admin card when the hosting administered campaign is inactive', async () => {
+    // The scout's seller campaign stays ACTIVE while the event's hosting
+    // administered campaign is closed (isActive: false). With Include past
+    // OFF the campaign's feed is never fetched, so the administered map
+    // carries no event — but the caller still administers the (unitId,
+    // unitCampaignId) pair, and the card must keep Manage Event.
+    const hostedByInactiveCampaign = evt1({ unitId: 'UNIT#u-admin', unitCampaignId: UC_ADMIN_INACTIVE });
+    let inactiveFeedQueries = 0;
+    renderPage([
+      myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_INACTIVE, false)])]),
+      profilesMock,
+      sharesMock,
+      ...campaignMocks(),
+      { ...opportunitiesMock(CAMP_A1, false, [hostedByInactiveCampaign]), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_B1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_C1, false, []), maxUsageCount: Infinity },
+      { ...opportunitiesMock(CAMP_D1, false, []), maxUsageCount: Infinity },
+      {
+        request: {
+          query: UNIT_CAMPAIGN_SHOW_AND_SELLS,
+          variables: (vars: Record<string, unknown>) => {
+            if (vars.unitCampaignId === UC_ADMIN_INACTIVE) {
+              inactiveFeedQueries += 1;
+            }
+            return true;
+          },
+        },
+        maxUsageCount: Infinity,
+        result: { data: { unitCampaignShowAndSells: [] } },
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    // The inactive campaign's event feed was never queried.
+    expect(inactiveFeedQueries).toBe(0);
+
+    // The dual card keeps its full participant surface (View Slots + Booth
+    // PDF) AND Manage Event via the administered-pair fallback, navigating
+    // to the administered campaign's event page (bare campaign uuid).
+    expect(screen.getByText('Alex: 1 slot')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View Slots' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Booth PDF' })).toBeInTheDocument();
+    const manage = screen.getByRole('button', { name: 'Manage Event' });
+    fireEvent.click(manage);
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/units/UNIT%23u-admin/campaigns/camp-past/show-sells/SHOWSELL%23evt-1',
+    );
+  });
+
   it('hides Schedule for an admin with only inactive campaigns and gates their past events behind Include past', async () => {
     renderPage([
       myUnitsMock([adminUnit([adminCampaign(UC_ADMIN_INACTIVE, false)])]),

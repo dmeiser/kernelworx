@@ -60,6 +60,7 @@ import {
   trimCode,
 } from '../../lib/unitCampaignJoin';
 import { JOIN_UNIT_CAMPAIGN, UNIT_CAMPAIGN_JOIN_INFO } from '../../lib/unitGraphql';
+import { grantShowAndSellAccessInCache } from '../../hooks/useShowAndSellAccess';
 import type { GqlJoinUnitCampaignMutation, GqlUnitCampaignJoinInfoQuery } from '../../types/graphql-generated';
 import type { JoinInfo, JoinableProfile } from '../../lib/unitCampaignJoin';
 
@@ -290,12 +291,17 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   };
 
   const [joinUnitCampaign, { loading: joining }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
-    // Joining a scout campaign grants Show & Sells access: refresh the
-    // sidebar's access gate immediately. The operation-name form only
-    // refetches `MyShowAndSellAccess` while that query is actively watched
-    // (the mounted AppLayout sidebar), so tests that never mount AppLayout
-    // see a no-op.
-    refetchQueries: ['MyShowAndSellAccess'],
+    // Joining a scout campaign grants Show & Sells access: stamp the sidebar's
+    // access gate directly in the cache instead of refetching
+    // `MyShowAndSellAccess`. A refetch races the DynamoDB GSI behind the query
+    // and can briefly re-read the pre-join row, overwriting the fresh `true`
+    // with a stale `false`; the stamp is immune to that lag. Only an ACTIVE
+    // membership counts toward the eligibility gate.
+    update: (cache, result) => {
+      if (result.data?.joinUnitCampaign?.status === 'ACTIVE') {
+        grantShowAndSellAccessInCache(cache, { hasJoinedScoutCampaign: true });
+      }
+    },
     onCompleted: handleJoinCompleted,
     onError: handleJoinError,
   });
