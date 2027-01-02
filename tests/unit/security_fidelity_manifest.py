@@ -53,7 +53,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 39 root Query fields with no @aws_api_key directive.
+# The 40 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -81,6 +81,7 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "adminGetProfileShares",
         # Show & Sell unit surface (rebuild slice 2).
         "myUnits",
+        "myShowAndSellAccess",
         "unit",
         "unitPaymentMethodQrDownloadUrl",
         "participantPaymentMethodQrDownloadUrl",
@@ -370,7 +371,7 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# Every one of the 119 root operations mapped to the contract(s) whose security
+# Every one of the 118 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -445,6 +446,7 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "createManagedCatalog": ("SEC-CATALOG-ADMIN-MFA",),
     # -- Show & Sell unit operations (rebuild slice 2) --------------------------
     "myUnits": ("SEC-UNIT-TENANT-ISOLATION",),
+    "myShowAndSellAccess": ("SEC-UNIT-TENANT-ISOLATION",),
     "unit": ("SEC-UNIT-TENANT-ISOLATION",),
     "createUnit": ("SEC-UNIT-TENANT-ISOLATION",),
     "updateUnit": ("SEC-UNIT-TENANT-ISOLATION",),

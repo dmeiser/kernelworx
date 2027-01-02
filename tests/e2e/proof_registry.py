@@ -1089,7 +1089,9 @@ FLOWS: tuple[Flow, ...] = (
         ("test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics",),
         "proven",
         "Also proves the /show-sells parent hub (the retired opportunities route's successor), "
-        "ICS parsing (the calendar carries the booth-sheet URL + Booth Sales Sheet (PDF) "
+        "now including the unit-admin scheduling surface — the *Schedule Show & Sell* header "
+        "action and the *Manage Event* card action — alongside the participant signups, ICS "
+        "parsing (the calendar carries the booth-sheet URL + Booth Sales Sheet (PDF) "
         "reference), the detail view's Download Booth PDF export, and the "
         "/show-sells/:showAndSellId/booth-sheet deep-link card.",
     ),

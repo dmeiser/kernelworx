@@ -50,6 +50,7 @@ import { Check as CheckIcon } from '@mui/icons-material';
 import { REDEEM_PROFILE_INVITE } from '../lib/graphql';
 import { REDEEM_UNIT_INVITE } from '../lib/unitGraphql';
 import { createIdempotencyKey } from '../lib/idempotency';
+import { grantShowAndSellAccessInCache } from '../hooks/useShowAndSellAccess';
 import { UnitCampaignJoinFlow } from '../components/units/UnitCampaignJoinFlow';
 import type { GqlRedeemUnitInviteMutation } from '../types/graphql-generated';
 
@@ -290,11 +291,28 @@ export const AcceptInvitePage: React.FC = () => {
   const [redeemInvite, { loading: profileLoading }] = useMutation<{
     redeemProfileInvite: { permissions: string[] };
   }>(REDEEM_PROFILE_INVITE, {
+    // Redeeming a Scout Share Invite for a profile that holds an active
+    // unit-campaign membership flips `hasJoinedScoutCampaign` from false to
+    // true: refresh the sidebar's access gate immediately. The operation-name
+    // form only refetches `MyShowAndSellAccess` while that query is actively
+    // watched (the mounted AppLayout sidebar), so tests that never mount
+    // AppLayout see a no-op.
+    refetchQueries: ['MyShowAndSellAccess'],
     onCompleted: handleProfileSuccess,
     onError: handleError,
   });
 
   const [redeemUnitInvite, { loading: unitLoading }] = useMutation<GqlRedeemUnitInviteMutation>(REDEEM_UNIT_INVITE, {
+    // Redeeming a unit invite grants UNIT_ADMIN access: stamp the sidebar's
+    // access gate directly in the cache instead of refetching
+    // `MyShowAndSellAccess`. A refetch races the DynamoDB GSI behind the query
+    // and can briefly re-read the pre-grant row, overwriting the fresh `true`
+    // with a stale `false`; the stamp is immune to that lag.
+    update: (cache, result) => {
+      if (result.data?.redeemUnitInvite) {
+        grantShowAndSellAccessInCache(cache, { isUnitAdmin: true });
+      }
+    },
     onCompleted: handleUnitSuccess,
     onError: handleError,
   });

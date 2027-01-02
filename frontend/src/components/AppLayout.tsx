@@ -31,6 +31,7 @@ import EventIcon from '@mui/icons-material/Event';
 import { useAuth } from '../contexts/AuthContext';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
+import { useShowAndSellAccess } from '../hooks/useShowAndSellAccess';
 import { brand, displayFont } from '../lib/theme';
 
 const DRAWER_WIDTH = 240;
@@ -101,9 +102,10 @@ const DrawerContent: React.FC<{
   onNavigate: (path: string) => void;
   isActive: (path: string) => boolean;
   isAdmin: boolean;
+  showShowAndSells: boolean;
   displayName: string;
   onLogout: () => void;
-}> = ({ onNavigate, isActive, isAdmin, displayName, onLogout }) => (
+}> = ({ onNavigate, isActive, isAdmin, showShowAndSells, displayName, onLogout }) => (
   <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <Toolbar />
     <Divider sx={{ borderColor: brand.border.secondary }} />
@@ -120,12 +122,14 @@ const DrawerContent: React.FC<{
         </ListItemIcon>
         <ListItemText primary="My Scouts" />
       </ListItemButton>
-      <ListItemButton onClick={() => onNavigate('/show-sells')} selected={isActive('/show-sells')} sx={navItemSx}>
-        <ListItemIcon>
-          <EventIcon />
-        </ListItemIcon>
-        <ListItemText primary="Show & Sells" />
-      </ListItemButton>
+      {showShowAndSells && (
+        <ListItemButton onClick={() => onNavigate('/show-sells')} selected={isActive('/show-sells')} sx={navItemSx}>
+          <ListItemIcon>
+            <EventIcon />
+          </ListItemIcon>
+          <ListItemText primary="Show & Sells" />
+        </ListItemButton>
+      )}
       <ListItemButton onClick={() => onNavigate('/catalogs')} selected={isActive('/catalogs')} sx={navItemSx}>
         <ListItemIcon>
           <InventoryIcon />
@@ -240,6 +244,15 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
     return givenName || email;
   }, [account]);
 
+  // The sidebar's Show & Sells hub is gated on server-side eligibility: unit
+  // admins and members of a joined scout campaign. <AppLayout> is the
+  // long-lived shell observer that stays mounted across sibling
+  // <ProtectedAppRoute> transitions, so it opts into `revalidateOnMount: true`
+  // (cache-and-network on initial shell mount, then cache-first); secondary
+  // route consumers like <HomePage> stay strictly cache-first so route visits
+  // cannot clobber a freshly stamped in-session grant against a lagging GSI.
+  const showShowAndSellsNav = useShowAndSellAccess(Boolean(account), { revalidateOnMount: true });
+
   return (
     <AppLayoutView
       isDesktop={isDesktop}
@@ -252,6 +265,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
       toggleMobileDrawer={toggleMobileDrawer}
       mobileDrawerOpen={mobileDrawerOpen}
       isAdmin={Boolean(isAdmin)}
+      showShowAndSells={showShowAndSellsNav}
       children={children}
     />
   );
@@ -266,6 +280,7 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer: () => void;
   mobileDrawerOpen: boolean;
   isAdmin: boolean;
+  showShowAndSells: boolean;
   children?: React.ReactNode;
 }> = ({
   isDesktop,
@@ -276,6 +291,7 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer,
   mobileDrawerOpen,
   isAdmin,
+  showShowAndSells,
   children,
 }) => (
   <Box sx={{ display: 'flex' }}>
@@ -388,6 +404,7 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           isAdmin={isAdmin}
+          showShowAndSells={showShowAndSells}
           displayName={displayName}
           onLogout={onLogout}
         />
@@ -407,6 +424,7 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           isAdmin={isAdmin}
+          showShowAndSells={showShowAndSells}
           displayName={displayName}
           onLogout={onLogout}
         />

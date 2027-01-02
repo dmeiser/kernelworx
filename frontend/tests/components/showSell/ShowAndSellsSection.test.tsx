@@ -20,6 +20,27 @@
  * (SCHEDULED, ACTIVE, ENDED, REOPENED) and withheld on the locked pair
  * (FINALIZED, CANCELLED), with the ACTIVE-event submit proving the new
  * mid-event cancellation path end to end.
+ *
+ * The shared `CreateShowAndSellDialog` (the dialog the section's create
+ * button opens, and the /show-sells hub reuses) is also covered directly:
+ * a single target omits the Unit Campaign select and submits that target's
+ * ids with the window resolved in its timezone; multiple targets render the
+ * select, and switching switches the submitted ids, follows the new target's
+ * default split method, and re-resolves the wall times in the new target's
+ * timezone; a target the caller removes mid-flight falls back to the first
+ * target, and removing the SELECTED target while 2+ targets remain keeps the
+ * select on the fallback target (no out-of-range blank); a manual
+ * split-method override does not carry over when the active target falls
+ * back to another target (the select resets to the fallback's default, and
+ * the user can still re-pick and submit a new one);
+ * a non-Error rejection surfaces the fallback message; an unchanged
+ * retry replays the same idempotency key while an edit mints a fresh one;
+ * a mutation in flight locks the dialog against backdrop/Escape close;
+ * a mutation still pending when the dialog unmounts cannot close a reopened
+ * dialog; and an empty targets array (or a closed dialog) renders nothing.
+ * The edit dialog's
+ * single-endpoint validation walk (unparseable End, start after End on an
+ * untouched date) runs through the shared `resolveEventWindow`.
  */
 
 // cspell:ignore unshrunk multiday
@@ -30,6 +51,11 @@ import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { ShowAndSellsSection } from '../../../src/components/showSell/ShowAndSellsSection';
+import { CreateShowAndSellDialog } from '../../../src/components/showSell/CreateShowAndSellDialog';
+import type {
+  CreateShowAndSellSubmission,
+  CreateShowAndSellTarget,
+} from '../../../src/components/showSell/CreateShowAndSellDialog';
 import {
   UNIT_CAMPAIGN_SHOW_AND_SELLS,
   CREATE_SHOW_AND_SELL,
@@ -39,9 +65,14 @@ import {
 import type { GqlShowAndSellFieldsFragment } from '../../../src/types';
 import type { ShowAndSellsSectionProps } from '../../../src/components/showSell/ShowAndSellsSection';
 
-// Fixed idempotency key so the captured mutation inputs are deterministic.
+// Fixed idempotency key so the captured mutation inputs are deterministic;
+// the spy lets the dialog tests assert WHEN a fresh key is minted (a retried
+// unchanged submission replays the original key, an edit mints a fresh one).
+const { mockCreateIdempotencyKey } = vi.hoisted(() => ({
+  mockCreateIdempotencyKey: vi.fn(() => 'test-idempotency-key'),
+}));
 vi.mock('../../../src/lib/idempotency', () => ({
-  createIdempotencyKey: () => 'test-idempotency-key',
+  createIdempotencyKey: mockCreateIdempotencyKey,
 }));
 
 // Mock navigate so Open Event asserts the route it builds.
@@ -647,6 +678,36 @@ describe('ShowAndSellsSection', () => {
     });
   });
 
+  test('the edit dialog validates single-endpoint changes on an untouched date', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), updateMock(), refetchedMock()]);
+    await screen.findByText('Fairgrounds');
+
+    // ss-2 prefills Date 2026-03-01, Start 09:00, End 17:00 (America/Chicago).
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    // An unparseable End on an UNTOUCHED date re-resolves through the unit's
+    // zone and is refused with the same end-time message the create dialog shows.
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: 'not-a-time' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid end time.')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+
+    // A Start pushed past the End on the same date is refused by the shared
+    // ordering check (18:00 CST is 23:00Z, after 16:00 CST = 22:00Z).
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '16:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '18:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('The start time must be before the end time.')).toBeInTheDocument();
+    });
+    // Nothing was submitted: both refusals keep the dialog open.
+    expect(capturedUpdateInput).toBeUndefined();
+  });
+
   test('surfaces an edit mutation error, keeps the dialog open, and dismisses the alert', async () => {
     const user = userEvent.setup();
     renderSection([eventsMock(LIST_EVENTS), updateErrorMock]);
@@ -1152,5 +1213,421 @@ describe('ShowAndSellsSection', () => {
     await waitFor(() => {
       expect(onInventoryChanged).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The shared CreateShowAndSellDialog (P2-F1): the canonical create dialog the
+// unit campaign section and the /show-sells hub both mount. Covered directly
+// here so the target-selection behavior (single vs. multiple unit campaigns)
+// is pinned independently of the section's query/mutation wiring.
+// ---------------------------------------------------------------------------
+
+/** The create dialog's submit signature, for typed mock functions. */
+type SubmitShowAndSell = (submission: CreateShowAndSellSubmission, idempotencyKey: string) => Promise<void>;
+
+describe('CreateShowAndSellDialog', () => {
+  /** The single-target fixture: the unit campaign section's own shape (label unused). */
+  const SINGLE_TARGET: CreateShowAndSellTarget = {
+    unitId: 'unit-1',
+    unitCampaignId: 'uc-1',
+    label: '',
+    unitTimezone: 'America/Chicago',
+    defaultSplitMethod: 'EQUAL',
+  };
+
+  /** A second target in a different zone with a different split default. */
+  const SECOND_TARGET: CreateShowAndSellTarget = {
+    unitId: 'unit-2',
+    unitCampaignId: 'uc-2',
+    label: 'Pack 5678 · Spring 2026',
+    unitTimezone: 'America/New_York',
+    defaultSplitMethod: 'TIME_WORKED',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('a single target omits the Unit Campaign select and submits that target’s ids and window', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined);
+    render(
+      <CreateShowAndSellDialog open targets={[SINGLE_TARGET]} isLoading={false} onClose={onClose} onSubmit={onSubmit} />,
+    );
+    const dialog = await screen.findByRole('dialog');
+
+    // The identical single-target UI: title, fields, and NO Unit Campaign select.
+    expect(screen.getByRole('heading', { name: 'Create Show & Sell' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('combobox', { name: /^unit campaign$/i })).not.toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Popcorn Stand');
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2026-04-01' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '10:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '18:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+    // April 1 is CDT (UTC-5) in America/Chicago: 10:00 local is 15:00Z, 18:00 local is 23:00Z.
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      unitId: 'unit-1',
+      unitCampaignId: 'uc-1',
+      locationName: 'Popcorn Stand',
+      address: null,
+      startAt: '2026-04-01T15:00:00.000Z',
+      endAt: '2026-04-01T23:00:00.000Z',
+      splitMethod: 'EQUAL',
+    });
+    expect(onSubmit.mock.calls[0][1]).toBe('test-idempotency-key');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('multiple targets: the select switches the submitted ids, the default split method, and the window timezone', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined);
+    const targets: CreateShowAndSellTarget[] = [
+      { ...SINGLE_TARGET, label: 'Pack 1234 · Fall 2026' },
+      SECOND_TARGET,
+    ];
+    render(
+      <CreateShowAndSellDialog open targets={targets} isLoading={false} onClose={vi.fn()} onSubmit={onSubmit} />,
+    );
+    const dialog = await screen.findByRole('dialog');
+
+    // The select renders one option per target; the split method starts at the first target's default.
+    expect(within(dialog).getByRole('combobox', { name: /^unit campaign$/i })).toBeInTheDocument();
+    expect(within(dialog).getByText('Equal Split')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Split by Actual Time Worked')).not.toBeInTheDocument();
+
+    await pickOption(user, dialog, /^unit campaign$/i, 'Pack 5678 · Spring 2026');
+
+    // Switching targets follows the new target's default split method.
+    expect(within(dialog).getByText('Split by Actual Time Worked')).toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Fair Stand');
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2026-04-01' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '10:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '18:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+    // April 1 is EDT (UTC-4) in America/New_York: the same wall times resolve
+    // one hour LATER in UTC than in Chicago (14:00Z / 22:00Z).
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      unitId: 'unit-2',
+      unitCampaignId: 'uc-2',
+      locationName: 'Fair Stand',
+      startAt: '2026-04-01T14:00:00.000Z',
+      endAt: '2026-04-01T22:00:00.000Z',
+      splitMethod: 'TIME_WORKED',
+    });
+  });
+
+  test('a target the caller removes while the dialog is open falls back to the first target', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined);
+    const utils = render(
+      <CreateShowAndSellDialog
+        open
+        targets={[{ ...SINGLE_TARGET, label: 'Pack 1234 · Fall 2026' }, SECOND_TARGET]}
+        isLoading={false}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    const dialog = await screen.findByRole('dialog');
+    await pickOption(user, dialog, /^unit campaign$/i, 'Pack 5678 · Spring 2026');
+
+    // The caller shrinks the list while the dialog is open: the stale selection
+    // must not blank the form — it falls back to the remaining target.
+    utils.rerender(
+      <CreateShowAndSellDialog open targets={[SINGLE_TARGET]} isLoading={false} onClose={vi.fn()} onSubmit={onSubmit} />,
+    );
+    expect(within(dialog).queryByRole('combobox', { name: /^unit campaign$/i })).not.toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Fallback Stand');
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2026-04-01' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '10:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '18:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+    // The fallback target's ids and timezone drive the submission.
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      unitId: 'unit-1',
+      unitCampaignId: 'uc-1',
+      startAt: '2026-04-01T15:00:00.000Z',
+      endAt: '2026-04-01T23:00:00.000Z',
+    });
+  });
+
+  test('removing the selected target while 2+ targets remain keeps the select on the fallback target', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined);
+    const thirdTarget: CreateShowAndSellTarget = {
+      unitId: 'unit-3',
+      unitCampaignId: 'uc-3',
+      label: 'Pack 9012 · Summer 2026',
+      unitTimezone: 'America/Denver',
+      defaultSplitMethod: 'EQUAL',
+    };
+    const utils = render(
+      <CreateShowAndSellDialog
+        open
+        targets={[{ ...SINGLE_TARGET, label: 'Pack 1234 · Fall 2026' }, SECOND_TARGET, thirdTarget]}
+        isLoading={false}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    const dialog = await screen.findByRole('dialog');
+    await pickOption(user, dialog, /^unit campaign$/i, 'Pack 5678 · Spring 2026');
+
+    // The caller removes the SELECTED target while two targets remain: the
+    // select must not bind to the stale key (an out-of-range blank) — it
+    // shows the fallback first target, and the split method follows that
+    // target's default again.
+    utils.rerender(
+      <CreateShowAndSellDialog
+        open
+        targets={[{ ...SINGLE_TARGET, label: 'Pack 1234 · Fall 2026' }, thirdTarget]}
+        isLoading={false}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    expect(within(dialog).getByText('Pack 1234 · Fall 2026')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Pack 5678 · Spring 2026')).not.toBeInTheDocument();
+    expect(within(dialog).getByText('Equal Split')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Split by Actual Time Worked')).not.toBeInTheDocument();
+  });
+
+  test('a manual split-method override does not carry over when the active target falls back to another', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined);
+    // Target B shares Target A's default split method, so the user's manual
+    // pick on B (TIME_WORKED — B's non-default) is distinguishable from A's
+    // default (EQUAL) once B is removed and the dialog falls back to A.
+    const targetB: CreateShowAndSellTarget = {
+      ...SECOND_TARGET,
+      defaultSplitMethod: 'EQUAL',
+    };
+    const utils = render(
+      <CreateShowAndSellDialog
+        open
+        targets={[{ ...SINGLE_TARGET, label: 'Pack 1234 · Fall 2026' }, targetB]}
+        isLoading={false}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    const dialog = await screen.findByRole('dialog');
+
+    // Select Target B, then manually pick its NON-default split method.
+    await pickOption(user, dialog, /^unit campaign$/i, 'Pack 5678 · Spring 2026');
+    await pickOption(user, dialog, /^split method$/i, 'Split by Actual Time Worked');
+    expect(within(dialog).getByText('Split by Actual Time Worked')).toBeInTheDocument();
+
+    // The caller removes Target B: the dialog falls back to Target A, and the
+    // split method must reset to A's default (Equal Split). The stale override
+    // picked against B must not carry over.
+    utils.rerender(
+      <CreateShowAndSellDialog
+        open
+        targets={[{ ...SINGLE_TARGET, label: 'Pack 1234 · Fall 2026' }]}
+        isLoading={false}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    expect(within(dialog).getByText('Equal Split')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Split by Actual Time Worked')).not.toBeInTheDocument();
+
+    // The user can still manually pick a new split method on the fallback
+    // target and submit it.
+    await pickOption(user, dialog, /^split method$/i, 'Split by Actual Time Worked');
+    await fillCreateForm(user, dialog);
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+    // Target A's ids and timezone drive the submission; the re-picked split
+    // method (TIME_WORKED) is what submits, not the removed target's state.
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      unitId: 'unit-1',
+      unitCampaignId: 'uc-1',
+      startAt: '2026-04-01T15:00:00.000Z',
+      endAt: '2026-04-01T23:00:00.000Z',
+      splitMethod: 'TIME_WORKED',
+    });
+  });
+
+  test('a non-Error mutation rejection surfaces the fallback message and the alert dismisses', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockRejectedValue('boom');
+    render(
+      <CreateShowAndSellDialog open targets={[SINGLE_TARGET]} isLoading={false} onClose={vi.fn()} onSubmit={onSubmit} />,
+    );
+    const dialog = await screen.findByRole('dialog');
+    await fillCreateForm(user, dialog);
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Failed to create Show & Sell.')).toBeInTheDocument();
+    });
+    // The dialog stays open after the error, and the alert is dismissible.
+    expect(screen.getByRole('heading', { name: 'Create Show & Sell' })).toBeInTheDocument();
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Failed to create Show & Sell.')).not.toBeInTheDocument();
+    });
+  });
+
+  test('an unchanged retry replays the same idempotency key; an edit mints a fresh one', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onSubmit = vi.fn<SubmitShowAndSell>()
+      .mockRejectedValueOnce(new Error('first attempt failed'))
+      .mockResolvedValue(undefined);
+    render(
+      <CreateShowAndSellDialog open targets={[SINGLE_TARGET]} isLoading={false} onClose={onClose} onSubmit={onSubmit} />,
+    );
+    const dialog = await screen.findByRole('dialog');
+    await fillCreateForm(user, dialog);
+
+    // The first attempt is rejected: the dialog stays open and mints one key.
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(within(dialog).getByText('first attempt failed')).toBeInTheDocument();
+    });
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+
+    // Retrying the UNCHANGED form replays the same key — no second mint.
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(2);
+    });
+    expect(onSubmit.mock.calls[1][1]).toBe('test-idempotency-key');
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+
+    // An EDIT to the fingerprinted payload mints a fresh key on the next attempt.
+    await user.type(within(dialog).getByLabelText(/^Location Name/), ' Suite 2');
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(3);
+    });
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(2);
+    expect(onSubmit.mock.calls[2][0]).toMatchObject({ locationName: 'Popcorn Stand Suite 2' });
+  });
+
+  test('a mutation in flight locks the dialog: controls disable and backdrop/Escape cannot close it', async () => {
+    const onClose = vi.fn();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined);
+    render(
+      <CreateShowAndSellDialog open targets={[SINGLE_TARGET]} isLoading onClose={onClose} onSubmit={onSubmit} />,
+    );
+    const dialog = await screen.findByRole('dialog');
+
+    // Every control is disabled while the mutation is in flight.
+    for (const label of [/^Location Name/, /^Address/, /^Date/, /^Start/, /^End/]) {
+      expect(within(dialog).getByLabelText(label)).toBeDisabled();
+    }
+    expect(within(dialog).getByRole('button', { name: /^Cancel$/ })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /^create show & sell$/i })).toBeDisabled();
+
+    // Backdrop clicks and Escape are both refused: the close lock holds.
+    const backdrop = document.querySelector('.MuiBackdrop-root');
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop as Element);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test('a mutation pending when the dialog unmounts cannot close a reopened dialog', async () => {
+    const user = userEvent.setup();
+    let resolveFirst!: () => void;
+    const firstSubmission = new Promise<void>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const onCloseFirst = vi.fn();
+    const onCloseSecond = vi.fn();
+    const onSubmit = vi.fn<SubmitShowAndSell>().mockReturnValue(firstSubmission);
+
+    const first = render(
+      <CreateShowAndSellDialog
+        open
+        targets={[SINGLE_TARGET]}
+        isLoading={false}
+        onClose={onCloseFirst}
+        onSubmit={onSubmit}
+      />,
+    );
+    const firstDialog = await screen.findByRole('dialog');
+    await fillCreateForm(user, firstDialog);
+    await user.click(within(firstDialog).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    // The dialog unmounts (the caller closed it) while the mutation is still
+    // in flight, and a fresh instance opens in its place.
+    first.unmount();
+    render(
+      <CreateShowAndSellDialog
+        open
+        targets={[SINGLE_TARGET]}
+        isLoading={false}
+        onClose={onCloseSecond}
+        onSubmit={onSubmit}
+      />,
+    );
+    const secondDialog = await screen.findByRole('dialog');
+
+    // The stale promise resolves. Its continuation was queued before this
+    // test's await resumes, so by then the unmounted instance has either
+    // fired its close handler (the bug) or skipped it (the guard); the
+    // reopened dialog must survive either way.
+    resolveFirst();
+    await firstSubmission;
+    expect(onCloseFirst).not.toHaveBeenCalled();
+    expect(onCloseSecond).not.toHaveBeenCalled();
+    expect(secondDialog).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  test('an empty targets array renders nothing', () => {
+    const { container } = render(
+      <CreateShowAndSellDialog
+        open
+        targets={[]}
+        isLoading={false}
+        onClose={vi.fn()}
+        onSubmit={vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  test('a closed dialog renders nothing even with targets', () => {
+    const { container } = render(
+      <CreateShowAndSellDialog
+        open={false}
+        targets={[SINGLE_TARGET]}
+        isLoading={false}
+        onClose={vi.fn()}
+        onSubmit={vi.fn<SubmitShowAndSell>().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
   });
 });

@@ -17,6 +17,7 @@ import GroupIcon from '@mui/icons-material/Group';
 import EventIcon from '@mui/icons-material/Event';
 import { PageHeader } from '../components/PageHeader';
 import { useAuth } from '../contexts/AuthContext';
+import { useShowAndSellAccess } from '../hooks/useShowAndSellAccess';
 
 interface QuickActionTileProps {
   title: string;
@@ -55,6 +56,10 @@ const QuickActionTile: React.FC<QuickActionTileProps> = ({ title, description, i
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const { account } = useAuth();
+  // Same eligibility gate as the sidebar: the Show & Sells tile only renders
+  // for unit admins and joined scout campaign members (skipped without an
+  // account, hidden on a failed access query).
+  const showShowAndSells = useShowAndSellAccess(Boolean(account));
 
   const displayName = React.useMemo(() => {
     if (!account) return '';
@@ -126,16 +131,18 @@ export const HomePage: React.FC = () => {
             }}
           />
         </Grid>
-        <Grid size={{ xs: 12, sm: 6, md: 4 }}>
-          <QuickActionTile
-            title="Show & Sells"
-            description="Browse events and sign your scouts up for shifts."
-            icon={<EventIcon fontSize="large" />}
-            onClick={() => {
-              void navigate('/show-sells');
-            }}
-          />
-        </Grid>
+        {showShowAndSells && (
+          <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+            <QuickActionTile
+              title="Show & Sells"
+              description="Browse events and sign your scouts up for shifts."
+              icon={<EventIcon fontSize="large" />}
+              onClick={() => {
+                void navigate('/show-sells');
+              }}
+            />
+          </Grid>
+        )}
       </Grid>
     </Box>
   );

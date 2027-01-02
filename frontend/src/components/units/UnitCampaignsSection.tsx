@@ -467,6 +467,13 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
   });
 
   const [removeMembership, { loading: removing }] = useMutation(REMOVE_UNIT_CAMPAIGN_MEMBERSHIP, {
+    // Removing a membership can revoke the CALLER's own Show & Sells hub
+    // eligibility (`hasJoinedScoutCampaign` when their last active membership
+    // was removed): refresh the sidebar's access gate immediately while
+    // AppLayout stays mounted. The operation-name form only refetches
+    // `MyShowAndSellAccess` while that query is actively watched, so tests
+    // that never mount AppLayout see a no-op.
+    refetchQueries: ['MyShowAndSellAccess'],
     onCompleted: () => {
       onUnitChanged();
     },

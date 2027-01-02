@@ -209,6 +209,13 @@ export const UnitAccessSection: React.FC<UnitAccessSectionProps> = ({ unit, onUn
   };
 
   const [revokeGrant, { loading: revokingGrant }] = useMutation(REVOKE_UNIT_ACCESS_GRANT, {
+    // Revoking an admin grant can revoke the CALLER's own Show & Sells hub
+    // eligibility (e.g. they were the unit admin): refresh the sidebar's
+    // access gate immediately while AppLayout stays mounted. The
+    // operation-name form only refetches `MyShowAndSellAccess` while that
+    // query is actively watched, so tests that never mount AppLayout see a
+    // no-op.
+    refetchQueries: ['MyShowAndSellAccess'],
     onCompleted: () => {
       onUnitChanged();
     },

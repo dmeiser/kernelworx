@@ -205,6 +205,19 @@ class ShowAndSellPage(BasePage):
     _VIEW_SLOTS_BTN: str = "View Slots"
     _BACK_TO_SELLS_BTN: str = "Back to Show & Sells"
 
+    # Unit-admin hub actions (ScoutOpportunitiesPage.tsx): the header's
+    # *Schedule Show & Sell* button (only for a unit admin with >=1 active
+    # unit campaign) and the *Manage Event* card action (only on events
+    # belonging to an administered unit — it navigates to the event's
+    # unit-campaign schedule page).  The sidebar nav label is the drawer's
+    # Show & Sells entry (AppLayout.tsx), gated on the caller's
+    # myShowAndSellAccess; the dialog's *Unit Campaign* select renders only
+    # when the caller administers more than one active unit campaign.
+    _HUB_SCHEDULE_BTN: str = "Schedule Show & Sell"
+    _HUB_MANAGE_EVENT_BTN: str = "Manage Event"
+    _HUB_NAV_LABEL: str = "Show & Sells"
+    _HUB_CAMPAIGN_SELECT_LABEL: str = "Unit Campaign"
+
     # Booth-sheet deep link (``/show-sells/:showAndSellId/booth-sheet``):
     # the highlighted landscape-PDF card the calendar invite lands on; the
     # page fires a one-shot auto-download of the PDF on load.
@@ -1065,6 +1078,99 @@ class ShowAndSellPage(BasePage):
         """
         self.page.get_by_text(self._INCLUDE_PAST_LABEL).first.click()
         self.wait_for_loading()
+
+    def has_hub_schedule_button(self) -> bool:
+        """Return ``True`` when the hub header carries the *Schedule Show & Sell* button.
+
+        The button renders only for a unit admin with at least one active
+        unit campaign (the conditional-hub contract); a parent who has not
+        joined a scout campaign never sees it.
+        """
+        button = self.get_by_role_button(self._HUB_SCHEDULE_BTN).first
+        return button.is_visible()
+
+    def has_hub_manage_event_button(self) -> bool:
+        """Return ``True`` when a hub event card carries the *Manage Event* button.
+
+        The action renders only on events belonging to a unit the caller
+        administers; it navigates to the event's unit-campaign schedule page.
+        """
+        button = self.get_by_role_button(self._HUB_MANAGE_EVENT_BTN).first
+        return button.is_visible()
+
+    def sidebar_has_show_and_sells(self) -> bool:
+        """Return ``True`` when the left navigation drawer carries *Show & Sells*.
+
+        The nav item renders only when the caller's ``myShowAndSellAccess``
+        grants unit-admin or joined-scout-campaign access (the conditional
+        sidebar contract); the locator is scoped to the drawer so the hub's
+        own *Show & Sells* page heading cannot satisfy it.
+        """
+        nav = self.page.locator("nav, .MuiDrawer-root")
+        return nav.get_by_text(self._HUB_NAV_LABEL, exact=True).first.is_visible()
+
+    def schedule_event_from_hub(
+        self, location_name: str, start_at: str, end_at: str, *, campaign_label: str | None = None
+    ) -> str:
+        """Schedule an event from the hub header's *Schedule Show & Sell* action.
+
+        The unit-admin path: the header button opens the shared *Create Show
+        & Sell* dialog (the same dialog the campaign tab uses).  When the
+        caller administers more than one active unit campaign the dialog
+        shows a *Unit Campaign* select — *campaign_label* picks this run's
+        campaign (a substring of the option label); with a single target the
+        select does not render and the sole target is used.  The window is
+        filled as wall-clock strings in the UNIT's timezone (the same
+        single-date resolution as :meth:`create_event`), so the submitted
+        window is exactly the requested instants.
+
+        Args:
+            location_name: The new event's location name.
+            start_at: ISO UTC instant for the window start.
+            end_at: ISO UTC instant for the window end (must run forward).
+                Both must fall on the same calendar date in the unit's
+                timezone.
+            campaign_label: Option-label substring selecting the target unit
+                campaign when the dialog's *Unit Campaign* select is visible;
+                ``None`` leaves the dialog's default (first) target.
+
+        Returns:
+            The new event's ``showAndSellId`` from the ``CreateShowAndSell``
+            mutation response — callers tracking the event for teardown need
+            it (the event's ``EVENT_LOOKUP#`` pointer row is its own
+            partition, swept only for tracked ids).
+
+        Raises:
+            ValueError: When the window crosses a calendar date in the unit's
+                timezone.
+        """
+        require_single_day(start_at, end_at, self.unit_timezone)
+        schedule = self.get_by_role_button(self._HUB_SCHEDULE_BTN).first
+        expect(schedule).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        schedule.click()
+        dialog = self.wait_for_dialog(self._CREATE_DIALOG_TITLE)
+        if campaign_label is not None:
+            campaign_select = self.page.get_by_role("combobox", name=self._HUB_CAMPAIGN_SELECT_LABEL)
+            if campaign_select.is_visible():
+                self._pick_select_option(self._HUB_CAMPAIGN_SELECT_LABEL, campaign_label)
+        dialog.get_by_label(self._LOCATION_LABEL).fill(location_name)
+        dialog.get_by_label(self._DATE_LABEL).fill(local_date(start_at, self.unit_timezone))
+        dialog.get_by_label(self._START_LABEL).fill(local_time(start_at, self.unit_timezone))
+        dialog.get_by_label(self._END_LABEL).fill(local_time(end_at, self.unit_timezone))
+        submit = dialog.get_by_role("button", name=self._CREATE_BTN, exact=True)
+        with self.page.expect_response(
+            _graphql_response_for("mutation CreateShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
+        ) as mutation_info:
+            submit.click()
+        payload = mutation_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"CreateShowAndSell failed: {errors}"
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+        event = (payload.get("data") or {}).get("createShowAndSell") or {}
+        event_id = str(event.get("showAndSellId", ""))
+        assert event_id, f"CreateShowAndSell response carries no showAndSellId: {payload!r}"
+        return event_id
 
     # ------------------------------------------------------------------
     # Shared helpers

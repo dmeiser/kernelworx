@@ -33,6 +33,7 @@ import {
 
 import { CREATE_UNIT } from '../../lib/unitGraphql';
 import { createIdempotencyKey } from '../../lib/idempotency';
+import { grantShowAndSellAccessInCache } from '../../hooks/useShowAndSellAccess';
 import { StateAutocomplete } from '../StateAutocomplete';
 import { UNIT_TYPES } from '../../constants/unitTypes';
 import type { GqlCouncilNeedBasis, GqlSplitMethod, GqlUnitFieldsFragment } from '../../types';
@@ -302,6 +303,16 @@ export const CreateUnitDialog: React.FC<CreateUnitDialogProps> = ({ open, onClos
   }, [open]);
 
   const [createUnit, { loading }] = useMutation<{ createUnit: GqlUnitFieldsFragment }>(CREATE_UNIT, {
+    // Creating a unit makes the caller its admin: stamp the sidebar's access
+    // gate directly in the cache instead of refetching `MyShowAndSellAccess`.
+    // A refetch races the DynamoDB GSI behind the query and can briefly re-read
+    // the pre-grant row, overwriting the fresh `true` with a stale `false`;
+    // the stamp is immune to that lag.
+    update: (cache, result) => {
+      if (result.data?.createUnit) {
+        grantShowAndSellAccessInCache(cache, { isUnitAdmin: true });
+      }
+    },
     onCompleted: (data) => {
       onCreated();
       rotateIdempotencyKey();

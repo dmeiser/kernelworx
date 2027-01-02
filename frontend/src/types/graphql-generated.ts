@@ -1998,6 +1998,8 @@ export type GqlQuery = {
   listSharesByProfile: Array<GqlShare>;
   /** The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name. */
   myPaymentMethods: Array<GqlPaymentMethod>;
+  /** Whether the caller administers any scout unit or has any accessible scout joined to a unit campaign. */
+  myShowAndSellAccess: GqlShowAndSellAccess;
   /** List the scout units the caller belongs to (holds an access grant to). */
   myUnits: Array<GqlUnit>;
   /** Pre-signed GET URL for an active unit payment method's QR code, scoped to a caller with READ access to a seller campaign actively joined to that unit. */
@@ -2694,6 +2696,15 @@ export type GqlShowAndSell = {
   updatedAt: Scalars['AWSDateTime']['output'];
   /** The event's version; concurrent writers cannot lose an update. */
   version: Scalars['Int']['output'];
+};
+
+/** Caller's eligibility for the top-level Show & Sells hub. */
+export type GqlShowAndSellAccess = {
+  __typename?: 'ShowAndSellAccess';
+  /** True when at least one owned or shared scout profile holds an active unit-campaign membership. */
+  hasJoinedScoutCampaign: Scalars['Boolean']['output'];
+  /** True when the caller holds an admin access grant on at least one existing scout unit. */
+  isUnitAdmin: Scalars['Boolean']['output'];
 };
 
 /** The unit admin's full dataset for one Show & Sell event: the event, its allocations and signups, every sale, the finalization preview, and the finalization history. */
@@ -8032,6 +8043,13 @@ export type GqlMyUnitsQuery = {
       }>;
     }>;
   }>;
+};
+
+export type GqlMyShowAndSellAccessQueryVariables = Exact<{ [key: string]: never }>;
+
+export type GqlMyShowAndSellAccessQuery = {
+  __typename?: 'Query';
+  myShowAndSellAccess: { __typename?: 'ShowAndSellAccess'; isUnitAdmin: boolean; hasJoinedScoutCampaign: boolean };
 };
 
 export type GqlGetUnitQueryVariables = Exact<{

@@ -523,7 +523,11 @@ export const ScoutManagementPage: React.FC = () => {
 
   // Transfer ownership
   const [transferOwnership] = useMutation(TRANSFER_PROFILE_OWNERSHIP, {
-    refetchQueries: [{ query: GET_PROFILE, variables: { profileId: dbProfileId } }],
+    // Transferring away the caller's last joined scout profile can remove
+    // their `hasJoinedScoutCampaign` eligibility, and <AppLayout> stays
+    // mounted across this page's sibling routes, so the sidebar's access gate
+    // needs an explicit refresh alongside the profile refetch.
+    refetchQueries: [{ query: GET_PROFILE, variables: { profileId: dbProfileId } }, 'MyShowAndSellAccess'],
     onCompleted: () => {
       void navigate('/scouts');
     },

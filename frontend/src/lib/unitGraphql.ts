@@ -144,6 +144,16 @@ export const MY_UNITS = gql`
   }
 `;
 
+/** Caller's eligibility for the top-level Show & Sells navigation hub. */
+export const MY_SHOW_AND_SELL_ACCESS = gql`
+  query MyShowAndSellAccess {
+    myShowAndSellAccess {
+      isUnitAdmin
+      hasJoinedScoutCampaign
+    }
+  }
+`;
+
 /** A single unit, or null when the caller holds no grant to it. */
 export const GET_UNIT = gql`
   ${UNIT_FRAGMENT}

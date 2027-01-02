@@ -544,7 +544,7 @@ resource "aws_appsync_resolver" "public_order_receipt" {
 
 # === UNIT OPERATIONS QUERIES (Show & Sell slice 2) ===
 
-# All 4 unit queries are Cognito-only UNIT resolvers on the unit-operations
+# All 6 unit queries are Cognito-only UNIT resolvers on the unit-operations
 # Lambda datasource: the handler dispatches on info.fieldName and enforces the
 # unit access-grant checks itself (schema-level directives do not authorize).
 # lambda_unit_resolver.js forwards the whole context and surfaces the
@@ -554,6 +554,24 @@ resource "aws_appsync_resolver" "my_units" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "myUnits"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+# myShowAndSellAccess (Lambda unit resolver): the Show & Sells hub's
+# eligibility read — the caller's unit-admin grants and their accessible
+# scouts' unit-campaign memberships, both computed by the handler's
+# my_show_and_sell_access (no arguments, Cognito-only like every unit query).
+resource "aws_appsync_resolver" "my_show_and_sell_access" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "myShowAndSellAccess"
   data_source = aws_appsync_datasource.unit_operations.name
 
   runtime {
